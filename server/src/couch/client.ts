@@ -148,13 +148,16 @@ export class CouchClient {
 
   /**
    * 建库。**幂等**：已存在时返回 `false`（不是错误）—— 置备的重入要靠这一条（§4.5）。
+   *
+   * ★ CouchDB 对「库已存在」回的是 **412** `file_exists`（不是 409）。只认 409 时，
+   * 固定库名的 `opennote-shares` 在服务重启后第一次分享就会建库失败 → 500。
    */
   async createDatabase(db: string): Promise<boolean> {
     try {
       await this.request("PUT", `/${encodeURIComponent(db)}`, {});
       return true;
     } catch (error) {
-      if (error instanceof CouchError && error.code === "conflict") return false;
+      if (error instanceof CouchError && (error.status === 412 || error.code === "conflict")) return false;
       throw error;
     }
   }

@@ -94,6 +94,20 @@ describe("创建", () => {
     expect(world.shares.pendingSnapshotCleanupCount()).toBe(0);
   });
 
+  it("服务重启后（opennote-shares 库已存在）照常创建，不会 500", async () => {
+    const fake = new FakeCouch();
+    const first = makeWorld({ fake });
+    const a = seedAccount(first.accounts);
+    expect((await first.share(a.token, "a.md", "旧进程")).status).toBe(201);
+
+    // 新进程：同一个 CouchDB，库已经在了，建库会拿到 412 file_exists。
+    const restarted = makeWorld({ fake });
+    const b = seedAccount(restarted.accounts);
+    const created = await restarted.share(b.token, "b.md", "新进程");
+    expect(created.status).toBe(201);
+    expect(fake.attachments.has(`${SHARE_DATABASE}/${created.body.id}/blob`)).toBe(true);
+  });
+
   it("没登录 401；文件名缺失 / 只有路径 400", async () => {
     const world = makeWorld();
     const { token } = seedAccount(world.accounts);

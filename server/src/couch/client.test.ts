@@ -120,12 +120,17 @@ describe("传输层：URL、认证、状态码映射", () => {
 });
 
 describe("建库 / 删库：**幂等**（置备可重入的前提，§4.5）", () => {
-  it("建库成功返回 true；已存在（409）返回 false —— 不是错误", async () => {
+  it("建库成功返回 true；已存在（CouchDB 回 412 file_exists）返回 false —— 不是错误", async () => {
     const created = client([{ status: 201, body: { ok: true } }]);
     expect(await created.couch.createDatabase("nb-abc")).toBe(true);
 
-    const exists = client([{ status: 409, body: { error: "file_exists" } }]);
+    const exists = client([{ status: 412, body: { error: "file_exists" } }]);
     expect(await exists.couch.createDatabase("nb-abc")).toBe(false);
+  });
+
+  it("建库遇到其它失败（如 401）照常抛出", async () => {
+    const denied = client([{ status: 401, body: { error: "unauthorized" } }]);
+    await expect(denied.couch.createDatabase("nb-abc")).rejects.toMatchObject({ code: "unauthorized" });
   });
 
   it("删库时不存在（404）返回 false —— 也不是错误", async () => {

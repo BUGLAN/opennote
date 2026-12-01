@@ -104,7 +104,8 @@ export class FakeCouch {
     if (rest.length === 0) {
       if (method === "HEAD") return new Response(null, { status: docs ? 200 : 404 });
       if (method === "PUT") {
-        if (docs) return json(409, { error: "file_exists" });
+        // 与真实 CouchDB 一致：库已存在是 412（不是 409）。
+        if (docs) return json(412, { error: "file_exists", reason: "The database could not be created, the file already exists." });
         this.databases.set(dbName, new Map());
         return json(201, { ok: true });
       }
