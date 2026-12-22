@@ -1404,7 +1404,6 @@ describe("外部投递（Verifier 的手工场景）", () => {
     expect(detail.clientLabel).toBe("命令行");
     expect(detail.clientVersion).toBe("0.3.0");
     // 客户端身份可识别时不加「外部」小字；只有身份不明的信封才加。
-    expect(detail.external).toBe(false);
     expect(detail.conflict).toBe("new");
 
     // 外置正文按需读出。
@@ -1445,7 +1444,7 @@ describe("外部投递（Verifier 的手工场景）", () => {
     expect((await listInboxDetails())[0].conflict).toBe("new");
     // 信封里没有 `client` → 身份不明，列表要打「外部」小字。
     expect((await listInboxDetails())[0].clientName).toBe("other");
-    expect((await listInboxDetails())[0].external).toBe(true);
+    expect((await listInboxDetails())[0].clientLabel).toBe("外部");
   });
 });
 

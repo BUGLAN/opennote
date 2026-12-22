@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { resolveImageSrc } from "../data/assets";
 import { splitFrontMatter } from "../lib/utils";
 import { decodeMarkdownHref } from "../lib/markdown";
@@ -7,8 +7,8 @@ import { useUi } from "../data/ui";
 import { bridge } from "../editor/bridge";
 import { highlightCodeHtml } from "../editor/codeHtml";
 import { renderMath } from "../editor/math";
-import { classifyLink } from "../editor/media";
 import { renderMermaid } from "../editor/mermaid";
+import { openRenderedLink } from "./renderedLinks";
 import type { Note } from "../data/types";
 
 /**
@@ -106,20 +106,6 @@ export function ReadingView({ note }: { note: Note }): ReactNode {
     };
   }, [html, theme, appearance]);
 
-  // 不接住的话，点链接会让整个应用跳走。
-  const onClick = (event: MouseEvent<HTMLElement>) => {
-    const anchor = (event.target as HTMLElement).closest("a");
-    if (!anchor) return;
-    event.preventDefault();
-    if (anchor.dataset.wiki) {
-      bridge.openWikiLink(anchor.dataset.wiki);
-      return;
-    }
-    const target = classifyLink(anchor.getAttribute("href") ?? "", note.id);
-    if (target?.kind === "external") bridge.openExternal(target.url);
-    else if (target) bridge.openLocalLink(target.path);
-  };
-
   /*
    * 滚动容器是**外层**，正文是内层 —— 与编辑器同一套结构（`.cm-scroller` 满宽负责滚动、
    * `.cm-content` 居中限宽）。原来的写法把 `overflow-y: auto` 直接放在居中的 `.reading`
@@ -128,7 +114,7 @@ export function ReadingView({ note }: { note: Note }): ReactNode {
    */
   return (
     <div className="reading-scroll">
-      <article ref={ref} className="reading prose" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />
+      <article ref={ref} className="reading prose" onClick={(event) => openRenderedLink(event, note.id)} dangerouslySetInnerHTML={{ __html: html }} />
     </div>
   );
 }

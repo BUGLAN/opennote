@@ -202,12 +202,6 @@ export interface InboxDetail {
   clientName: ImportClient["name"];
   clientLabel: string;
   clientVersion: string | null;
-  /**
-   * 投递方不是应用自己、而且没有可识别的客户端身份 → 列表标题右侧加一个「外部」小字
-   * （`03` UI-03 补充）。`chrome-extension`/`cli`/`mcp`/`share-target`/`manual` 都有自己的
-   * 中文标签，只有 `other`（手工写在磁盘上的信封）需要额外提示来源不明。
-   */
-  external: boolean;
   assets: InboxAssetInfo[];
   /**
    * 正文**原文**（外置正文需要 `readInboxDetail()` 才会填充）——`预览` 页拿它走
@@ -566,7 +560,6 @@ async function readDir(target: FileSystemBackend, dirName: string): Promise<Inbo
     clientName,
     clientLabel: CLIENT_LABELS[clientName],
     clientVersion: typeof envelope?.client?.version === "string" && envelope.client.version ? envelope.client.version : null,
-    external: clientName === "other",
     assets,
     bodyText: bodyOf(inlineBody, format),
     bodyFile,

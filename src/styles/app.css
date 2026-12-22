@@ -2912,6 +2912,11 @@ mark.hit {
   transition: background var(--dur-fast) var(--ease);
 }
 
+/* 列表自己滚动，焦点环画在外面会被裁掉。 */
+.inbox__item:focus-visible {
+  outline-offset: -2px;
+}
+
 .inbox__item:hover {
   background: var(--paper-3);
 }
@@ -3374,6 +3379,21 @@ mark.hit {
 
   .app.is-sidebar-open .scrim--menu {
     display: block;
+  }
+}
+
+/* 窄屏：与历史版本同样改成列表在上、详情在下。 */
+@media (max-width: 720px) {
+  .inbox {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 2fr);
+    gap: var(--s3);
+  }
+
+  .inbox__list {
+    border-right: none;
+    border-bottom: 1px solid var(--rule);
+    padding: 0 0 var(--s2);
   }
 }
 

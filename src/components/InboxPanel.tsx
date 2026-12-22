@@ -47,6 +47,7 @@ import {
 import { createPortal } from "react-dom";
 import { trapTab, useDialogFocus } from "./dialogFocus";
 import { Icon } from "./Icons";
+import { openRenderedLink } from "./renderedLinks";
 import { HtmlFrame } from "../html/HtmlFrame";
 import { desktopBridge } from "../desktop/bridge";
 import { folderPathLabel, useLibrary } from "../data/library";
@@ -1165,7 +1166,6 @@ export function InboxPanel({ open, onClose, onOpenNote, initialFilter }: InboxPa
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div className="inbox__row">
                           <span className="inbox__title">{displayTitle(item)}</span>
-                          {detail.external ? <span className="inbox__kind">外部</span> : null}
                           <span className="inbox__kind">{detail.clientLabel}</span>
                         </div>
                         <span className="inbox__sub">{subLine(detail, now)}</span>
@@ -1262,6 +1262,7 @@ export function InboxPanel({ open, onClose, onOpenNote, initialFilter }: InboxPa
                     <article
                       ref={previewRef}
                       className="prose inbox__prose"
+                      onClick={(event) => openRenderedLink(event, "")}
                       dangerouslySetInnerHTML={{ __html: previewHtml }}
                     />
                   ) : (
