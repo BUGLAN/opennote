@@ -87,6 +87,8 @@ textarea {
 }
 
 button {
+  /* 浏览器默认是 1px 6px，会把固定尺寸按钮里的图标压扁。 */
+  padding: 0;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
