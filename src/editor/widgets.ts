@@ -5,6 +5,7 @@ import { parentPath } from "../fs";
 import { blockHeightFor, rememberBlockHeight } from "./blockHeight";
 import { imageSizeFor, markImageLoaded, parkImageElement, pooledImageElement, rememberImageSize, rememberSourceSize, sourceSizeFor } from "./imagePool";
 import { bridge } from "./bridge";
+import { caretRectBeside, createCaretStrut } from "./caret";
 import { mathHtmlSync, renderMath } from "./math";
 import { mermaidHtmlSync, renderMermaid } from "./mermaid";
 import { rememberTableWidths, splitTableRow, tableMetricKey, type TableColumn } from "./tableMetrics";
@@ -40,11 +41,6 @@ function reportBlockHeight(view: EditorView, el: HTMLElement, key: string): void
  *
  * 这里优先用**记得住的实测高度**（`blockHeight.ts` 里 widget 自己量过的那份），
  * 没有才退回一个按内容的粗估。估准一点，滚动与光标定位就稳一点。
- *
- * 关于 `coordsAt`：**刻意不实现**。官方文档要求「默认实现不准时才覆盖」，
- * 而本文件里每个块级 widget 都是**单个元素**、内部没有可寻址的文本位置，
- * 默认实现（取元素自己的矩形）就是正确答案；写一个只会把同一件事重说一遍。
- * 将来若有 widget 内部出现多行可定位内容（例如单元格可点选），再补不迟。
  */
 function estimatedBlockHeight(key: string, fallback: number): number {
   return blockHeightFor(key) ?? fallback;
@@ -118,7 +114,8 @@ export class ImageWidget extends WidgetType {
     img.decoding = "async";
     img.draggable = false;
     applyKnownSize(img, sourceSizeFor(this.raw));
-    wrap.appendChild(img);
+    const strut = createCaretStrut();
+    wrap.append(img, strut);
     // 块级图片独占一行：记下它渲染出来的高度，光标进到这一行时源码态要补同样的留白。
     if (this.block) reportBlockHeight(view, wrap, this.blockKey);
 
@@ -127,7 +124,7 @@ export class ImageWidget extends WidgetType {
     void resolveImageSrc(this.raw, parentPath(this.notePath)).then((url) => {
       if (!url) {
         wrap.classList.add("is-missing");
-        wrap.textContent = this.alt ? `图片未找到：${this.alt}` : `图片未找到：${this.raw}`;
+        wrap.replaceChildren(this.alt ? `图片未找到：${this.alt}` : `图片未找到：${this.raw}`, strut);
         if (this.block) reportBlockHeight(view, wrap, this.blockKey);
         view.requestMeasure();
         return;
@@ -164,6 +161,13 @@ export class ImageWidget extends WidgetType {
       attachImageMenu(wrap, this, view);
     });
     return wrap;
+  }
+
+  /** 图片旁边的光标与这一行的文字同高，不跟着图片高度走（见 `caret.ts`）。 */
+  coordsAt(dom: HTMLElement, pos: number) {
+    const strut = dom.querySelector(".md-caret-strut");
+    if (!strut) throw new Error("图片 widget 缺少光标支柱");
+    return caretRectBeside(dom.getBoundingClientRect(), strut.getBoundingClientRect(), pos > 0);
   }
 
   /** 元素还池（见 `imagePool`）：换笔记 / 光标进出图片行 / 整轮装饰重建都走这里。 */

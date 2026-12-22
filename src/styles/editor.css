@@ -511,9 +511,10 @@
   background: var(--paper-2);
 }
 
+/* 独占一行的图片仍是行内块：写成 display: block 时，CodeMirror 在它前后放的零宽占位元素会各撑出
+   一个空行盒，图片上下凭空多出两行。居中由 `.md-media-line` 负责。 */
 .cm-content .md-media--block {
-  display: block;
-  text-align: center;
+  max-width: 100%;
   padding: 0.6em 0;
 }
 
@@ -524,6 +525,16 @@
   border-radius: var(--radius-sm);
   color: var(--ink-3);
   font-size: 0.86em;
+}
+
+/* 光标支柱（见 `caret.ts`）只供量位置，不参与行高。 */
+.cm-content .md-caret-strut {
+  line-height: 0;
+}
+
+/* 支柱量的是行文字的字体盒，要抵消上面缩小的字号。 */
+.cm-content .md-media.is-missing .md-caret-strut {
+  font-size: calc(1em / 0.86);
 }
 
 .cm-content .cm-line.md-media-line {

@@ -10,6 +10,7 @@ import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/sea
 import { EditorState, Compartment, type Extension } from "@codemirror/state";
 import { EditorView, keymap, drawSelection, dropCursor, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { blockPad } from "./blockPad";
+import { caretAlignment } from "./caret";
 import { markdownCommands, setHeading, toggleLinePrefix } from "./commands";
 import { slashCompletion, tagCompletion, wikiCompletion } from "./completion";
 import { createFindPanel } from "./findPanel";
@@ -162,6 +163,7 @@ export function buildEditorExtensions(hooks: EditorHooks): Extension[] {
     history(),
     drawSelection(),
     dropCursor(),
+    caretAlignment,
     tripleClickSelectsLine,
     bracketMatching(),
     highlightSelectionMatches(),
