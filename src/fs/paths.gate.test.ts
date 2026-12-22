@@ -10,7 +10,7 @@
  * - D03：落点必须用后端 `exists()` 复核磁盘真相，只看内存名字集合就会写空同名文件。
  * - D31：`assertSafeRelative` 只是**词法**校验，无法区分链接与普通目录。
  *   桌面端由 `main.cjs` 的 `assertRealPathInsideRoot` 兜住；浏览器后端没有可用的
- *   `realpath`，这是**已知限制**（见 `docs/verify/A0-缺陷门禁-作者证据.md`）。
+ *   `realpath`，这是**已知限制**。
  */
 import { describe, expect, it } from "vitest";
 import { createHandleBackend } from "./handleBackend";

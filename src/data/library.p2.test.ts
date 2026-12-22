@@ -1,8 +1,7 @@
 /**
  * Regression tests for the P2 data-layer defects (D14, D15, D22, D25, D26).
  *
- * Every test targets the mechanism described in
- * `docs/缺陷审计报告-2026-09-29.md`: delete the corresponding fix in
+ * Every test targets one defect: delete the corresponding fix in
  * `src/data/library.ts` and the test fails again.
  *
  * The mock backend is the one from `library.regression.test.ts` plus three

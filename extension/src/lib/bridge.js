@@ -246,12 +246,8 @@ export function maskTokenTail(tail) {
  *   `{ ok:true, stageId, expiresAt, openUrl }`
  * —— **不是**其它端点的 `{ok:true, result:{…}}` 包裹形状。
  *
- * 这里踩过一次真机：`normalizeCall()` 只认 `result`，于是这条 200 被它判成
- * 「2xx 但没有 result」→ `codeFromHttp(200)` → **`IMP-4014`**，
- * 用户点「在新标签页里编辑后保存」看到的是「导入时出现了内部错误，已记录日志。请重试一次。」，
- * 而桥那边其实**成功**了。两条门禁都没抓住，因为 mock 桥当时按**客户端的期待**发了 `{ok,result}`
- * ——替身照着自己的期待写，就永远测不出形状对不上。现在 mock 也改成契约形状（`tools/mock-bridge.mjs`），
- * 并补了一条「真桥 + 真客户端」的集成用例。
+ * 所以不能走只认 `result` 的 `normalizeCall()`：它会把这条 200 判成「2xx 但没有 result」→ `IMP-4014`，
+ * 桥那边成功了，用户却看到内部错误。
  */
 export async function postClipStage(port, token, payload, options = {}) {
   const { timeoutMs = REQUEST_TIMEOUT_MS, fetchImpl } = options;

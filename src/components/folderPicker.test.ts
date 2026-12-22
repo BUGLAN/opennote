@@ -14,8 +14,8 @@ import { highlightRanges, substringRanges } from "../lib/fuzzy";
  * ③ 「图3 文件树需进行样式优化」—— 搜索结果行**顶格**（不再按 depth 缩进成一截楼梯）、
  *    名字与完整路径两行各自截断、命中处上 `<mark class="hit">`。
  *
- * 这三条都是**布局**事实：真实的观感要在浏览器里量（作者证据见
- * `docs/verify/`），这里守的是「别改回去」—— 与 `treeSelection.test.ts`、
+ * 这三条都是**布局**事实：真实的观感要在浏览器里量，
+ * 这里守的是「别改回去」—— 与 `treeSelection.test.ts`、
  * `paletteLayout.test.ts` 同一套做法：读源码文本，先剥注释。
  */
 

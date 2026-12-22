@@ -709,7 +709,7 @@ describe("folderChoiceTree / folderChoiceTrail：拍平候选 ↔ 树形互转",
  *
  * 为什么盯这一条：`saveImage` 原来只认**文件名清单**（`uniquePath`），第二次粘贴同一张图时
  * `assetFinalName` 明明算出了同一个 uuid，却被推成 `X 2.png` —— 与用户「uuid 命名 = 复用」
- * 的裁定直接冲突（调研报告 §1.4）。
+ * 的约定直接冲突。
  *
  * 这里刻意用**单字节 ASCII** 当附件内容：本文件的 `MemoryBackend` 是文本后端
  * （`readBytes` 经 UTF-8 往返），非 ASCII 字节会被解码成 U+FFFD 而**改变长度**，那是后端

@@ -43,11 +43,8 @@ const ROOT_DIR = path.join(__dirname, '..')
 /**
  * 应用版本的**唯一产地**：`package.json`。
  *
- * 事故背景（0.3.2 排查）：`/v1/health` 一直回 `"app":"0.2.0"`，Lead 与 b 因此判断「用户跑的是
- * 旧版应用」，其实跑的是仓库版，**一条真 bug 差点被判成「本机无法复现」**。
- * 更糟的是**这个自测脚本自己就抄了一份 0.2.0**（旧 L324 的 `getAppVersion: () => '0.2.0'` +
- * 旧 L1624 的 `assert.equal(result.app, '0.2.0')`）—— 两个产地一起错，所以它一直绿。
- * 教训：**断言里不许再抄一份事实**，必须去读那个唯一的产地（否则自测只是自我确认）。
+ * **断言里不许再抄一份版本号**，必须去读这个唯一的产地：抄一份的话，桥报错版本时
+ * 两个产地一起错，自测仍然是绿的。
  */
 const PKG = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'))
 const PKG_VERSION = PKG.version
@@ -664,16 +661,7 @@ async function main() {
   })
 
   await check('㊴ bridge.json 存 sha256 + last4 + **明文**（明文可以落盘，但只能落这里）', async () => {
-    // 注意：这条断言原本写的是「bridge.json **绝不**含明文」—— ㊴（用户知情选择「随时可复制」）
-    // **有意推翻了那个事实**，所以这里必须**换成新事实的守卫**（盘上必须有明文），而不是删掉：
-    // 删掉就等于以后没人守「明文到底有没有落盘」。
-    //
-    // 原则（写给后来者）：**当一条裁定有意推翻某个事实时，所有编码了旧事实的断言必须与裁定
-    // 同轮更新 —— 这不是「让它变绿」，是「换成新事实的守卫」。** 否则下一个人看到红，会以为
-    // 代码错了，跑去改代码而不改断言。
-    // 同一族的另一例：verifier 的 `BR-9` 标题写着「只存 sha256 + last4」——**标题错了、断言
-    // 仍成立**，所以四个脚本全绿也发现不了；这条是**断言本身错了**，所以它会红。区别只在
-    // 「错在哪一层」：一层靠人读，一层靠机制。
+    // 盘上**必须**有明文：令牌「随时可复制」是用户的知情选择，这条守的就是它真的落盘了。
     const file = path.join(dataDir, 'bridge.json')
     assert.equal(fs.existsSync(file), true, 'dataDir 给定时应写 bridge.json')
     const raw = fs.readFileSync(file, 'utf8')

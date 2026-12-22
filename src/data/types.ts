@@ -349,6 +349,6 @@ export const DEFAULT_UI: UiSettings = {
   bridgeLog: true,
   searchFolders: true,
   lockedNotes: [],
-  // 用户明确要过这个开关：默认开，但必须能关（方案 §8.1 U1）。
+  // 用户明确要过这个开关：默认开，但必须能关。
   autoTitleFromPlaceholder: true,
 };

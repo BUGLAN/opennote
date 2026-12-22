@@ -228,12 +228,9 @@ const MAX_HTML_SCAN_BYTES = 24 * 1024 * 1024;
        （那种状态只能存在本机，跨设备、重启后都会和文件名对不上）。
      - 只认 H1–H6 标题行（`derivePlaceholderTitle`），不拿正文首行兜底。
      - 光标位置不参与判定（真机教训 2026-10-09：打完标题光标必然停在标题行，那条
-       判据让功能永不触发；「用户还在编辑标题」由 5 秒防抖保证）。
+       判据让功能永不触发；「用户还在编辑标题」由 5 秒防抖保证）。 */
 
-   ⚠️ **不要在注释里写死「N 篇」**：真实笔记本每天都在变。**当前读数与逐篇判定统一记在
-   `docs/标题命名规则-改动方案.md` §3**（附只读盘点脚本与日期），要引用数字就引用那里。 */
-
-/** 停笔多久才落盘（方案 §2.4：窗口内再敲字 = 取消 + 重排，不是排队）。 */
+/** 停笔多久才落盘（窗口内再敲字 = 取消 + 重排，不是排队）。 */
 const AUTO_RENAME_DELAY = 5000;
 /** 同一篇笔记两次自动改名之间的最小间隔（文件监听 500ms 抖动 + 重扫会反复触发）。 */
 const AUTO_RENAME_MIN_INTERVAL = 30_000;
@@ -242,13 +239,9 @@ const EXPLICIT_RENAME_QUIET_MS = 30_000;
 /**
  * 新建笔记的静默期：刚 `createNote()` 的笔记正文还空着，别急着改名。
  *
- * **导入 / 剪藏走的是同一条**（口径已按实际实现统一，见方案 §2.5 的口径说明）：
- * 方案 #6 原本要一张独立的 `importQuietUntil: Map<Id, number>`（60 秒），实际没有实现它，
- * 而是复用本条件 —— `import.ts` 与 `clip/receive.ts` 落盘后都会 `rescanWorkspace()`，
+ * **导入 / 剪藏走的是同一条**：`import.ts` 与 `clip/receive.ts` 落盘后都会 `rescanWorkspace()`，
  * 而 `makeNote()` 的 `createdAt` 取的就是**刚写下去的文件 mtime**，所以「刚导入的笔记」
- * 天然落在本窗口内。差 60s → 10s 的代价是：导入后第 10~60 秒之间若用户编辑正文，
- * 文件会被改名（导入时带来的文件名会被正文标题顶掉）。判据 N9 覆盖本窗口内的行为。
- * 补 `importQuietUntil` 需要动 `src/lib/import.ts` / `src/lib/clip/`（本轮 in-scope 之外）。
+ * 天然落在本窗口内。代价是：导入 10 秒之后若用户编辑正文，占位名文件会被改名。
  */
 const NEW_NOTE_QUIET_MS = 10_000;
 
@@ -1803,11 +1796,7 @@ export function shouldAutoRename(ctx: AutoRenameContext): string | null {
   // 条件 11：只读笔记不该被应用改文件。
   if (ctx.locked) return "只读锁";
   // 条件 12 ★ 旧布局 `<旧文件名>.assets/`：改名不会搬那个目录 ⇒ 图立刻全裂。
-  //   【实测】本机 `项目实战/system_panel/无标题.md` 正是这一态（5 处 `./无标题.assets/…`）。
-  //
-  //   为什么这里**只跳过、不弹提示**（复核 R8 的裁定，见方案 §6.2 的「未做」记录）：
-  //   附件迁移是一次性 CLI，顺序由流程保证（先关 Opennote、先跑迁移、再上线自动改名），
-  //   而条件 12 已经保证「不裂图」这条数据安全底线。界面提示是另一件事，本轮不做。
+  //   这里只跳过、不弹提示：附件迁移是一次性 CLI（`scripts/migrate-assets.mjs`），跑完就不再命中。
   if (hasLegacyAssetRef(ctx.content, ctx.stem)) return "正文里有按旧文件名写死的附件引用";
   // 条件 13：文件监听 500ms + 重扫会反复触发，同一篇笔记两次改名之间要隔开。
   if (ctx.lastAutoRenameAt && ctx.now - ctx.lastAutoRenameAt < AUTO_RENAME_MIN_INTERVAL) return "距上次自动改名不足 30 秒";

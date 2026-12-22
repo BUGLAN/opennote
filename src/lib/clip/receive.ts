@@ -229,13 +229,11 @@ function hasExplicitFolder(envelope: ImportEnvelope): boolean {
 /**
  * ㉕「先进入收件箱」是否把这次外部投递强制成 `pending`。
  *
- * 0.3.3 收窄（Lead 裁定，见 `00` 号 §6.16（52））：**偏好管的是「没有指明落点的投递」**。
+ * **偏好管的是「没有指明落点的投递」**。
  *
- * 为什么必须收窄：网页版剪藏页的落点下拉是**用户在确认页上做的决定**（原话「先编辑，确认后
+ * 网页版剪藏页的落点下拉是**用户在确认页上做的决定**（原话「先编辑，确认后
  * 再入库」「支持移动到收件箱或者说其他目录」）。在默认偏好（`importConflict === "inbox"`）下
- * 无条件强制入箱，会让那个下拉变成一个**假开关**：选了「归档」照样进收件箱 —— 而
- * 端到端用**真接收端**一跑就露出来了（桥的替身回 `created`，真接收端回 `pending`）。
- * 本项目已经抓过 4 个假开关，这是第 5 个的同类。
+ * 无条件强制入箱，会让那个下拉变成一个**假开关**：选了「归档」照样进收件箱。
  *
  * **一条都不放松的地方**：㉕.2 的 `overwrite` 仍然**在偏好面前一律优先** ——
  * 「覆盖」是最不可逆的无审阅写入，客户端不能靠「顺手指定一个目录」绕过它。
@@ -600,11 +598,11 @@ async function runCommit(backend: FileSystemBackend, envelope: ImportEnvelope, h
   //
   // 为什么连 `conflict: "overwrite"` 也拦：㉕.2 已裁定「该设置优先于客户端下发的 conflict」——
   // 覆盖是本系统里**最不可逆的无审阅写入**，正是这个设置要拦的对象；若客户端能靠显式传值绕过它，
-  // 这个设置又会变成假开关（本项目已抓过 4 个）。四道闸门代码保留不动（纵深防御），只是此偏好下不可达。
+  // 这个设置又会变成假开关。四道闸门代码保留不动（纵深防御），只是此偏好下不可达。
   //
   // ⚠️ 这条判断**不是**原来的 `landingPreference === "inbox" && isExternalDeliveryChannel(...)`：
   // 那种写法把「客户端**指明了落点**」的投递也吞掉，于是网页版剪藏页的落点下拉成了假开关。
-  // 收窄后的完整口径与理由见 `inboxPreferenceForcesPending()` 的注释（`00` 号 §6.16（52））。
+  // 收窄后的完整口径与理由见 `inboxPreferenceForcesPending()` 的注释。
   if (inboxPreferenceForcesPending(envelope)) {
     return enqueuePending(envelope, hashes);
   }

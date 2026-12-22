@@ -1,8 +1,7 @@
 /**
  * Regression tests for the P0/P1 data-layer defects (D01–D11, D27, D30).
  *
- * Every test targets the mechanism described in
- * `docs/缺陷审计报告-2026-09-29.md`: delete the corresponding fix in
+ * Every test targets one defect: delete the corresponding fix in
  * `src/data/library.ts` and the test fails again. `MockBackend` can emulate a
  * case-insensitive disk (Windows/macOS), throws `ERR_FS_EISDIR` when a
  * directory is removed without `recursive`, and refuses to overwrite on move —
