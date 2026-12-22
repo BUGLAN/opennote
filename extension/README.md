@@ -9,7 +9,7 @@
 ## 0. 30 秒上手
 
 1. 构建：`cd extension ; node build.mjs` → 产物在 `extension/dist`（**26 个文件**；逐个清单见 §2 与 `verify.mjs` 的 V2b）。
-2. Chrome → `chrome://extensions` → 打开「开发者模式」→「加载已解压的扩展程序」→ 选 **`E:\repo\opennote\extension\dist`**。
+2. Chrome → `chrome://extensions` → 打开「开发者模式」→「加载已解压的扩展程序」→ 选仓库里的 **`extension/dist`**。
 3. 打开桌面版 Opennote 的「设置 · 文件 · 导入与接口」，开启本地接口，**复制 47 字符长期令牌**。
 4. 点扩展图标 → 在 popup 里**粘贴令牌**（`opn_` + 43 位）→ 芯片变成「本地接口已开启」。
 5. 界面上只有两个按钮：
@@ -26,13 +26,13 @@
 | --- | --- | --- |
 | `node build.mjs` | 拷贝 `src/` → `dist/`、tokens 逐字注入（3 处 `:root`→`:host`；**25 处根属性选择器 → `:host(...)`**，夜版覆盖层靠它）、生成 PNG 图标、写 `BUILD-INFO.json`、`verifyManifest()` | `[build] dist 就绪：26 个文件` |
 | `node verify.mjs` | 静态验收 **V1–V21**：清单/权限/引用完整性/**产物正面清单（V2b：逐个列出该在的与必须不在的）**/零远程主机/零 eval+内联处理器/tokens 逐字同源/0 新令牌/逐字文案/契约硬约束/无 emoji/极简形态（两按钮 + 无死元素 + 来源允许空值）/反引号禁用/元素选择纪律/去配对+令牌格式/四因分离/令牌回显/**产物一致性**/**V17A：A 接通 + ⑤ 选中态 + ③ 图片开关**/**V17B：网页版通道按钮**/**V21：页面内桥协议两处一致** | `✓ 21 组验收全部通过（V1–V21）`（退出码 0） |
-| `node tools/run-tests.mjs` | **跑测试的唯一入口**：158 条单测（信封、状态、队列、桥（真 HTTP）、自包含性、判定链、四因分离、极简形态、令牌回显、产物守卫、**A 接通/资产形状/图片降级（真回环）**、**页面内桥（候选判定/字节上限/注入脚本自包含）**）；失败自动落 `.test-failure.log` | `通过：158 条（node --test 退出码 0）` |
+| `node tools/run-tests.mjs` | **跑测试的唯一入口**：单测（信封、状态、队列、桥（真 HTTP）、自包含性、判定链、四因分离、极简形态、令牌回显、产物守卫、**A 接通/资产形状/图片降级（真回环）**、**页面内桥（候选判定/字节上限/注入脚本自包含）**）；失败自动落 `.test-failure.log` | `通过：158 条（node --test 退出码 0）` |
 | `node tools/dist-race-probe.mjs --seconds 25 --builds 40` | **诊断工具**（不是门禁，永远 exit 0）：量化「构建进行中读产物」的窗口有多大 | 半写窗口命中的采样数（见 §1.1） |
 | `node tools/cdp-pick-check.mjs` | 真机：真 Chrome + 真扩展 + 两个按钮 + ㉝ 全链（**诊断工具，不是门禁**） | `元素选择真机验证：全部 PASS` |
 | `node tools/mutation-stage-assets.mjs` | **反向验证**（7 个：资产形状退回 `{url,alt}`、`CLIP_WEB_READY` 退回 false、openUrl 自己拼、stage 退回旧 clip.html、图片开关默认改成开、产物清单多一个/少一个）：每个变异先打印**命中处数 + 前后 sha256**，没落地就 `NO_EFFECT` + `exit 2` | 7/7 命中期望文案后 `verify exit=0` / tests 0 fail |
 | `pwsh -File tools/mutation-check.ps1` | 8 个变异**必须变红**且命中期望文案（历史那一套，变异点不同） | 8/8 命中后 `verify exit=0`、tests 0 fail |
 | `node tools/real-bridge-stage-probe.mjs` | **诊断工具**（不是门禁，永远 exit 0）：起**真桥**（`electron/bridge.cjs`，不需要 Electron）复跑 `/v1/clip/stage` 的三种资产形状 | 三种输入各自的 HTTP 状态 + 错误码 |
-| `node tools/cdp-inpage-check.mjs` | **诊断工具**（不是门禁，永远 exit 0）：真 Chrome + 真扩展 + **真网页版产物**（`npx vite build` 的 `dist/`）验网页版通道的两件事 —— ① popup 底栏那颗 `剪藏到 <域名>` 按钮的出现位置与逐字文案；② 把**真注入函数** `deliverInpage` 送进真网页版标签页，收回页面侧的结构化回执（跨世界 `postMessage` 是否真的通） | 见 §15 |
+| `node tools/cdp-inpage-check.mjs` | **诊断工具**（不是门禁，永远 exit 0）：真 Chrome + 真扩展 + **真网页版产物**（`npx vite build` 的 `dist/`）验网页版通道的两件事 —— ① popup 底栏那颗 `剪藏到 <域名>` 按钮的出现位置与逐字文案；② 把**真注入函数** `deliverInpage` 送进真网页版标签页，收回页面侧的结构化回执（跨世界 `postMessage` 是否真的通） | 见 §4.2 |
 | `node tools/popup-shot.mjs` | **诊断工具**（不是门禁，永远 exit 0）：用**真** `popup.js` / `picker.js` 渲染截图到 `extension/.shots/`（不是 action popup 的截图，见工具头部） | 每个镜头的字节数与 sha256 |
 | `node tools/mock-bridge.mjs --mode healthy --port 8795 --token "opn_…" --inbox` | 本地假桥（真 HTTP），用来跑 §4 的六态；`/v1/clip/stage` 也照 02 §2.5 校验 `assets[]` | 见 §4 |
 
@@ -79,7 +79,7 @@ extension/
 │  ├─ content/{extract-page,inpage-bridge,picker,clipboard}.js
 │  ├─ popup/{popup.html,popup.css,popup.js}
 │  └─ styles/tokens.css        # 设计令牌唯一来源（构建期逐字注入影子根）
-├─ tests/                      # 158 条单测（`node tools/run-tests.mjs`）
+├─ tests/                      # 单测（`node tools/run-tests.mjs`）
 ├─ tools/{cdp-pick-check,mock-bridge,mutation-check,mutation-stage-assets,dist-guard,dist-race-probe,popup-shot,real-bridge-stage-probe,run-tests,no-undef-check}
 ├─ verify.mjs                  # V1–V21（V2b 产物正面清单、V17A A 接通/⑤/③、V17B 网页版通道、V21 协议一致）
 ├─ .gitignore                  # 两个门禁标记（.building / .mutation-running）+ .shots/ 不进版本库
@@ -162,7 +162,7 @@ task-3（本轮）删除：`src/clip/clip.html` + `src/clip/clip.js`（被网页
 - 页面侧只校验 `event.source === window` + 同源 + 形状 + `reqId` + 信封校验；
   **订正**：契约原文第 2 条要求页面看到 `event.origin === chrome-extension://<id>` —— 这条在
   `postMessage` 上**不可实现**（内容脚本与页面共享同一个窗口，同窗口消息的 origin 必然是页面自己的
-  origin，Chrome 官方文档明说两个方向都只能走共享 DOM）。订正已写进当时的 `docs/import/02` §5.7 与
+  origin，Chrome 官方文档明说两个方向都只能走共享 DOM）。同一条订正见
   `src/lib/clip/inpageBridge.ts` 的模块注释；
 - 注入脚本**自包含**（只有一个顶层声明，不 import 任何东西 —— `executeScript({func})` 传的是源码副本），
   因此协议字面量在两处各写一份，`verify.mjs` 的 **V21** 逐字比对。
@@ -273,13 +273,8 @@ node tools\cdp-pick-check.mjs                                   # 真知乎文�
 
 ## 11. 已知限制与未验证项（诚实清单）
 
-1. **`整页提取` 的正文预览未在真机上看到（UNVERIFIED）**：本机 8787 是用户**正在使用的真 Opennote**，
-   扩展探测顺序永远先命中它，而**它的令牌拿不到** —— 运行中的是 `app: 0.2.0`，`bridge.json` 里只有
-   `tokenHash` / `tokenLast4`（**没有**明文；仓库里的 `electron/bridge.cjs` 已有 `tokenPlaintext`，但那是
-   未运行的版本）；扩展自己的 `chrome.storage.local` 是空的；应用没有开远程调试端口（只有 8787）。
-   已扫过 `%APPDATA%\opennote`（507 个文件，排除缓存）与 Chrome 配置里的扩展存储，**没有任何**能
-   sha256 对上 `tokenHash` 的明文。→ 解锁方式：把令牌贴进 popup，或运行仓库版应用后再跑一次。
-   真机目前只证到「点一下确实把来源切到整页正文（`data-mode=page`）」。
+1. **「粘贴令牌 → 连接」无法在 CDP 里自动验收**：action popup 在 CDP 环境下处于隐藏态、定时器被节流，
+   消息发不出去。这一步靠人工在真 popup 里验证（见 `tools/cdp-pick-check.mjs` 头部说明）。
 2. **键盘快捷键与右键菜单没有在真机上触发过**：`Alt+Shift+S` 与右键项都需要浏览器进程层面的输入，
    CDP 到不了扩展命令注册表；它们与 popup 共用 `background.js` 的同一函数，单测覆盖消息分支。
 3. **popup 打不开时的页面内提示条**（`已选好这一块。点扩展图标看预览。`）只被 V14 静态断言 +
@@ -294,262 +289,3 @@ node tools\cdp-pick-check.mjs                                   # 真知乎文�
 8. **候选标签页判定是启发式的**（标题或 URL 里带 `opennote`）：标题里出现 Opennote 的普通网页也会成为
    候选，点下去握手不通过就如实报一句，并把那个标签页记进本会话的失败集合。多标签页时只挑**一个**
    （URL 里带 opennote 的优先 → 活动标签页 → 标签页顺序），不做选择器。
-
-## 12. 变更记录
-
-### 12.-1 0.4.0（网页版通道：剪藏到已打开的网页版）
-
-**用户原话**：「如果检测到当前浏览器打开了 opennote 网页版，在剪切上面加一个按钮，比如剪切到 xx 网址，
-比如 buglan.github.io」。落地为契约 02 §5.7 / FR-39 那条**一直只有文档、没有实现**的页面内桥。
-
-- **权限**：新增 `tabs`（发现网页版标签页的唯一办法）+ `optional_host_permissions` 两条（安装期无提示，
-  按 origin 逐个申请）。`host_permissions` 一条没动（仍是 10 条回环）。V1 新增可选主机权限断言，
-  **V8 反向**（原来断言「不需要 tabs」，现在断言「必须有 tabs」并写明理由）。
-- **新增两个产物**：`content/inpage-bridge.js`（自包含注入函数，`hello → ready → import → result`）、
-  `lib/inpage.js`（协议常量与候选判定的唯一事实源）。24 → **26** 个文件，V2b 清单同步。
-- **popup**：底栏多一颗 `#webPrimary`，**位置在主按钮之前**（DOM 顺序，V17B 盯），CSS 靠
-  `.clip__foot{flex-wrap:wrap}` + `flex:0 0 100%` 独占第一行；默认 `hidden`（没检测到就没有这颗按钮）。
-  可见性判定只有一个产地 `webTargetFor(plan)`。
-- **background**：`clipActiveTab()` 里的抽取与建信封抽成 `buildEnvelopeForTab()`，本地桥与网页版
-  两条投递路径**共用**（否则两条路迟早给出不一样的正文）；新增 `detectWebTarget()` /
-  `deliverToWebPage()` / `askInpage()`（注入 + 回执挂起表 + 5 s 上限）与 `settleInpage()`。
-- **门禁**：V7 逐字文案 +9 条、V12b 消息清单 14 → 16 条、新增 **V17B**（按钮位置/可见性/CSS/文案/
-  独立点击路径）与 **V21**（注入脚本自包含 + 6 个协议常量两处逐字一致 + 无 `"*"`）；
-  测试 144 → 158 条；`tools/mutation-check.ps1` 新增一个变异（把按钮挪到主按钮之后必须红）。
-- **文档**：`docs/import/02` §5.7 记下页面侧 origin 判据的**订正**（内容脚本的 postMessage 必然带
-  页面自己的 origin），`docs/import/03` 新增该按钮的 UI 条目与逐字文案。
-
-### 12.0 0.3.2（task-3：接通网页版剪藏页 + 删旧页 + ⑤②③①）
-
-**A 接通（用户要的「网页版剪藏页」）**：扩展侧只做两件事 —— ① `POST /v1/clip/stage`（Bearer 长期令牌，
-请求体形状冻结在 `lib/stage.js`，**可执行断言**）；② 成功后 `chrome.tabs.create({ url: openUrl })`。
-`openUrl` **只来自接口返回值**（`openUrlOf()` 取不到就是 `null`），扩展侧不拼端口、不拼 `stageId`；
-失败**不打开页面**，把原因如实写在 popup 里。卡片上的图标入口恢复渲染（`CLIP_WEB_READY = true`，
-无网址时不渲染）。旧页 `src/clip/clip.html` + `clip.js` 删除，**连同它的 `?tabId=` 路由与 `tabById()`**。
-
-**⑤ 两个按钮的选中态**（用户报过「看不出选的是元素还是整页」）：`aria-pressed` 同时驱动读屏与视觉
-（`.clip__pick .btn[aria-pressed="true"]`），着色只用既有令牌 `--accent-soft` / `--accent` / `--accent-line`
-（新增令牌 0）。
-
-**② 预览卡片「像 Opennote」**：正文从「一行纯文本摘要」改为**块级渲染**（标题 / 表格 / 代码块 / 引用 /
-列表 / 分隔线 / 段落 + 三种行内标记），取值逐条对照 `src/styles/editor.css` 与 `tokens.css` 的真实值：
-正文 `--font-mono` + `--doc-fs` + `--doc-lh`；H1 1.85em/600/-.014em + 2px `--rule`；`#` 用 `--ink-3`；
-H2 1.45em/600 + 1px `--rule`；表格通栏 1px `--rule`、表头 `--paper-3`、单元格等宽；代码 `--code-bg`。
-**预览不加载任何远程图片**（图片渲染成文字占位）。新增令牌 0。
-
-**③ 图片下载开关（默认关）**：开关在卡片上（工具条仍是两个按钮）。打开时**真的把字节下下来**，
-只有拿到字节才产出 02 §2.5 形状 `{name, mime, dataBase64}`；拿不到字节（无权限 / 跨站 / 超时 /
-HTTP 非 2xx / 太大 / 非图片）→ **这一条不进 `assets[]`**、正文里的原始 URL **原样保留**、
-原因逐条如实进 `warnings[]`，popup 先把说明摆出来再给「打开编辑页」（不静默打开）。
-**绝不发一个桥必拒的形状**（`{url,alt}` 会让真桥 422 `IMP-4003 detail.field="assets[0].name"`）。
-不新增权限、零依赖、新增令牌 0。
-
-**① 夜版帧证据（根因修复）**：`page-01-mask-paper` 与 `page-02-mask-night` 字节数完全相同（31744）的根因
-**不是** `Emulation.setEmulatedMedia`，而是**影子根里没有主题**：注入的令牌原样保留 `[data-theme="night"]`
-这类**根属性选择器**，而影子根匹配不到影子树外面的祖先。修法两步、都不手抄色值：
-① `build.mjs` 把根属性选择器机械改写成 `:host(...)`（25 处）；② `content/picker.js` 把页面根上的
-`data-theme` / `data-accent` / `data-font` / `data-width` **镜像到我们自己创建的宿主元素**上
-（只写我们创建的节点，㉝ 的「不得改页面 DOM」不变）。证据见 §14。
-
-**门禁变化**：V2 新增 **V2b 产物正面清单**（逐个列出「该在的」与「必须不在的」；清单不对就**停在那里**，
-不在半截产物上跑完再报一堆假红）；V17A 新增「A 接通 + ⑤ 选中态 + ③ 图片开关」一组；
-V7 逐字文案 76 → 92 条；`verify.mjs` 顶部 V1–V20 不变。新增反向验证工具
-`tools/mutation-stage-assets.mjs`（7 个变异，每个先证明落地：命中处数 + 前后 sha256，没落地 `NO_EFFECT` + exit 2）。
-
-### 12.0.1 0.3.3（真机验收轮：两栏换位 + 图片开关 + 删说明句）
-
-用户真机验收提的两批界面意见，落成两件（同一轮的上下半场）：
-
-**上半场（`00` §6.16（53），上一个提交）**：网页版剪藏页**两栏换位**（左预览、右编辑；换的是 DOM
-顺序而不是 CSS `order`，视觉顺序与 Tab 键顺序一致）；popup 的「图片一起保存」从卡片挪到**工具条那一行**。
-
-**下半场（`00` §6.16（54），本条）**：用户对着真机截图**画了两个红框**，逐条落成：
-
-- **红框里的说明文字删除**，两处：`选择模式进行中` 的那两句（`03` `UI-01/C68`+`C69`）与图片开关
-  下面那三条状态说明（`C89`/`C90`/`C95`）。`verify.mjs` 的 V7 逐字清单同步**移除 6 条条目**
-  （92 → 86）——判据对象不存在了就移除条目，不是放宽判据。
-- **`#pickNote` 不许跟着一起删**：它还是**点选失败的出口**（四因分离文案 + `#pickDetail` 的真实原文）。
-  删掉它就是把「点了一下没进选择模式」变成静默失败。V17A 新增一条反向断言卡住这一点。
-- **图片开关「始终」与两个按钮同一行**：上一轮只把它挂进 `#pickRow` 还不够 —— `#pickNote` 是
-  `flex-basis:100%` 的**整行子项**，**排在它后面的兄弟一定被挤到下一行**：只要那一行有话说
-  （点选失败 / 等待点选），开关就掉到第三行（用户第二张截图里的现场）。做法：`mountImageSwitch()`
-  改用 `insertBefore(imageSwitch(), pickNote)`，位置与「那一行有没有说明句」解耦；CSS 加 `flex:none`
-  （不许被压缩成「同一行」的样子）。判据盯**兄弟顺序**：`verify.mjs` V17A 两条 + 单测一条。
-- **依旧不破 ㊶**：㊶ 冻结的是工具条上的**动作**只有两个；删的是句子、挪的是复选框，动作数量没变。
-
-**做法与验证**：`node build.mjs` → `node verify.mjs`（V1–V20 全绿，V7 = 86 条）→
-`node tools/run-tests.mjs`（144 条全绿）；视觉证据是用**新镜头** `card-pickfail` 出的图（见 §14）——
-它专门把「工具条那一行多出一句失败说明」这个最容易被挤下去的状态拍下来。
-
-### 12.0.2 0.3.5（首启令牌块：补材质 + 主句唯一产地）
-
-**用户原话**：「第一次启动的时候，需要向用户要密钥，然后此时的样式有问题，文本贴在边框附近，
-没有正确的 border 和 margin」。
-
-**根因不是「哪条 margin 写小了」**：`.clip__token`（令牌块）从 0.3.1 起**一条 CSS 规则都没有** ——
-`git log -S 'clip__token' -- src/popup/popup.css` 是空的：**从来没写过，不是被删了**。0.3.1 把配对码
-整体删除那一轮，只落了 HTML（`#tokenRow`）与渲染逻辑，于是首启屏上它是这么个东西：`<p>` 吃 UA 默认
-外边距、输入框与「连接」各占一行、整块左右都贴到窗口边缘（现场见 §14 的 `card-token-before`）。
-同一段代码还带出三件连带缺陷：
-
-- **同一句话说两遍**：`#tokenMain` 的 HTML 默认文案与错误块（`.clip__alert`）里的 `IMP-2001` 是同一串字；
-- **`IMP-2002` 时说的是错话**：输入框在「令牌不正确」时也露出来，而写死的那句是「还没有配置访问令牌」；
-- **插件设置挂着一张假错误卡片**：`settingsPlan` 没有 `code`、没有动作，错误块靠兜底句 `IMP-4014` 撑满 ——
-  用户在「插件设置」里读到的是「导入时出现了内部错误，已记录日志。请重试一次。」（现场见 §14 的
-  `card-token-saved-before`）。
-
-**做法（三处，互相独立）**：
-
-1. `popup.css` 按 `03` §6.1 的 `.clip__token` 行补齐材质：`--paper-2` 内嵌块 + `--rule` 边框 +
-   `--radius-sm` + `--s3` 内外边距；`label` + `.field`（`--font-mono`）+ 主按钮**同一行**；S30 的只读回显
-   用 `--code-bg` 等宽块 + 「重新粘贴令牌」同排。两条 `display:flex` 的行各自补 `[hidden]{display:none}`
-   兜底 —— 同 `#primary` 那个坑：**作者 `display` 会盖掉 UA 的 `[hidden]`**。
-2. `popup.js`：令牌块的**主句只有一个产地** —— `blockNode()` 把这一态的真实句子（`IMP-2001`/`IMP-2002`）
-   写进 `#tokenMain`，错误块不再重复渲染 `<p>`；没有主句、没有 `code`、没有动作时（插件设置），
-   错误块**整个不渲染**（不再留一张只有边框的空卡片）。
-3. 令牌块本体**位置不变**（仍在 `.clip__body` 里，**不搬进**错误块 —— 搬进去就是卡片套卡片、双层边框）；
-   `tokenInputBlock()` 交回空片段，删掉 0.3.1 留下的空 `<div>` 占位：它唯一的作用是让「这张卡片是不是空的」
-   恒为假（第 2 条那个判断因此永远进不去）。
-
-**判定**：`node build.mjs` → `node verify.mjs`（V1–V20 全绿）→ `node tools/run-tests.mjs`（151 条全绿，
-其中新增 4 条）。4 条新判据做了**变异自检**：把 `src/` 换回改动前那一版（`git archive HEAD extension/src`
-到临时目录后重跑同一个测试文件），**正是这 4 条红、其余 17 条绿** —— 守卫能红，不是恒绿的装饰。
-
-**一个字都没碰的**：用户可见文案（V7 的逐字清单不变）、`tokens.css`（55 个令牌，V5/V19 兜底）、
-扩展版本号（发版时用 `pnpm release:version --extension` 两处一起写）。
-
-### 12.1 0.3.2（M1 极简 + M2 清死代码）
-
-**M1（task-24，用户可见）**：界面只剩 `选择当前元素` + `整页提取` 两个按钮；三区分段、模板选择器、
-来源三选一、`存到`、`标签`、`追加到笔记` 的 DOM 全部退场（不留死元素）；右键菜单只剩一项；
-正文不再生成 `## 高亮` 小节；**来源信息自动填写、允许空值**（提取不到就下发 `null`，由应用侧整行省略）；
-默认进收件箱不变。`popup.js` 1430 → 843 行。
-
-**M2（task-28，零用户可见效果）**：删除模板与高亮两个模块 + `options/**` + manifest `options_ui` +
-两个 `chrome.storage` 键；`background.js` 里的死引用与 10 个死消息分支清除；`verify.mjs` 删掉 V10/V11
-（逐条写明「为什么不再适用」）、V2 的 options 断言反向、V17 升级为「死模块不许进产物 + 产物确实变小」、
-新增 **V18**（令牌回显）；删除 `tests/templates.test.mjs` / `tests/highlights.test.mjs`，新增
-`tests/minimal-m1.test.mjs` / `tests/token-tail.test.mjs`；README 去 doc-debt（本文）。
-
-**顺带修掉两个真缺陷**：① 粘贴令牌后只读回显尾 4 位显示 `????`；② 元素模式剪藏没把已选元素交给
-`buildClipEnvelope`（会提交空正文）—— 现在与预览走同一条取法 `currentPicked()`。
-
-**M2 收尾（门禁可信度）**：修掉「门禁读一个正在被写的产物」这一族问题 —— `build.mjs` 立 `.building`
-开工标记 + 写 dist 全量指纹；`verify.mjs` 见标记即退出码 2，并新增 **V19 产物一致性**；
-`tests/build-guard.test.mjs` 6 条把守卫的两种判定（标记 / 指纹）与**接线**都钉住；
-新增诊断工具 `tools/dist-race-probe.mjs` 量化窗口（实测构建期 15% 采样会读到半写产物）。
-详见 §1.1。
-
-### 12.2 0.3.1（元素选择 + 去配对）
-
-- ㉝ 元素选择取代选区浮标：`content/picker.js` 覆盖层（closed 影子根、`pointer-events:none`、点击三重阻断、
-  `Esc`、退出即移除、不动宿主页面 DOM）；`Alt+Shift+S` 语义改为「进入元素选择模式」；浮标与 `selectionchange` 删除；
-- ㉞ 配对整体删除，改为粘贴 47 字符长期令牌（`TOKEN_RE = /^opn_[A-Za-z0-9_-]{43}$/`）；
-- task-21 四因分离：`no_url` / `restricted_scheme` / `injection_failed` / `extraction_failed` 各一句真话
-  （`src/lib/pick.js` 单一来源），注入失败把 `chrome.scripting` 的真实原文显示在 popup 的 `#pickDetail`；
-- 页面内药丸反馈随浮标删除，改为 `chrome.action` 徽标。
-
-### 12.3 0.2.0 / BLOCK-1（历史）
-
-信封与契约（`opennote.import/v1`）、落点与去重、离线队列、三级复制降级、收件箱回执文案。
-
-## 13. 真机跑通记录（卡死修复后一轮）
-
-令牌**从盘上自己取**，不在对话里转抄（少一个产地）：
-
-```powershell
-cd extension
-$env:OPENNOTE_PICK_TOKEN = (Get-Content "$env:APPDATA\opennote\bridge.json" -Raw | ConvertFrom-Json).tokenPlaintext
-node tools\cdp-pick-check.mjs
-```
-
-| 次 | 结果 | exit |
-| --- | --- | --- |
-| ① 修 `workerSession` 之前 | 内容断言全 PASS，但工具自己在 `finally` 里抛 `workerSession is not defined` → 中断 | 1 |
-| ②③ 修好之后 | `popup 在 8 秒内离开加载态` PASS、`popup / service worker 没有 Uncaught 或 console.error` PASS、`整页提取` 正文预览 PASS | 1（1 项 FAIL，见下） |
-
-- **新增两条断言**（本轮派单的验收点）：① popup 必须在 **8 秒内离开加载态** —— 用户那个卡死本可被它抓住，此前缺的就是它；② popup **与 service worker** 的 `Runtime.exceptionThrown` / `consoleAPICalled(error)` / `Log.entryAdded(error)` 任一出现即 FAIL。
-- **`整页提取` 的正文预览已解锁**（此前 UNVERIFIED）：对真 8787 跑，预览区出现的是页面正文（`## 中文排版指北 …`），且「预览里出现的就是页面上的正文」PASS。
-- ~~**仍未过的一条：`粘贴令牌 → 连接 → 只读回显` FAIL（原因未定，未修）**~~ → **2026-09-30 定案（见下）**。现场：令牌 47 字符、通过本地预检（`#tokenError` 未出现、无 `aria-invalid`），但 `opennote:set-token` 回来后 `reply.ok` 为假、popup 没进只读回显；同时 `%APPDATA%\opennote\bridge.log` 在这三次运行期间**没有任何新条目**（既无 `auth.fail` 也无 `import.ok`）。同一个桥（06:58:52 启动）在 07:10:59 / 07:24:20 记过扩展的两次 `import.ok`，说明这条链曾经通。
-
-### 13.1 定案：`粘贴令牌 → 连接` 是 **CDP 环境 artifact**，用户侧人工验证可用
-
-**结论（第三种状态）**：
-> 真机 CDP 环境下的 action popup 处于**隐藏/失焦态被节流**，导致工具无法驱动该路径；
-> **用户侧已由用户本人验证可用**。
-
-- 证据：① CDP 真鼠标点击后 `chrome.storage.local` 里 `hasToken:false`、SW console **没有** `set-token：收到`（消息根本没发出）；② 探针打印 popup 的 `document.visibilityState === "hidden"`；③ **用户在真 popup（非 CDP）里粘贴 47 字符令牌 → 点「连接」→ 连上了**。
-- **这条验收的边界**：「粘贴令牌 → 连接」这一步，**扩展侧的自动化验收到此为止** —— 有效证据来自**用户本人的人工验证，不是机器**。它既不是「未验证」，也不是「机器已验证」。
-- 为此留下的东西（不许撤）：`storeManualToken` 的 **`set-token：收到`** 探针与 `visibilityState` 打印 —— 没有它们只能在「产品坏了 / 工具坏了」之间猜；`tools/cdp-pick-check.mjs` 头部的**边界声明**（下一个人不会再追一遍）。
-- 这一轮顺带查实的**真产品缺口**（独立于上面的 artifact）：`storeManualToken` 的 `discover()` **原先完全没有超时** —— 对 8787–8796 逐个请求，任一端口「接受连接但不回话」就能拖死整条链，用户看到的就是「点了连接什么都没发生」。已加 `settleWithin(..., DISCOVER_TIMEOUT_MS=3000)` 并**先保存令牌再探测**（动作的成败不该由旁支决定）。
-
-## 14. 视觉证据（task-3：⑤②①）· 图在 `extension/.shots/`（已 gitignore）
-
-**先说清这些图是什么**：它们由 `node tools/popup-shot.mjs` 生成 —— **真** `popup.js` / **真** CSS /
-**真** `dist/content/picker.js`，只是换了个宿主（本地 http + 一个 `chrome` 替身）。
-**它们不是 action popup 的截图**（`T-11`：真机 CDP 里 popup 被节流，那条路机器不可验）。
-本工具是**诊断工具、不是门禁、不得当验收证据引用**；逻辑那一半由 `tests/**` 与 `verify.mjs` 卡。
-
-| 文件 | 是什么 | 字节 | sha256（前 16） |
-| --- | --- | --- | --- |
-| `.shots/card-before-page.png` | ② 改之前：正文是一行纯文本摘要（`#`/`**` 原样、4 行截断、无表格） | 37080 | `54329bb19c5f2b84` |
-| `.shots/card-page.png` | ② 改之后：`#` 暗灰 + 衬线粗体大字 + 通栏细线；正文等宽；表格 1px 通栏、表头略深 | 39800 | `1b362b412d8383d7` |
-| `.shots/card-before-element.png` | ⑤ 改之前：两个按钮**一模一样**（用户原话「看不出选的是元素还是整页」） | 32021 | `40b25da8aa1185db` |
-| `.shots/card-element.png` | ⑤ 改之后：`重新选择` 处于选中态（`--accent-soft` 底 + `--accent` 字），来源行写 `已选择 article` | 34740 | `d4f3a13823ad2833` |
-| `.shots/card-page-night.png` / `.shots/card-element-night.png` | 同一套卡片走**夜读**主题（深色纸） | 38354 / 33256 | `7f3dc9f8fe7bbfea` / `4011899806a39418` |
-| `.shots/card-warn.png` | ③ 的降级说明：图片没下载下来 → 说明摆出来 + 主按钮变 `打开编辑页`（不静默打开） | 24655 | `8e5416971d8a03ea` |
-| `.shots/picker-before-paper.png` | ① 修复**前**、亮色：覆盖层用纸色压暗（正常） | 20850 | `5fc17dd3a2f49686` |
-| `.shots/picker-before-night.png` | ① 修复**前**、夜读：覆盖层仍用**亮色纸**（深色页面上蒙一层灰白）＝ 缺陷现场 | 20994 | `dc7f1a725906a9b6` |
-| `.shots/picker-paper.png` | ① 修复**后**、亮色：与修复前**逐字节相同**（`5fc17dd3a2f49686`）⇒ 修复没碰亮色那条路 | 20850 | `5fc17dd3a2f49686` |
-| `.shots/picker-night.png` | ① 修复**后**、夜读：覆盖层改用夜版纸色（「洞」比四周亮、跟随之标签转为浅色墨） | 21267 | `68d79a4a4134b7d6` |
-
-**0.3.3 重出的一轮（`00` §6.16（54）：删说明句 + 图片开关「始终」与两个按钮同一行）**：
-上面表里 `card-page` / `card-element` 两行是 **v5 那一轮**的现场（字节/sha 属于那一轮的版本，留着用于那一轮的对比）；
-本轮重出后的三帧如下 ——
-
-| 文件 | 是什么 | 字节 | sha256（前 16） |
-| --- | --- | --- | --- |
-| `.shots/card-page.png` | 0.3.3：工具条那一行 = `选择当前元素` + `整页提取` + `图片一起保存`（靠右）；开关下面**没有**说明行 | 36181 | `bcd5ffbe6d1d4886` |
-| `.shots/card-element.png` | 同上，来源 = 已选元素（`重新选择` 处于选中态，来源行 `已选择 article`） | 24194 | `908e68bdb9ba11f2` |
-| `.shots/card-pickfail.png` | **新镜头**：点选失败 ⇒ 工具条那一行多出一句失败说明（`#pickNote`），开关**仍**在第一行 —— 用户 0.3.3 第二张截图里它正是被这一行挤到了第三行 | 40661 | `d60edb655190181c` |
-
-三帧出自同一批命令：`node tools/popup-shot.mjs --shots=card-page,card-element,card-pickfail`。
-它们证明的是**静态排版**（开关与两个按钮同排、说明行只剩「点选失败」这一条路径），
-不是真机点击路径（`T-11` 仍归人工）。
-
-**怎么读这张表（可证伪的签名，不是「看着不一样」）**：
-- 同一个主题下「修复前 vs 修复后」：**亮色两帧字节完全相同**（20850 B / `5fc17dd3…`），
-  **夜读两帧不同**（`dc7f1a72…` → `68d79a4a…`）⇒ 改变的**只有夜版那条路**，正是本次修的范围；
-- 同一个版本下 `paper` vs `night`：修复前**也**不同 —— 但那个差异来自**页面自身**的背景（页面也是
-  亮/暗两套），**不是覆盖层换了装**；所以判据必须盯上面那一条同主题对比，不能只看「两帧不一样」。
-- 旧的 `page-01-mask-paper.png` / `page-02-mask-night.png`（各 31744 B、来自 `cdp-pick-check` 的
-  `Emulation.setEmulatedMedia`）**保持原样留着**，作为「上一次为什么没验出来」的现场：那次两帧字节相同，
-  原因是影子根里根本没有主题可言（见 §12.0 ①）。
-
-**0.3.5 重出的一轮（首启令牌块：材质 + 主句唯一产地，见 §12.0.2）**：新镜头 `card-token` /
-`card-token-night` / `card-token-saved`，外加两帧同状态对照（`card-token-before` /
-`card-token-saved-before`，走 `variant=before`，读的是 `.shots/before/` 里**改动前**的那一版源码）：
-
-| 文件 | 是什么 | 字节 | sha256（前 16） |
-| --- | --- | --- | --- |
-| `.shots/card-token-before.png` | 改动前：主句贴着窗口左边缘（无边框、无内外边距），「连接」被挤到单独一行；下面那块把同一句又说了一遍 | 37723 | `a663800580d97b0a` |
-| `.shots/card-token.png` | 改动后：`--paper-2` 卡片 + `--rule` 边框 + `--s3` 内外边距；`访问令牌` + 输入框 + `连接` 同一行；同一句只说一遍 | 33647 | `d10c1908fbf2a3db` |
-| `.shots/card-token-night.png` | 同上，夜读主题 | 33474 | `5385ef37a1ffe5e4` |
-| `.shots/card-token-saved-before.png` | 改动前 · 插件设置：裸文本 + 一张写着 `IMP-4014`（与「插件设置」毫无关系的假错误）的卡片 | 24347 | `c0e7a6191b9a11ce` |
-| `.shots/card-token-saved.png` | 改动后 · 插件设置（`S30`）：只剩一张卡片 —— `--code-bg` 只读回显 + `重新粘贴令牌` + `C73` 次行 + 代价披露 | 23761 | `68d8da317b17b27d` |
-
-同批命令：`node tools/popup-shot.mjs --shots=card-token,card-token-night,card-token-saved,card-token-before,card-token-saved-before`。
-
-**没被这次改动碰到的那条路可以自证**：`card-page` 重出后仍是 **36181 B / `bcd5ffbe6d1d4886`** —— 与上面
-0.3.3 那一轮的记录**逐字节相同** ⇒ 连接正常态一个像素都没动（这一帧没有令牌块，所以它接不住本轮的改动，
-正好当对照组）。
-
-**读这一轮的表要多知道一件事（诚实边界）**：这些帧在**页头那一条**（像素 `y≈12–55`）会有 0–11 B 的
-run-to-run 抖动 —— 与本次改动**无关**：0.3.3 就有的 `card-element` 同样会在 23959 B / `8e135de2131151fb`
-与 23970 B / `e1ab675589ff5eb2` 之间跳（各跑 4 次的实测）。所以上表的字节/sha 是**某一次运行**的取值，
-不能拿「字节完全相同」当本轮的判据；本轮的可证伪判据是 `tests/popup-card.test.mjs` 里那 4 条 +
-同状态两帧的**可见差异**（主句首行最左的深色像素：改前 `x=2`，改后 `x=30` —— 差值正是
-`--s3` 外边距 + `--s3` 内边距 + 1px 边框 = 25px，再用 Pillow 在两帧上量的）。
-
-**已知边界（不许写成已验）**：以上都是**静态渲染**；真机 action popup 里的点击路径仍归 `T-11`（人工）。
-
