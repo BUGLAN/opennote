@@ -38,8 +38,30 @@ describe("renderReadingMarkdown", () => {
     expect(renderReadingMarkdown("`$a$`")).toBe("<p><code>$a$</code></p>\n");
   });
 
+  it("高亮、双链、任务列表照编辑器渲染，不露出标记", () => {
+    expect(renderReadingMarkdown("a ==重**点**== b")).toBe("<p>a <mark>重<strong>点</strong></mark> b</p>\n");
+    expect(renderReadingMarkdown("a == b\n\n==  ==")).not.toContain("<mark>");
+    expect(renderReadingMarkdown("见 [[周报#本周]]")).toContain('data-wiki="周报" class="md-wikilink">周报#本周</a>');
+
+    const tasks = renderReadingMarkdown("- [ ] 未完成\n- [x] 已完成\n- [链接](a.md)");
+    expect(tasks.match(/class="task-list-item"/g)).toHaveLength(2);
+    expect(tasks).toContain('<input type="checkbox" class="task-checkbox" disabled="">未完成');
+    expect(tasks).toContain('<input type="checkbox" class="task-checkbox" disabled="" checked="">已完成');
+  });
+
+  it("单个回车换行；独占一行的图片带居中类，夹在文字里的不带", () => {
+    expect(renderReadingMarkdown("第一行\n第二行")).toContain("<br>");
+    expect(renderReadingMarkdown("![图](a.png)")).toContain('<p class="md-media-line">');
+    expect(renderReadingMarkdown("前 ![图](a.png)")).not.toContain("md-media-line");
+  });
+
+  it("代码块带语言标签，没写语言的不带", () => {
+    expect(renderReadingMarkdown("```js\n1\n```")).toContain('<pre><span class="code-lang">js</span><code');
+    expect(renderReadingMarkdown("```\n1\n```")).not.toContain("code-lang");
+  });
+
   it("其余与导出管线一致", () => {
-    const source = "# 标题\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n![图](a.assets/x.png)";
+    const source = "# 标题\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n文字 ![图](a.assets/x.png)";
     expect(renderReadingMarkdown(source)).toBe(renderMarkdown(source));
   });
 });

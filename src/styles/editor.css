@@ -257,27 +257,6 @@
   transform: rotate(42deg);
 }
 
-/* ---- wiki links -------------------------------------------------------- */
-.cm-content .md-wikilink {
-  color: var(--accent);
-  background: var(--accent-soft);
-  border-radius: 4px;
-  padding: 0.08em 0.34em;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background var(--dur-fast) var(--ease);
-}
-
-.cm-content .md-wikilink:hover {
-  background: color-mix(in srgb, var(--accent) 22%, transparent);
-}
-
-.cm-content .md-wikilink.is-missing {
-  color: var(--ink-3);
-  background: var(--paper-3);
-  border: 1px dashed var(--rule-strong);
-}
-
 /* ---- blockquote -------------------------------------------------------- */
 .cm-content .cm-line.md-quote {
   border-left: 2px solid var(--rule-strong);
@@ -516,15 +495,6 @@
 .cm-content .md-media--block {
   max-width: 100%;
   padding: 0.6em 0;
-}
-
-.cm-content .md-media.is-missing {
-  display: inline-block;
-  padding: 0.3em 0.7em;
-  border: 1px dashed var(--rule-strong);
-  border-radius: var(--radius-sm);
-  color: var(--ink-3);
-  font-size: 0.86em;
 }
 
 /* 光标支柱（见 `caret.ts`）只供量位置，不参与行高。 */

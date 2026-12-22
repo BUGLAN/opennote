@@ -292,7 +292,8 @@ const CODE_NODES = /^(?:InlineCode|FencedCode|CodeBlock)$/;
 
 const URL_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 
-function classifyLink(raw: string, notePath: string): LinkTarget | null {
+/** 链接目标归类：外链交给系统打开，相对路径按笔记所在目录解析，`#锚点` 返回 null。 */
+export function classifyLink(raw: string, notePath: string): LinkTarget | null {
   const value = raw.trim().replace(/^<|>$/g, "");
   if (!value || value.startsWith("#")) return null;
   if (/^https?:\/\//i.test(value) || URL_SCHEME.test(value)) {

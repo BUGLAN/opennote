@@ -128,7 +128,7 @@ const baseTheme = EditorView.theme({
 });
 
 /** Palette for fenced code, expressed through the shared token classes. */
-const codeHighlight = HighlightStyle.define(
+export const codeHighlight = HighlightStyle.define(
   [
     { tag: t.keyword, class: "tok-keyword" },
     { tag: [t.controlKeyword, t.moduleKeyword, t.operatorKeyword], class: "tok-keyword" },

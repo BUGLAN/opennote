@@ -1,10 +1,13 @@
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, type MouseEvent, type ReactNode } from "react";
 import { resolveImageSrc } from "../data/assets";
 import { splitFrontMatter } from "../lib/utils";
 import { decodeMarkdownHref } from "../lib/markdown";
 import { renderReadingMarkdown } from "../lib/readingMarkdown";
 import { useUi } from "../data/ui";
+import { bridge } from "../editor/bridge";
+import { highlightCodeHtml } from "../editor/codeHtml";
 import { renderMath } from "../editor/math";
+import { classifyLink } from "../editor/media";
 import { renderMermaid } from "../editor/mermaid";
 import type { Note } from "../data/types";
 
@@ -36,7 +39,14 @@ export function ReadingView({ note }: { note: Note }): ReactNode {
       const src = decodeMarkdownHref(img.getAttribute("src") || "");
       if (!src || /^(https?:|data:|blob:)/i.test(src)) continue;
       void resolveImageSrc(src, baseDir).then((resolved) => {
-        if (cancelled || !resolved) return;
+        if (cancelled) return;
+        if (!resolved) {
+          const missing = document.createElement("span");
+          missing.className = "md-media is-missing";
+          missing.textContent = `图片未找到：${img.alt || src}`;
+          img.replaceWith(missing);
+          return;
+        }
         if (img.getAttribute("src") !== resolved) img.setAttribute("src", resolved);
       });
     }
@@ -44,6 +54,23 @@ export function ReadingView({ note }: { note: Note }): ReactNode {
       cancelled = true;
     };
   }, [html, note.folderId]);
+
+  useEffect(() => {
+    const host = ref.current;
+    if (!host) return;
+    for (const link of host.querySelectorAll<HTMLElement>("a[data-wiki]")) {
+      link.classList.toggle("is-missing", !bridge.hasNote(link.dataset.wiki ?? ""));
+    }
+    let cancelled = false;
+    for (const code of host.querySelectorAll<HTMLElement>("pre > code[class^='language-']")) {
+      void highlightCodeHtml(code.textContent ?? "", code.className.slice("language-".length)).then((out) => {
+        if (!cancelled && out !== null) code.innerHTML = out;
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [html]);
 
   useEffect(() => {
     const host = ref.current;
@@ -79,6 +106,20 @@ export function ReadingView({ note }: { note: Note }): ReactNode {
     };
   }, [html, theme, appearance]);
 
+  // 不接住的话，点链接会让整个应用跳走。
+  const onClick = (event: MouseEvent<HTMLElement>) => {
+    const anchor = (event.target as HTMLElement).closest("a");
+    if (!anchor) return;
+    event.preventDefault();
+    if (anchor.dataset.wiki) {
+      bridge.openWikiLink(anchor.dataset.wiki);
+      return;
+    }
+    const target = classifyLink(anchor.getAttribute("href") ?? "", note.id);
+    if (target?.kind === "external") bridge.openExternal(target.url);
+    else if (target) bridge.openLocalLink(target.path);
+  };
+
   /*
    * 滚动容器是**外层**，正文是内层 —— 与编辑器同一套结构（`.cm-scroller` 满宽负责滚动、
    * `.cm-content` 居中限宽）。原来的写法把 `overflow-y: auto` 直接放在居中的 `.reading`
@@ -87,7 +128,7 @@ export function ReadingView({ note }: { note: Note }): ReactNode {
    */
   return (
     <div className="reading-scroll">
-      <article ref={ref} className="reading prose" dangerouslySetInnerHTML={{ __html: html }} />
+      <article ref={ref} className="reading prose" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />
     </div>
   );
 }

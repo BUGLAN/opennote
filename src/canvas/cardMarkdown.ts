@@ -3,7 +3,7 @@
  *
  * 和导出 / 阅读视图用同一个解析器配置（markdown-it + DOMPurify），只多两件卡片专属的事：
  *
- * 1. `[[双链]]` / `[[目标|别名]]` / `[[目标#标题]]` 渲染成可点的链接，目标放在 `data-wiki` 上
+ * 1. 双链、高亮、任务列表照编辑器渲染（`lib/noteSyntax.ts`），双链的目标放在 `data-wiki` 上
  *    （点击由卡片组件接住，交给宿主打开或新建那篇笔记）；
  * 2. 所有链接都带 `nodrag`：在链接上按下不能被 React Flow 当成拖卡片。
  *
@@ -11,44 +11,16 @@
  */
 
 import MarkdownIt from "markdown-it";
-import type { RendererRule, StateInline } from "markdown-it";
+import type { RendererRule } from "markdown-it";
 
 type Md = InstanceType<typeof MarkdownIt>;
 import { sanitizeHtml } from "../lib/markdown";
+import { noteSyntax } from "../lib/noteSyntax";
 import { extractHeadings } from "../lib/outline";
 import { splitFrontMatter } from "../lib/utils";
 
 /** 文件卡最多渲染这么多字：再长的笔记在卡片里也看不完，双击打开全文。 */
 export const CARD_PREVIEW_LIMIT = 30_000;
-
-/** `[[...]]` 的 inline 规则：放在 `link` 之前，免得 `[[a]]` 被当成 `[` + 链接文本。 */
-function wikiLinks(md: Md): void {
-  md.inline.ruler.before("link", "wikilink", (state: StateInline, silent: boolean) => {
-    const start = state.pos;
-    const src = state.src;
-    if (src.charCodeAt(start) !== 0x5b /* [ */ || src.charCodeAt(start + 1) !== 0x5b) return false;
-    const end = src.indexOf("]]", start + 2);
-    if (end < 0) return false;
-    const inner = src.slice(start + 2, end);
-    if (inner.trim() === "" || /[[\]\n]/.test(inner)) return false;
-    if (!silent) {
-      const bar = inner.indexOf("|");
-      const target = (bar >= 0 ? inner.slice(0, bar) : inner).trim();
-      const alias = bar >= 0 ? inner.slice(bar + 1).trim() : "";
-      // 打开的是那篇笔记；`#标题` 部分只影响显示（与 Obsidian 一样，别名优先）。
-      const note = target.split("#")[0].trim() || target;
-      const open = state.push("link_open", "a", 1);
-      open.attrSet("href", "#");
-      open.attrSet("data-wiki", note);
-      open.attrSet("class", "canvas-md__wiki");
-      const text = state.push("text", "", 0);
-      text.content = alias || target;
-      state.push("link_close", "a", -1);
-    }
-    state.pos = end + 2;
-    return true;
-  });
-}
 
 /** 链接一律加 `nodrag`（React Flow 按这个类放过指针事件）。 */
 function noDragLinks(md: Md): void {
@@ -62,7 +34,7 @@ function noDragLinks(md: Md): void {
 
 function createRenderer(breaks: boolean): Md {
   const md = new MarkdownIt({ html: true, linkify: true, breaks, typographer: false });
-  md.use(wikiLinks);
+  md.use(noteSyntax, "canvas-md__wiki");
   md.use(noDragLinks);
   return md;
 }

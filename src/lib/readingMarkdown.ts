@@ -1,19 +1,20 @@
 import MarkdownIt, { type StateBlock, type StateInline } from "markdown-it";
 import { sanitizeHtml } from "./markdown";
 import { escapeHtml } from "./utils";
+import { noteSyntax } from "./noteSyntax";
 
 /**
- * 阅读视图的渲染：在导出同款 markdown-it 配置上，多认三样编辑器里本来就会渲染的东西 ——
- * 行内公式 `$…$`、块公式 `$$…$$`、```` ```mermaid ```` 图表。语法边界与编辑器的
- * `editor/mdExtensions.ts`（MathInline / MathBlock）一致，读和写看到的是同一篇文章。
+ * 阅读视图的渲染：在导出同款 markdown-it 配置上，补齐编辑器会渲染的语法 —— 行内公式 `$…$`、
+ * 块公式 `$$…$$`、```` ```mermaid ```` 图表、`==高亮==`、`[[双链]]`、任务列表，单个回车也照样换行。
+ * 语法边界与编辑器的 `editor/mdExtensions.ts` 一致，读和写看到的是同一篇文章。
  *
- * 这里只输出**占位**：`data-tex` / `data-mermaid` 的元素，正文是原文（KaTeX、Mermaid 都是
+ * 公式和图表只输出**占位**：`data-tex` / `data-mermaid` 的元素，正文是原文（KaTeX、Mermaid 都是
  * 懒加载的大包，没载好时读者至少看到公式原文）。真正的排版由 `ReadingView` 挂载后调用
  * `editor/math`、`editor/mermaid` 的同一套渲染与缓存完成。
  *
  * 不改 `renderMarkdown()`：导出 HTML 走那一条，产物里没有运行时去补渲染。
  */
-const md = new MarkdownIt({ html: true, linkify: true, breaks: false, typographer: false });
+const md = new MarkdownIt({ html: true, linkify: true, breaks: true, typographer: false });
 
 function mathBlock(state: StateBlock, startLine: number, endLine: number, silent: boolean): boolean {
   const start = state.bMarks[startLine] + state.tShift[startLine];
@@ -82,6 +83,8 @@ function mathInline(state: StateInline, silent: boolean): boolean {
   return true;
 }
 
+noteSyntax(md, "md-wikilink");
+
 md.block.ruler.before("fence", "math_block", mathBlock, { alt: ["paragraph", "reference", "blockquote", "list"] });
 md.inline.ruler.after("escape", "math_inline", mathInline);
 
@@ -97,10 +100,12 @@ md.renderer.rules.math_inline = (tokens, idx) => {
 const defaultFence = md.renderer.rules.fence!;
 md.renderer.rules.fence = (tokens, idx, options, env, self) => {
   const token = tokens[idx];
-  if (token.info.trim().split(/\s+/)[0]?.toLowerCase() === "mermaid") {
+  const lang = token.info.trim().split(/\s+/)[0] ?? "";
+  if (lang.toLowerCase() === "mermaid") {
     return `<div class="mermaid-block" data-mermaid="">${escapeHtml(token.content)}</div>\n`;
   }
-  return defaultFence(tokens, idx, options, env, self);
+  const html = defaultFence(tokens, idx, options, env, self);
+  return lang ? html.replace("<pre>", `<pre><span class="code-lang">${escapeHtml(lang)}</span>`) : html;
 };
 
 /** 阅读视图用的 HTML（已过 DOMPurify）。公式、图表是占位，见文件头。 */

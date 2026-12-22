@@ -122,6 +122,32 @@
   border-bottom-color: var(--accent);
 }
 
+/* 双链：编辑器的 widget 与阅读视图的链接共用。 */
+.cm-content .md-wikilink,
+.prose .md-wikilink {
+  border: none;
+  border-radius: 4px;
+  padding: 0.08em 0.34em;
+  background: var(--accent-soft);
+  color: var(--accent);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease);
+}
+
+.cm-content .md-wikilink:hover,
+.prose .md-wikilink:hover {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.cm-content .md-wikilink.is-missing,
+.prose .md-wikilink.is-missing {
+  border: 1px dashed var(--rule-strong);
+  background: var(--paper-3);
+  color: var(--ink-3);
+}
+
 /* ---- lists ------------------------------------------------------------ */
 .prose ul,
 .prose ol {
@@ -144,28 +170,21 @@
   margin: 0.25em 0;
 }
 
+/* 勾选框占的是项目符号的位置，文字与普通列表项左对齐。 */
 .prose li.task-list-item {
   list-style: none;
-  margin-left: -1.5em;
-  padding-left: 0;
-  display: flex;
-  align-items: flex-start;
-  gap: 0.5em;
 }
 
-.prose li.task-list-item > input[type="checkbox"],
 .prose .task-checkbox {
   appearance: none;
-  flex: none;
   width: 1.02em;
   height: 1.02em;
-  margin-top: 0.34em;
+  margin: 0 0.4em 0 -1.42em;
   border: 1.5px solid var(--rule-strong);
   border-radius: 4px;
   background: var(--paper-2);
-  cursor: pointer;
   position: relative;
-  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+  vertical-align: -0.16em;
 }
 
 .prose .task-checkbox:checked {
@@ -176,10 +195,10 @@
 .prose .task-checkbox:checked::after {
   content: "";
   position: absolute;
-  left: 0.26em;
-  top: 0.1em;
-  width: 0.3em;
-  height: 0.55em;
+  left: 0.27em;
+  top: 0.11em;
+  width: 0.28em;
+  height: 0.52em;
   border: solid var(--accent-ink);
   border-width: 0 2px 2px 0;
   transform: rotate(42deg);
@@ -242,18 +261,21 @@
   color: var(--ink);
 }
 
+/* 铺满代码块的顶边：外边距要按 `pre` 的字号算，所以除以这里的缩小比例。 */
 .prose .code-lang {
+  --scale: 0.68;
   display: block;
-  margin: -0.9em -1.05em 0.7em;
+  margin: calc(-0.9em / var(--scale)) calc(-1.05em / var(--scale)) 0.8em;
   padding: 0.3em 0.9em;
   border-bottom: 1px solid var(--rule);
   background: color-mix(in srgb, var(--paper-3) 60%, var(--code-bg));
   border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0;
   font-family: var(--font-mono);
-  font-size: 0.68em;
+  font-size: calc(1em * var(--scale));
   letter-spacing: var(--tracking-wide);
   text-transform: uppercase;
   color: var(--ink-3);
+  user-select: none;
 }
 
 /* syntax highlight tokens (shared by the editor and exported HTML) */
@@ -287,9 +309,14 @@
 }
 
 /* ---- rule ------------------------------------------------------------- */
+/* 与编辑器的 `.dinkus` 同一个样子：三个小圆点。 */
 .prose hr {
+  --dot-step: calc(3px + 0.55em);
+  width: calc(2 * var(--dot-step) + 3px);
+  height: 3px;
+  margin: 1.9em auto;
   border: none;
-  margin: 1.9em 0;
+  background: radial-gradient(circle at 1.5px 1.5px, var(--ink-3) 1.5px, transparent 1.5px) 0 0 / var(--dot-step) 3px;
 }
 
 .dinkus {
@@ -365,7 +392,22 @@
   height: auto;
   border-radius: var(--radius);
   box-shadow: var(--shadow-1);
+  vertical-align: middle;
   background: var(--paper-2);
+}
+
+/* 独占一行的图片居中。 */
+.prose .md-media-line {
+  text-align: center;
+}
+
+.md-media.is-missing {
+  display: inline-block;
+  padding: 0.3em 0.7em;
+  border: 1px dashed var(--rule-strong);
+  border-radius: var(--radius-sm);
+  color: var(--ink-3);
+  font-size: 0.86em;
 }
 
 .prose figure {
@@ -405,6 +447,10 @@
   border-radius: var(--radius);
   background: var(--paper-2);
   overflow-x: auto;
+  text-align: center;
+}
+
+.mermaid-block {
   text-align: center;
 }
 

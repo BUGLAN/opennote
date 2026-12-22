@@ -21,6 +21,12 @@ describe("文本卡 Markdown", () => {
     for (const match of links) expect(match[1]).toMatch(/class="[^"]*\bnodrag\b/);
   });
 
+  it("高亮和任务列表照编辑器渲染，不露出标记", () => {
+    const html = renderTextCard("==重点==\n\n- [x] 完成");
+    expect(html).toContain("<mark>重点</mark>");
+    expect(html).toContain('class="task-checkbox" disabled="" checked="">完成');
+  });
+
   it("代码里的 [[...]] 不当双链", () => {
     const html = renderTextCard("`[[不是链接]]`");
     expect(html).not.toContain("<a");
