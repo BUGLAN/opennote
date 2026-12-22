@@ -677,9 +677,3 @@ export class TableCellWidget extends WidgetType {
     return true;
   }
 }
-
-/* -------------------------------------------------- asset preloading helper */
-
-export async function warmAsset(path: string): Promise<void> {
-  await resolveImageSrc(path);
-}

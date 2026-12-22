@@ -144,10 +144,6 @@ a {
 
 /* ---- shared chrome ----------------------------------------------------- */
 
-.hairline {
-  border-bottom: 1px solid var(--rule);
-}
-
 .icon-btn {
   display: inline-flex;
   align-items: center;
@@ -391,19 +387,6 @@ kbd {
   50% {
     opacity: 0.35;
   }
-}
-
-@keyframes sheen {
-  from {
-    background-position: 200% 0;
-  }
-  to {
-    background-position: -60% 0;
-  }
-}
-
-.rise {
-  animation: rise var(--dur-slow) var(--ease-out) both;
 }
 
 @media (prefers-reduced-motion: reduce) {

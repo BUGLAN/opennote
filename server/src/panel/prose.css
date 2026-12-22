@@ -286,8 +286,7 @@
 .tok-string {
   color: color-mix(in srgb, var(--accent) 46%, var(--ink-2));
 }
-.tok-number,
-.tok-bool {
+.tok-number {
   color: color-mix(in srgb, var(--accent) 62%, var(--ink-3));
 }
 .tok-comment {
@@ -300,8 +299,7 @@
 .tok-type {
   color: color-mix(in srgb, var(--accent) 70%, var(--ink-2));
 }
-.tok-punct,
-.tok-op {
+.tok-punct {
   color: var(--ink-2);
 }
 .tok-var {
@@ -465,33 +463,6 @@
   color: var(--accent);
   text-align: left;
   white-space: pre-wrap;
-}
-
-/* ---- footnotes -------------------------------------------------------- */
-.prose .footnotes {
-  margin-top: 2.4em;
-  padding-top: 1em;
-  border-top: 1px solid var(--rule);
-  font-size: 0.88em;
-  color: var(--ink-2);
-}
-
-.prose .footnotes ol {
-  padding-left: 1.2em;
-}
-
-/* ---- table of contents (exported HTML) -------------------------------- */
-.prose .toc {
-  margin: 1.2em 0;
-  padding: 0.8em 1em;
-  border: 1px solid var(--rule);
-  border-radius: var(--radius);
-  background: var(--paper-2);
-}
-
-.prose .toc ol {
-  margin: 0;
-  padding-left: 1.1em;
 }
 
 /* ============================ print ==================================== */

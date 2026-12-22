@@ -97,7 +97,7 @@ rounded:
   seal-sm: 5px   # .seal 印章
   seal-boot: 11px
   seal-empty: 12px
-  pill: 99px     # 药丸：toast、tag、switch 轨道、storage-bar、滚动条滑块
+  pill: 99px     # 药丸：toast、tag、switch 轨道、滚动条滑块
   pill-alt: 999px
   full: "50%"    # 圆点：statusbar__sync-dot、tab__dirty、busy__spinner
 
@@ -116,7 +116,7 @@ motion:
   dur-fast: 120ms   # hover / 状态切换 / 菜单进场
   dur: 220ms        # 面板与弹层进场 / 侧栏滑动 / toast
   dur-slow: 460ms   # 首屏与空态进场
-  keyframes: ["rise", "fade", "pop", "pulse", "spin", "fade-out", "pop-out", "sink", "sheen（存在但禁止使用）"]
+  keyframes: ["rise", "fade", "pop", "pulse", "spin", "fade-out", "pop-out", "sink"]
 
 layout:
   sidebar-w: 268px        # 展开态侧栏宽度的**默认值**；用户可在右边框拖拽（200–520px），真值由 applyUi() 写到 :root
@@ -612,12 +612,6 @@ components:
   range:
     accentColor: "{colors.accent}"
     output: "min-width: 52px; {typography.fs-sm}; {colors.ink-3}; tabular-nums"
-  storage-bar:
-    height: 6px
-    rounded: "{rounded.pill}"
-    trackBackground: "{colors.paper-4}"
-    fillBackground: "{colors.accent}"
-
   # ── 两栏面板（历史 / 收件箱共用骨架） ────────────────────────────────
   history:
     gridTemplateColumns: "190px minmax(0, 1fr)"
@@ -1171,9 +1165,9 @@ tokens.css  →  base.css  →  prose.css  →  editor.css  →  app.css
 | 令牌 | 值 | 用途 |
 | --- | --- | --- |
 | `--radius-sm` | 5px | **控件**：`.btn`、`.field`、`.tree__row`、`.menu__item`、`.sidebar__tab`、`.settings__tab`、`.palette__item`、`.cmd`、`.inbox__item`、`.history__item`、`.segmented`（容器）、`.swatch`、`.workspace__button`、`.outline__item` |
-| `--radius` | 8px | **卡片、内嵌块、以及所有浮层最外层**：`.choice`、`.history__preview`、`.menu`、`.workspace__menu`、`.dialog`、`.palette`、`.prose pre`、`.prose img`、`.prose .toc`、`.mermaid-block`、`.inbox__preview`、`.seal`（8px 档的空态印章） |
+| `--radius` | 8px | **卡片、内嵌块、以及所有浮层最外层**：`.choice`、`.history__preview`、`.menu`、`.workspace__menu`、`.dialog`、`.palette`、`.prose pre`、`.prose img`、`.mermaid-block`、`.inbox__preview`、`.seal`（8px 档的空态印章） |
 | `--radius-lg` | 14px | 拖放遮罩 `.app.is-dropping::after`（**唯一剩下的用处**：它不是浮层，圆角只影响那圈虚线描边） |
-| `99px` / `999px` | 药丸 | `.toast`（99px）、`.tag`（99px）、`.switch` 轨道（99px）、`.storage-bar`（99px）、滚动条滑块（99px）、`.busy`（999px） |
+| `99px` | 药丸 | `.toast`（99px）、`.tag`（99px）、`.switch` 轨道（99px）、滚动条滑块（99px）、`.busy`（99px） |
 | `50%` | 圆点 | `.statusbar__sync-dot`、`.tab__dirty`、`.busy__spinner`、`.task-checkbox` 的勾 |
 | `4px` | 微圆角（**直接写值**） | `kbd`、`.tab__close`、`.segmented button`、`.statusbar__item`、行内码、`.md-wikilink`、`.swatch__dot`、`.md-mark` |
 
@@ -1250,7 +1244,6 @@ tokens.css  →  base.css  →  prose.css  →  editor.css  →  app.css
 | `fade-out` | `opacity` 到 0 | 退场：`.scrim` |
 | `pop-out` | 到 `opacity: 0; translate: 0 -4px; scale: .985` | 退场：`.dialog`、`.palette`、`.menu` |
 | `sink` | 到 `opacity: 0; translateY(6px)` | 退场：`.toast` |
-| `sheen` | 背景位置扫光 | **存在但禁止使用** —— 扫光属于「SaaS 仪表盘」语言 |
 
 > `pop` **故意用独立的 `translate` / `scale` 属性**而不是 `transform` —— 因为对话框靠 `transform: translate(-50%,-50%)` 居中，若 `pop` 动 `transform` 会把居中覆盖掉。改这个动画时不要退回去用 `transform`。
 
@@ -1274,7 +1267,7 @@ tokens.css  →  base.css  →  prose.css  →  editor.css  →  app.css
 3. **错误不抖动、不闪红**。
 4. **按钮 hover 不做位移或缩放**。整个项目里唯一的点击位移是 `.icon-btn:active { transform: translateY(0.5px) }`，新控件沿用这一级。
 5. **加载态不用整屏遮罩**。加载只发生在被操作的那个控件上（`.busy` 药丸 / 按钮内的 `.busy__spinner`）。
-6. **不使用 `sheen`**。
+6. **不做背景扫光**。
 
 ### 降级
 
@@ -1628,7 +1621,7 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 - **不要写 `[data-theme="…"] .my-component`** 来让某个组件在暗色下变样。加令牌。
 - **不要加第 5 档界面字号、第 8 档间距、第 4 种圆角**。4 档字号 / 7 档间距 / 3 档主要圆角是刻意的约束。
 - **不要用 `transform` 写 `pop` 动画**（会覆盖对话框的居中 `transform`），用独立的 `translate` / `scale`。
-- **不要用 `sheen` 扫光**，不要 stagger 列表入场，不要数字弹跳，不要错误抖动。
+- **不要做背景扫光**，不要 stagger 列表入场，不要数字弹跳，不要错误抖动。
 - **不要移除 `:focus-visible` 轮廓**。无障碍红线。
 - **不要把 `.dialog__body` 当滚动容器**（定高面板里会让左栏一起滚）。
 - **不要图省事把 `.cm-editor .cm-content .cm-line.md-h1` 缩写成一层选择器** —— CodeMirror 运行时注入的基础主题会赢。
@@ -1707,7 +1700,7 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 | 顺序 | 位置 | 是什么 |
 | --- | --- | --- |
 | 1 | `src/styles/tokens.css` | **令牌唯一产地**（58 个自定义属性）。有分歧时以它为准 |
-| 2 | `src/styles/base.css` | 重置、公共 chrome（`.btn` / `.icon-btn` / `.field` / `kbd` / `.seal` / `.hairline` / `.muted` / `.truncate` / `.sr-only`）、4 个进场景动画、全局 `:focus-visible`、滚动条、启动页、存储提示 |
+| 2 | `src/styles/base.css` | 重置、公共 chrome（`.btn` / `.icon-btn` / `.field` / `kbd` / `.seal` / `.muted` / `.truncate` / `.sr-only`）、4 个进场景动画、全局 `:focus-visible`、滚动条、启动页、存储提示 |
 | 3 | `src/styles/app.css` | 应用外壳、侧栏、文件树、标签栏、状态栏、大纲、空态、浮层、对话框、命令面板、设置、菜单、toast、收件箱、拖放 |
 | 4 | `src/styles/prose.css` | 正文排版（**被编辑器 / 剪藏预览 / 导出 HTML / 打印共用**）+ `@media print` |
 | 5 | `src/styles/editor.css` | CodeMirror 内的文档表面：标题、行内标记、wiki 链接、代码块、专注 / 打字机模式 |
@@ -1786,30 +1779,21 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 | --- | --- | --- |
 | `.scrim` / `.scrim--menu` | `.scrim` 用 `color-mix(--paper-4 …)` 混了一个写死的 `rgb(20 16 12 / 0.32)`，`.scrim--menu` 整个是 `rgb(20 16 12 / 0.28)` | 遮罩底色是「墨的透明版」，应当有一个令牌或走 `color-mix(--ink …)`。写死的部分不随主题的墨色变化 |
 | `.field--search` 的放大镜 | 内联 SVG 的 `stroke='%2397897a'` —— **写死了素笺的 `--ink-3`** | 这是**真实缺陷**：暗色主题下放大镜仍然是浅灰。data URI 里没法用 `var()`，修法是用 `mask-image` + `background-color: var(--ink-3)`，或维护两份 data URI |
-| `.seal` / `.empty__seal` / `.boot__seal` 的内高光 | `rgb(255 255 255 / α)`，α 有 `0.32` 与 `0.35` 两个值 | 可接受（纸色高光），但应统一成一个值 |
-| `src/components/AppDialogs.tsx` 的主题预览色块 | `style={{ background: "linear-gradient(135deg,#1c1915 50%,#eae3d7 50%)" }}` —— **写死了夜读主题的 `--paper-2` / `--ink`** | 主题预览要显示「这套主题长什么样」，所以它天然需要该主题的色值；正确做法是从 `THEMES` 元数据里带出两个代表色（像 `ACCENTS[].swatch` 那样），而不是在 JSX 里写 hex |
 | `extension/src/background.js` 的徽标色 | `color: "#8c2f24"` | 见 §6 |
-| `.swatch__dot` | `inset 0 0 0 1px rgb(0 0 0 / 0.12)` | 可接受，但应走 `--shadow-c` |
 | `scripts/make_icons.py` / `public/favicon.svg` | `#b23a2e` / `#fbf8f3` | **故意的例外**：构建期 PNG 生成器读不到 CSS 变量。改品牌色时两处一起改 |
 
 ### 2. 硬编码的字号与间距（应改用令牌）
 
 | 位置 | 现状 | 应为 |
 | --- | --- | --- |
-| `.palette__input` | `font-size: 15px` | `var(--fs-lg)` |
-| `.sidebar__name` | `font-size: 15.5px` | `var(--fs-lg)`（15px）或明确保留 15.5 并说明 |
 | `.dialog__title` | `font-size: 17px` | 无对应令牌；`--fs-lg`（15px）偏小 —— 需要讨论是否给标题加一档，或接受现状 |
 | `.empty__title` | `26px` | 同上 |
-| `.setting__value` | `13px` | `var(--fs-md)`（13.5px） |
-| `.setting__path` / `.setting__meta` | `12.5px` | `var(--fs-sm)` |
-| `.history__preview` | `12.5px` | `var(--fs-sm)` |
-| `.app.is-dropping::after` | `font-size: 15px` | `var(--fs-lg)` |
 | `.md-code-first[data-lang]::before` | `10.5px` | 无对应令牌（`--fs-xs` 是 11.5px）；保留并统一 |
 | `.tree` / `.workspace__button` / `.tree__row` 等的 gap | `6px`、`7px`、`5px`、`2px`、`10px`、`18px` 混用 | 优先 `--s1`(4) / `--s2`(8)；`6px` 是高达 20+ 处的既成事实，收敛需单独一轮 |
 
 ### 3. 圆角写法不统一
 
-`99px`（`.toast` / `.tag` / `.switch` / `.storage-bar` / 滚动条）与 `999px`（`.busy`）并存；`4px`（多处的微圆角）、`5px`（`.seal`，等于 `--radius-sm`）、`11px` / `12px`（各档印章）、`3px`（`.md-mark` / `.md-wikilink` / 焦点环）都没有令牌。
+`4px`（多处的微圆角）、`5px`（`.seal`，等于 `--radius-sm`）、`11px` / `12px`（各档印章）、`3px`（`.md-mark` / 焦点环）都没有令牌。
 **不影响观感，但新代码请用 `99px` 与既有令牌。**
 
 ### 4. 内联样式（`src/*.tsx` + `src/components/*.tsx`：`style={…}` 共 79 处，其中 `style={{ … }}` 字面对象 61 处）
@@ -1831,7 +1815,7 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 
 1. **合理且已文档化**：`ImportApiPanel.tsx` 是最大的一处（`style={{` 24 处 / `style={` 41 处），文件顶部明确写了「不新增 CSS：只用既有类名 + 既有 token 的内联样式」，并且用的是**引用令牌的 `CSSProperties` 常量**（`gap: "var(--s2)"`、`fontSize: "var(--fs-xs)"`、`borderRadius: "var(--radius-sm)"`）。这一处**不是违规**。
 2. **合理**：把运行时才知道的值传给固定定位的浮层 —— `Overlays.tsx` 的 `.menu` 的 `left` / `top`、`Sidebar.tsx` 的树缩进 `paddingLeft: 6 + depth * 13`、`Outline.tsx` 的 `paddingLeft: 8 + (level - 1) * 11`。
-3. **应当进 CSS 的**：例如 `Overlays.tsx` 里 `style={{ display: "block", fontSize: 12.5, marginBottom: 6 }}`（`12.5` 就是 `--fs-sm`）、`Outline.tsx` 的 `fontSize: level <= 2 ? 13 : 12.5`（`--fs-md` / `--fs-sm`）、`AppDialogs.tsx` 里给主题预览色块写的 `linear-gradient(135deg,#1c1915 50%,#eae3d7 50%)`（**字面色值**，且写死了夜读主题的两个色）。
+3. **应当进 CSS 的**：例如 `Overlays.tsx` 里输入框标签的 `style={{ display: "block", fontSize: "var(--fs-sm)", marginBottom: 6 }}`。
 
 **新代码的规则**：只有「值在运行时才知道」时才用内联样式，且**只放定位与尺寸**；颜色 / 字体 / 圆角一律进 CSS，需要令牌时写 `var(--token)` 而不是它的字面值。
 
@@ -1866,7 +1850,6 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 | `.history__item:hover`、`.inbox__item:hover`、`.segmented button:hover`、`.swatch:hover`（只改边框） | `.tree__row`、`.tab`、`.sidebar__tab`、`.outline__item`、`.menu__item`、`.settings__tab`、`.cmd`、`.empty__recent-item`、`.workspace__button`、`.statusbar__item--button`、`.choice`（边框 + 底） |
 
 另外：
-- **声明了过渡的**：多数列表行 `transition: background …, color … var(--dur-fast) var(--ease)`；**漏了过渡的**：`.history__item`、`.menu__item`、`.segmented` —— 导致同类控件手感不一致。
 - **禁用态有两条路径**：`.menu__item[disabled]`（属性选择器）vs `.choice:disabled` / `.cmd:disabled` / `.btn:disabled`（伪类）。用 `<button disabled>` 就用 `:disabled`；用 `<div role="menuitem">` 时才需要 `[disabled]`。**不要**两套都写。
 - **层叠上有两处需要小心**（`is-on` 与 hover 的顺序、`.workspace__menu .menu__item.is-active` 用三节选择器压过 `.menu__item:hover`）：改这两处的选择器顺序 / 权重前先跑一遍键盘导航。
 
@@ -1876,19 +1859,18 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 | --- | --- |
 | `.tree__group::after`、`.inbox__group::after`、`.sync-divider::before/::after` | **声明完全相同**（`flex: 1` + 1px `--rule` 横线），出现三处 |
 | `.empty__seal` 与 `.inbox__empty .empty__seal` | 同一个印章徽标的两份定义（52px / 40px），第二份还少了 `--shadow-2` |
-| 印章的内描边 | `.seal`（1px/.32）、`.boot__seal`（1.5px/.35）、`.empty__seal`（1.5px/.32）、扩展 `.seal`（1px/.32）—— **四个近似值**，规范值应是 `inset 0 0 0 1.5px rgb(255 255 255 / 0.32)` |
 | `.btn` 的公共层 | 应用 `base.css` 一份 + 扩展 `popup.css` 一份（见 §5） |
 
 ### 9. 令牌的「定义了但没人用」与「用了但不是令牌」
 
 - **`app.css` 里从未使用的令牌**：`--s7`、`--sel`、`--grain`、`--doc-fs`、`--doc-lh`、`--font-doc`（消费方在 `base.css` / `prose.css` / `editor.css` / `editor/theme.ts`）。
-  → 这不代表可以删：它们是**跨文件的契约**。但 `app.css` 里仍有手写的 `15px`，应改用 `--fs-lg`。
+  → 这不代表可以删：它们是**跨文件的契约**。
 - **`--ok` / `--warn` / `--danger` 与「没有语义色」的规则冲突**：§Colors 规定不提供成功 / 警告 / 失败色，但 `tokens.css` 有这三个令牌，状态栏同步入口、同步设置页和冲突面板在用。别处**不要**跟着用。
 - **`font-weight: 550`**（`.tree__row.is-active`、`.tab.is-active`、`.setting__label`）依赖**可变字体的中间字重**。如果哪天把 `--font-ui` 换成非可变字体，这些地方会退化成 600（或 400），需要重新指定。正文里的强调用 650（`.prose strong`、`.md-strong`），同理。
 
 ### 10. 没有自动化的设计约束检查
 
-「不出现字面色值」「不新增令牌」「不使用 `sheen`」这些规则目前**只靠人看**。仓库里现有的检查是 `pnpm typecheck` / `pnpm test`（Vitest）与扩展自带的 `verify.mjs`，**没有** CSS lint 或令牌门禁（扩展侧的 tokens 哈希除外）。
+「不出现字面色值」「不新增令牌」这些规则目前**只靠人看**。仓库里现有的检查是 `pnpm typecheck` / `pnpm test`（Vitest）与扩展自带的 `verify.mjs`，**没有** CSS lint 或令牌门禁（扩展侧的 tokens 哈希除外）。
 这是一个可以考虑补上的缺口：一个「CSS 里不出现 `#hex`/`rgb()`」的机检脚本，就能把本节的第 1 类问题永久挡住。
 
 ### 11. 明确「不在范围内」的东西

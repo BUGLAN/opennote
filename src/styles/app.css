@@ -331,12 +331,12 @@
   position: relative;
 }
 
-.icon-btn--update.is-accent,
-.icon-btn--update.is-accent:hover {
+.icon-btn--update.is-accent {
   color: var(--accent);
 }
 
 .icon-btn--update.is-accent:hover {
+  color: var(--accent);
   background: var(--accent-soft);
 }
 
@@ -857,14 +857,6 @@
   font-size: var(--fs-xs);
   color: var(--ink-3);
 }
-
-/* 脚注曾有一个「设置」动作位（`.sidebar__foot-actions`，22×22 按钮 + margin-left: auto）：
- * 2026-10-10 按用户要求摘掉 —— 状态栏最右是同一个图标、同一个动作，留一颗就够。
- * 它那条「行内 span 包 inline-flex 按钮会撑出 23.39px 行盒」的护栏也随之退场
- * （`shellLayout.test.ts`）。将来要在这里加动作，记得沿用**盒模型量得到的高度**，
- * 别用行内 span 包按钮 —— 那个 1.4px 的行盒陷阱还在。 */
-
-/* 「筛选笔记」那个框已经并进常驻的 `.sidebar__search`（见上）。 */
 
 /* ============================== filter field ============================ */
 
@@ -2574,101 +2566,6 @@ mark.hit {
 /* ─── 同步设置对话框（SyncDialog）─────────────────────────────────────────────
    全部复用对话框既有变量；这里只补「卡片分组 / 表单行 / 冲突列表」三块结构。 */
 
-.sync-dialog {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-
-.sync-dialog__card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px;
-  border: 1px solid var(--rule);
-  border-radius: 8px;
-}
-
-.sync-dialog__title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  font-size: var(--fs-md);
-  color: var(--ink);
-}
-
-.sync-dialog__row {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  flex-wrap: wrap;
-}
-
-.sync-dialog__form {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.sync-dialog__label {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: var(--fs-sm);
-  color: var(--ink-2);
-}
-
-.sync-dialog__key {
-  font-family: var(--font-mono, monospace);
-  font-size: 12px;
-  resize: vertical;
-}
-
-.sync-dialog__list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.sync-dialog__option {
-  padding: 4px 6px;
-  border-radius: 6px;
-}
-
-.sync-dialog__option:hover {
-  background: var(--paper-3);
-}
-
-.sync-dialog__conflicts {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.sync-dialog__conflict {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px;
-  border: 1px solid var(--rule);
-  border-radius: 6px;
-}
-
-.sync-dialog__conflict-path {
-  font-family: var(--font-mono, monospace);
-  font-size: 12.5px;
-  word-break: break-all;
-  color: var(--ink);
-}
-
-.sync-dialog__error {
-  color: var(--danger, #b3413b);
-}
-
 .switch input {
   appearance: none;
   width: 34px;
@@ -2701,21 +2598,6 @@ mark.hit {
 
 .switch input:checked::after {
   transform: translateX(15px);
-}
-
-.storage-bar {
-  height: 6px;
-  border-radius: 99px;
-  background: var(--paper-4);
-  overflow: hidden;
-  margin-top: var(--s2);
-}
-
-.storage-bar span {
-  display: block;
-  height: 100%;
-  background: var(--accent);
-  border-radius: 99px;
 }
 
 /* ------------------------------- history ------------------------------- */
@@ -3060,13 +2942,6 @@ mark.hit {
   flex: none;
   font-size: var(--fs-xs);
   color: var(--ink-3);
-}
-
-.inbox__check {
-  width: 14px;
-  height: 14px;
-  flex: none;
-  margin-top: 3px;
 }
 
 /* 入库中的旋转环：必须是 flex 容器的直接子元素才拿得到 12px 尺寸。 */
@@ -3488,25 +3363,6 @@ mark.hit {
   }
 }
 
-/* ㊷：「其他」是可折叠组头（用既有令牌，新增令牌 0）。 */
-.tree__group--toggle {
-  display: flex;
-  align-items: center;
-  gap: var(--s1);
-  width: 100%;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.tree__group--toggle:hover {
-  color: var(--ink);
-}
-
 /* ---- 确认框的「后果三行」 ----------------------------------------------
    确认框的价值全在这一块：一句「确定要这样做吗」等于没问。用户要的是
    「影响什么 / 不会做什么 / 能不能撤销」，扫一眼就能判断。 */
@@ -3560,17 +3416,13 @@ mark.hit {
   font-size: var(--fs-sm);
 }
 
-/* ------------------------------------------------------------------ 同步对话框
- * ⚠️ 这一整组类名以前**压根没有样式**（sync-dialog__* 在 CSS 里一次都没出现过）。
- * 于是「卡片 / 标题 / 行」全靠浏览器默认盒模型 —— 一段 base64 游标就能把整个
- * 面板撑出横向滚动条。下面补上这套排版；间距一律用既有令牌，不新增设计令牌。 */
-.sync-dialog {
+/* ------------------------------------------------------------------ 冲突面板的卡片 */
+
+/* 与页面上其他区块一致：一张卡片，内部靠 gap 分段。 */
+.sync-dialog__card {
   display: flex;
   flex-direction: column;
-  gap: var(--s3);
-}
-
-.sync-dialog__card {
+  gap: 8px;
   border: 1px solid var(--rule);
   border-radius: var(--radius);
   background: var(--paper-2);
@@ -3588,111 +3440,10 @@ mark.hit {
   color: var(--ink-2);
 }
 
-.sync-dialog__row {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  flex-wrap: wrap;
-  margin-top: var(--s2);
-}
-
-.sync-dialog__label {
-  flex: none;
-  min-width: 4.5em;
-  font-size: var(--fs-sm);
-  color: var(--ink-3);
-}
-
-/* 只读的地址：等宽、单行、超长省略 —— 它是一段配置，不该自带横向滚动条 */
-.sync-dialog__value {
-  flex: 1 1 12em;
-  min-width: 0;
-  font-family: var(--font-mono);
-  font-size: var(--fs-sm);
-  color: var(--ink);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sync-dialog__addr .field {
-  flex: 1 1 16em;
-  min-width: 0;
-}
-
-.sync-dialog__list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-top: var(--s2);
-  max-height: 240px;
-  overflow-y: auto;
-}
-
-.sync-dialog__option {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  padding: 7px 8px;
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-md);
-  color: var(--ink-2);
-}
-.sync-dialog__option:hover {
-  background: var(--paper-3);
-}
-
 .sync-dialog__error {
   color: var(--danger);
   /* 错误信息里可能有 URL / 令牌这类超长不换行串 —— 让它断行，别撑宽面板 */
   overflow-wrap: anywhere;
-}
-
-/* 诊断：默认收起。日志是排查用的，不该占「出问题了」的位置。 */
-.sync-dialog__diag {
-  margin-top: var(--s2);
-  font-size: var(--fs-xs);
-  color: var(--ink-3);
-}
-.sync-dialog__diag summary {
-  cursor: pointer;
-  width: fit-content;
-}
-.sync-dialog__logs {
-  margin: var(--s2) 0 0;
-  padding: var(--s2);
-  max-height: 160px;
-  overflow: auto;
-  border-radius: var(--radius-sm);
-  background: var(--code-bg);
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  line-height: 1.55;
-  color: var(--ink-2);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-/* 进度条（状态区） */
-.sync-progress {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  margin-top: var(--s2);
-}
-.sync-progress__bar {
-  flex: 1;
-  height: 3px;
-  border-radius: 2px;
-  background: var(--paper-4);
-  overflow: hidden;
-}
-/* 进度用 scaleX 而不是 width：只走合成层，不每帧重排对话框。 */
-.sync-progress__fill {
-  height: 100%;
-  background: var(--ink-3);
-  transform-origin: left center;
-  transition: transform var(--dur) var(--ease);
 }
 
 /* 安静态：只有一颗图标，颜色比正文更淡 —— 它在，但不抢注意力 */
@@ -4056,7 +3807,9 @@ mark.hit {
   font-size: var(--fs-sm);
   color: var(--ink-2);
 }
+/* 进度条容器：轨道本身。 */
 .sync-progress {
+  margin-top: var(--s2);
   height: 4px;
   border-radius: 99px;
   background: var(--paper-4);
@@ -4273,30 +4026,6 @@ mark.hit {
   background: var(--paper-3);
   border-color: transparent;
 }
-.sync-tag--accent {
-  border-color: var(--accent-line);
-  color: var(--accent);
-  background: var(--accent-soft);
-}
-.sync-choices {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-}
-.sync-choices .choice {
-  text-align: left;
-  align-items: start;
-}
-.sync-choices .choice > span {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-.sync-choices .choice small {
-  color: var(--ink-2);
-  font-size: var(--fs-sm);
-  line-height: 1.55;
-}
 .sync-steps {
   display: flex;
   gap: 6px;
@@ -4412,21 +4141,6 @@ mark.hit {
   text-align: center;
   width: fit-content;
 }
-.sync-kv {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 4px 14px;
-  font-size: var(--fs-sm);
-  margin: 0;
-}
-.sync-kv dt {
-  color: var(--ink-3);
-}
-.sync-kv dd {
-  margin: 0;
-  color: var(--ink);
-  overflow-wrap: anywhere;
-}
 .sync-diag summary {
   cursor: pointer;
   color: var(--ink-3);
@@ -4468,11 +4182,6 @@ mark.hit {
   background: var(--accent);
   margin-left: 6px;
   vertical-align: 2px;
-}
-@media (max-width: 760px) {
-  .sync-choices {
-    grid-template-columns: 1fr;
-  }
 }
 
 /* ------------------------------ 移动端阅读模式 ------------------------------ */

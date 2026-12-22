@@ -866,5 +866,3 @@ export function ImportApiPanel({
     </>
   );
 }
-
-export default ImportApiPanel;

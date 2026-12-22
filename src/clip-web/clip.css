@@ -58,10 +58,6 @@
   white-space: nowrap;
 }
 
-.clip__facts--muted {
-  color: var(--ink-3);
-}
-
 .clip__bar-note {
   margin: 0;
   color: var(--ink-3);
@@ -210,10 +206,6 @@
   border-radius: var(--radius);
   background: var(--paper-2);
   box-shadow: var(--shadow-1);
-}
-
-.clip__card--ok {
-  border-color: var(--accent-line);
 }
 
 .clip__card-title {
