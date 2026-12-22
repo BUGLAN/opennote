@@ -1692,7 +1692,6 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 - **任何一档都不许隐藏按钮或保存圆点**：这条是源码契约，由 `src/components/statusbarLayout.test.ts` 守着（逐个 `@container` 块断言没有 `--button` / `.statusbar__dot`）。
 - **允许省略号的两项**：存放位置、当前文件夹（`.statusbar__ellipsis`，`flex: 0 1 auto; min-width: 0`）。其余信息项 `flex: none`，所以「谁会被省略号啃」是确定的。
 - **降级后仍然可达**：每个按钮都有 `title` 与 `aria-label`；全部动作都在命令面板（`Ctrl/⌘ + K`）里有同名条目，键盘快捷键不变（大纲 `⇧⌘O`、打字机 `⇧⌘Y`、专注 `⇧⌘D`、夜读 `⌥⌘T`）。
-- **几何验收**：`node scripts/statusbar-fit-probe.mjs --launch`（56 个用例 × 4 遍内容，任一违规退出码 1），证据在 `docs/verify/A2-状态栏窄窗-作者证据.md`。
 
 ### 触摸与命中
 

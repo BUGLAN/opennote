@@ -70,7 +70,7 @@ boot-code.txt
 # claude
 .claude/
 
-# 本地验证 / 探针的输出目录（如 `scripts/statusbar-fit-probe.mjs` 默认写到 `docs/verify/`）：过程证据，不进库
+# 本地验证 / 探针的输出目录：过程证据，不进库
 docs/verify/
 # TypeScript 增量构建缓存
 *.tsbuildinfo
