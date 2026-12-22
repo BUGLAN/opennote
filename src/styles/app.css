@@ -1215,6 +1215,11 @@ mark.hit {
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 
+/* 标签条横向滚动，焦点环画在外面会被裁掉。 */
+.tab:focus-visible {
+  outline-offset: -2px;
+}
+
 .tab:hover {
   background: var(--paper-3);
   color: var(--ink);

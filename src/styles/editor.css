@@ -160,7 +160,8 @@
 .cm-content .md-code {
   font-family: var(--font-mono);
   font-size: 0.875em;
-  background: var(--code-bg);
+  /* 半透明：选区层画在文字下面，不透明的底色会把选中的高亮盖住。 */
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
   border: 1px solid var(--rule);
   border-radius: 4px;
   padding: 0.1em 0.32em;
