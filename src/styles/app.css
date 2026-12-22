@@ -2120,6 +2120,11 @@ mark.hit {
   background: color-mix(in srgb, var(--paper-3) 40%, var(--paper-2));
 }
 
+/* 与按钮同一行，不要段落间距。 */
+.dialog__foot .dialog__note {
+  margin-top: 0;
+}
+
 .dialog__foot .spacer {
   flex: 1;
 }
@@ -2333,15 +2338,6 @@ mark.hit {
   padding-right: var(--s3);
 }
 
-.setting--stack {
-  display: block;
-}
-
-.setting--stack .setting__label {
-  width: auto;
-  margin-bottom: var(--s2);
-}
-
 .setting__value {
   font-size: 13px;
   color: var(--ink);
@@ -2468,6 +2464,16 @@ mark.hit {
   min-width: 0;
 }
 
+/* 标题在上、内容占满整行。必须排在 `.setting` 之后，否则会被它的 display: flex 盖回去。 */
+.setting--stack {
+  display: block;
+}
+
+.setting--stack .setting__label {
+  width: auto;
+  margin-bottom: var(--s2);
+}
+
 .swatches {
   display: flex;
   flex-wrap: wrap;
@@ -2505,6 +2511,11 @@ mark.hit {
   box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.12);
 }
 
+/* 色块自带 data-theme，取到的就是那套主题自己的纸色与墨色。 */
+.swatch__dot[data-theme] {
+  background: linear-gradient(135deg, var(--paper-3) 50%, var(--ink) 50%);
+}
+
 .segmented {
   display: inline-flex;
   padding: 2px;
@@ -2520,6 +2531,8 @@ mark.hit {
   border-radius: 4px;
   color: var(--ink-2);
   font-size: var(--fs-sm);
+  white-space: nowrap;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 
 .segmented button:hover {
@@ -2730,6 +2743,7 @@ mark.hit {
   text-align: left;
   color: var(--ink-2);
   font-size: var(--fs-sm);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 
 .history__item:hover {

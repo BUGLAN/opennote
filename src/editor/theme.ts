@@ -78,13 +78,6 @@ const baseTheme = EditorView.theme({
     zIndex: "30",
   },
   ".cm-panels.cm-panels-top": { borderBottom: "1px solid var(--rule)" },
-  ".cm-panel input, .cm-panel button": {
-    fontFamily: "var(--font-ui)",
-    background: "var(--paper-2)",
-    color: "var(--ink)",
-    border: "1px solid var(--rule-strong)",
-    borderRadius: "4px",
-  },
   ".cm-tooltip": {
     border: "1px solid var(--rule-strong)",
     borderRadius: "var(--radius)",

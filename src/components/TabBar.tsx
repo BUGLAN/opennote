@@ -1,4 +1,4 @@
-import { useRef, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import type { Id, Note } from "../data/types";
 import { cn } from "../lib/utils";
 import { Icon } from "./Icons";
@@ -32,6 +32,11 @@ interface TabBarProps {
 
 export function TabBar({ tabs, notes, activeId, dirty, locked, lockDisabled, lockHint, onSelect, onClose, onToggleLock, mobileView, onPalette, onContextMenu }: TabBarProps): ReactNode {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  // 当前标签始终露全：标签多或窄屏时，新打开的那个可能在滚动区外。
+  useEffect(() => {
+    scrollRef.current?.querySelector(".tab.is-active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeId, tabs.length]);
 
   return (
     <div className="tabbar" role="tablist">

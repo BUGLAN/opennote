@@ -556,8 +556,9 @@
 /* ---- 查找 / 替换面板（`editor/findPanel.ts`）----------------------------
    CodeMirror 的面板外壳（`.cm-panels` / `.cm-panel`）由 `theme.ts` 上底色与边框，
    这里只管面板**内部**：中文按钮、输入框、命中计数。
-   一条房规：CodeMirror 的 base theme 在运行时注入，所以选择器至少两到三层类。 */
-.cm-panel .md-find {
+   一条房规：CodeMirror 的 base theme 在运行时注入，所以选择器至少两到三层类。
+   `.md-find` 就是面板的根元素，CodeMirror 会给它加上 `.cm-panel`。 */
+.cm-panel.md-find {
   display: flex;
   flex-direction: column;
   gap: var(--s2);

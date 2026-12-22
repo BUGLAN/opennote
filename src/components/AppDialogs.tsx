@@ -160,15 +160,7 @@ export function SettingsDialog({
                       onClick={() => setTheme(theme.id)}
                       title={theme.hint}
                     >
-                      <span
-                        className="swatch__dot"
-                        style={{
-                          background:
-                            theme.kind === "dark"
-                              ? "linear-gradient(135deg,#1c1915 50%,#eae3d7 50%)"
-                              : "linear-gradient(135deg,#fffdf9 50%,#f2ece1 50%)",
-                        }}
-                      />
+                      <span className="swatch__dot" data-theme={theme.id} />
                       {theme.name}
                     </button>
                   ))}
@@ -486,7 +478,7 @@ export function SettingsDialog({
                   </button>
                 </div>
                 <p className="dialog__note">
-                  资源模式把图片写进**跟笔记同名**的附件目录（<code>&lt;笔记名&gt;.assets/</code>），
+                  资源模式把图片写进跟笔记同名的附件目录（<code>&lt;笔记名&gt;.assets/</code>），
                   正文里是相对路径，所以单篇笔记挪到别处图片照样跟着；内联模式让单篇 Markdown
                   自带图片，代价是文件更大。早年贴的图仍在原来的公共 <code>assets/</code> 里，
                   <strong>不迁移</strong>，照旧能读。
