@@ -270,7 +270,7 @@ export function DialogHost(): ReactNode {
         {request.kind === "prompt" ? (
           <div style={{ marginTop: request.message ? 14 : 0 }}>
             {request.label ? (
-              <label className="muted" style={{ display: "block", fontSize: 12.5, marginBottom: 6 }} htmlFor="dialog-input">
+              <label className="muted" style={{ display: "block", fontSize: "var(--fs-sm)", marginBottom: 6 }} htmlFor="dialog-input">
                 {request.label}
               </label>
             ) : null}

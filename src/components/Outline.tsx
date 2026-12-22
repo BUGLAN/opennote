@@ -89,7 +89,7 @@ const OutlineItem = memo(function OutlineItem({
     <button
       type="button"
       className={cn("outline__item", current && "is-current")}
-      style={{ paddingLeft: 8 + (level - 1) * 11, fontSize: level <= 2 ? 13 : 12.5 }}
+      style={{ paddingLeft: 8 + (level - 1) * 11, fontSize: level <= 2 ? "var(--fs-md)" : "var(--fs-sm)" }}
       title={text}
       onClick={() => onJump(line)}
     >

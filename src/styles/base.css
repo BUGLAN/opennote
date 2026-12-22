@@ -296,7 +296,7 @@ kbd {
   font-family: var(--font-serif);
   font-size: 13px;
   line-height: 1;
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.32);
+  box-shadow: inset 0 0 0 1.5px rgb(255 255 255 / 0.32);
 }
 
 .muted {
@@ -452,7 +452,7 @@ kbd {
   color: var(--accent-ink);
   font-family: var(--font-serif);
   font-size: 26px;
-  box-shadow: inset 0 0 0 1.5px rgb(255 255 255 / 0.35), var(--shadow-2);
+  box-shadow: inset 0 0 0 1.5px rgb(255 255 255 / 0.32), var(--shadow-2);
   animation: rise var(--dur-slow) var(--ease-out) both;
 }
 
