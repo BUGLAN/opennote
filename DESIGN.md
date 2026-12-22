@@ -5,7 +5,7 @@ description: Opennote 是一套「纸与墨」的写作界面 —— 暖白纸�
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 这份 front-matter 是机器可读的「令牌契约」。
-# 取值一律来自 src/styles/tokens.css（唯一产地，全文 55 个自定义属性）。
+# 取值一律来自 src/styles/tokens.css（唯一产地，全文 58 个自定义属性）。
 # colors 一节列出**默认组合**（素笺 paper × 朱砂 seal）的实际取值；
 # 其余 4 套调色板 × 3 套强调色的完整取值见正文 §Colors。
 # 写代码时请引用 {token.name}，不要抄这里的字面值。
@@ -99,7 +99,7 @@ rounded:
   seal-empty: 12px
   pill: 99px     # 药丸：toast、tag、switch 轨道、storage-bar、滚动条滑块
   pill-alt: 999px
-  full: "50%"    # 圆点：statusbar__dot、tab__dirty、busy__spinner
+  full: "50%"    # 圆点：statusbar__sync-dot、tab__dirty、busy__spinner
 
 spacing:
   s1: 4px
@@ -809,7 +809,7 @@ components:
 > 它不是灵感板，是**约束清单** —— 里面的每条规则都能在代码里核对，违反它的代码应当返工。
 >
 > **三条读法**：
-> 1. **令牌只有一个产地**：`src/styles/tokens.css`（55 个自定义属性）。写样式一律 `var(--token)`，**不抄字面值**。
+> 1. **令牌只有一个产地**：`src/styles/tokens.css`（58 个自定义属性）。写样式一律 `var(--token)`，**不抄字面值**。
 > 2. **新界面只由既有零件拼装**。拼不出来 = 设计走偏了，不是「加个新组件」的理由。
 > 3. **拿不准时，先翻 §Known Gaps**：那里列着本项目**已知的历史偏差**；新代码**不许**再跟着学。
 >
@@ -919,7 +919,7 @@ Opennote 是一个**写作工具**，不是一个仪表盘。它的界面只有�
 | **危险菜单项** | 只改文字色 | `.menu__item.is-danger`：`color: var(--accent)`，**不动底色** | `app.css .menu__item.is-danger` |
 | **行级错误** | 左侧 2px 强调色竖线 | `.inbox__item.is-error`：`border-left-color: var(--accent)`；原因句用 `--accent` | `app.css .inbox__item.is-error` |
 | **行内错误说明块** | 左侧 2px 竖线 + 正常墨色文字 | `.inbox__field-err`：`border-left: 2px solid var(--accent)` + `color: var(--ink)` | `app.css .inbox__field-err` |
-| **连接 / 保存状态** | **圆点的填充方式 + 一句文字** | 6px 圆点：实心 `--ink-3`（空闲）、`--accent`（就绪）、脉冲 `pulse 1.8s`（进行中）、空心描边（未知）。见 `.statusbar__dot` / `.status-chip` | `app.css .statusbar__dot`、`extension/src/popup/popup.css .status-chip` |
+| **连接状态** | **圆点的填充方式 + 一句文字** | 6px 圆点：实心 `--ink-3`（空闲）、`--accent`（就绪）、脉冲 `pulse 1.8s`（进行中）、空心描边（未知）。见 `.status-chip` | `extension/src/popup/popup.css .status-chip` |
 
 **绝不要**引入一个颜色来表示成功或失败。理由：强调色有 4 套，用户把它设成松绿时，「成功绿」将与强调色无法区分；而且两套暗色主题会把某个绿色吃掉。
 
@@ -1174,7 +1174,7 @@ tokens.css  →  base.css  →  prose.css  →  editor.css  →  app.css
 | `--radius` | 8px | **卡片、内嵌块、以及所有浮层最外层**：`.choice`、`.history__preview`、`.menu`、`.workspace__menu`、`.dialog`、`.palette`、`.prose pre`、`.prose img`、`.prose .toc`、`.mermaid-block`、`.inbox__preview`、`.seal`（8px 档的空态印章） |
 | `--radius-lg` | 14px | 拖放遮罩 `.app.is-dropping::after`（**唯一剩下的用处**：它不是浮层，圆角只影响那圈虚线描边） |
 | `99px` / `999px` | 药丸 | `.toast`（99px）、`.tag`（99px）、`.switch` 轨道（99px）、`.storage-bar`（99px）、滚动条滑块（99px）、`.busy`（999px） |
-| `50%` | 圆点 | `.statusbar__dot`、`.tab__dirty`、`.busy__spinner`、`.task-checkbox` 的勾 |
+| `50%` | 圆点 | `.statusbar__sync-dot`、`.tab__dirty`、`.busy__spinner`、`.task-checkbox` 的勾 |
 | `4px` | 微圆角（**直接写值**） | `kbd`、`.tab__close`、`.segmented button`、`.statusbar__item`、行内码、`.md-wikilink`、`.swatch__dot`、`.md-mark` |
 
 **层级语义**：控件 5px → 卡片 8px → 浮层 8px（= 桌面端窗口边框的圆角）。**外层圆角 ≥ 内层圆角**，不要出现「8px 对话框里放一个 16px 的块」。
@@ -1206,7 +1206,7 @@ tokens.css  →  base.css  →  prose.css  →  editor.css  →  app.css
 
 ### 图标
 
-只有一个图标组件 `Icon`（`src/components/Icons.tsx`），39 个名字，统一的几何契约：
+只有一个图标组件 `Icon`（`src/components/Icons.tsx`），41 个名字，统一的几何契约：
 
 ```tsx
 <Icon name="folderOpen" size={15} />
@@ -1290,7 +1290,7 @@ tokens.css  →  base.css  →  prose.css  →  editor.css  →  app.css
 }
 ```
 
-**降级后必须仍然可用**：凡是靠动画表达的状态，必须同时有文字或静态形状。例：`.statusbar__dot.is-dirty` 除了脉冲还有 `--accent` 的实心填充；「正在启动」除了 spinner 还有文字；状态栏同步中的 `.statusbar__sync-spinner` 停转后仍是一个带缺口的环。
+**降级后必须仍然可用**：凡是靠动画表达的状态，必须同时有文字或静态形状。例：「正在启动」除了 spinner 还有文字；状态栏同步中的 `.statusbar__sync-spinner` 停转后仍是一个带缺口的环。
 
 > 插件 popup 与内容脚本的 Shadow DOM 是独立文档，**拿不到应用的 CSS**，各自内联同一段降级规则。
 
@@ -1403,7 +1403,7 @@ hover：--paper-3 底 + --ink 字 + 图标转 --accent
 ```
 成功 / 中性结果   →  .toast（墨色药丸）+ 一句能读懂的中文
 失败 / 需要处理   →  .toast--danger（强调色药丸）+ 一句能读懂的中文
-行级状态         →  6px 圆点的填充方式 + 文字（.statusbar__dot / .status-chip）
+行级状态         →  6px 圆点的填充方式 + 文字（.status-chip）
 ```
 
 `.toast` 的实现在 `src/lib/toast.ts`：`notify(message, { kind: "info" | "danger", action, duration })`。**同时最多堆 4 条**（`.slice(-4)`）；**默认停留时长**：带 `action` 6000ms，不带 2600ms。需要更长的撤销窗口时**显式传 `duration`**（导入的「撤销」按需求传 10 秒）。
@@ -1582,14 +1582,14 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 
 - **首屏防闪**：`index.html` 里有一段内联脚本，在应用模块加载**之前**从 `localStorage` 读出主题并写到 `<html>`，避免先渲染错主题再跳色。它**同时**设置了 `data-appearance`，并在「用户从未存过任何东西」时跟随系统 `prefers-color-scheme`。**改动主题持久化的键名或字段名时，必须同步改 `index.html` 里那段脚本**（它没法 import TS）。
 - `meta[name="theme-color"]` 也跟着切：亮色 `#fbf8f3` / 暗色 `#14120f`。
-- **两个已知的不一致（见 §Known Gaps）**：首屏脚本只写 `theme` / `accent` / `appearance`，**不写 `font` 与 `width`** —— 所以选了「文楷」或「窄栏」的用户，首帧会先按默认字体 / 栏宽渲染一次；而 `data-appearance` 目前**没有任何 CSS 选择器消费它**（只有那段脚本与 `applyUi()` 在写它）。
+- **一个已知的不一致**：首屏脚本只写 `theme` / `accent` / `appearance`，**不写 `font` 与 `width`** —— 所以选了「文楷」或「窄栏」的用户，首帧会先按默认字体 / 栏宽渲染一次。
 - **数值范围**（设置面板的滑块）：正文字号 `13–22px`、步长 `0.5`；正文行高 `1.4–2.2`、步长 `0.02`。改范围要同时确认正文排版在两端都不会坏（`--doc-fs` 是正文里所有 `em` 的基）。
 
 ### 六条硬规则
 
 1. **令牌只有一个产地**：`src/styles/tokens.css`。调色板写在 `[data-theme="…"]` 区块里，强调色写在 `[data-accent="…"]` 区块里，暗色档用 `[data-theme="night"][data-accent="…"]` 组合选择器覆盖。
 2. **CSS 里不判断「现在是哪个主题」**。除了 `tokens.css` 的调色板定义区与 `base.css` 里两处 `[data-theme="night"], [data-theme="ink"] body::before { mix-blend-mode: overlay }`，**任何地方都不许**出现 `[data-theme=…]` 选择器来改变某个组件的样式。要「在暗色下不一样」，唯一的办法是**加一个令牌**，让它在两套调色板里有不同取值。
-3. **新增令牌的默认答案是「0 个」**。想加一个颜色 / 间距 / 字号令牌时，先证明现有的 55 个表达不了它。现有系统的做法是 `color-mix()` 混色，而不是加第 56 个令牌。
+3. **新增令牌的默认答案是「0 个」**。想加一个颜色 / 间距 / 字号令牌时，先证明现有的 58 个表达不了它。现有系统的做法是 `color-mix()` 混色，而不是加第 59 个令牌。
 4. **主题只换值，不换结构**：任何组件在两套主题下的盒子模型、圆角、间距、字号必须完全一致。
 5. **强调色是独立维度**：不要写「主按钮是朱砂色的」，要写「主按钮底是 `--accent`」。也不要在 JS 里判断 `accent === "seal"` 来改样式。
 6. **`tokens.css` 有一份跨端拷贝，构建期整份复制 + sha256 门禁**：`extension/build.mjs` 把 `src/styles/tokens.css` **逐字节**复制到 `extension/src/styles/tokens.css` 与 `extension/dist/styles/tokens.css`，并比对哈希；不一致就报错。内容脚本的 Shadow DOM 也由构建期注入同一份内容（只把 `:root` 机械改写成 `:host`）。
@@ -1608,7 +1608,7 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 
 ### Do · 该做
 
-- **所有颜色、间距、圆角、字号、时长都写 `var(--token)`**。写样式时先把 `tokens.css` 的 55 个名字过一遍，几乎总能找到对应的。
+- **所有颜色、间距、圆角、字号、时长都写 `var(--token)`**。写样式时先把 `tokens.css` 的 58 个名字过一遍，几乎总能找到对应的。
 - **新界面先用既有类名拼**：`.dialog` / `.setting` / `.segmented` / `.switch` / `.swatch` / `.cmd` / `.tree__row` / `.choice` / `.toast` / `.statusbar__item` / `.empty` / `.menu` / `.field` / `.btn` / `.icon-btn` / `kbd`。拼不出来再谈新类名，且新类名必须**只由既有令牌**构成。
 - **需要「淡一点 / 深一点」时用 `color-mix()`** 混两个既有令牌，不要写 rgba、不要加令牌。
 - **列表行统一走 `.tree__row` 的手感**（高度 / 内边距 / hover / `is-active` / 省略号三件套）。
@@ -1637,7 +1637,7 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 - **不要手改 `extension/**/tokens.css`**（构建期整份复制 + sha256 门禁）。
 - **不要把 `--doc-fs` / `--doc-lh` 的值抄进组件样式**。它们是用户设置，永远走变量。
 - **不要在 `.prose` 之外的容器上重写正文样式**（.prose 被编辑器 / 剪藏预览 / 导出 HTML / 打印共用）。
-- **不要新增图标集或图标字体**。用 `Icon` 的 39 个名字，缺图标先讨论。
+- **不要新增图标集或图标字体**。用 `Icon` 的 41 个名字，缺图标先讨论。
 - **不要写 `active` / `selected` / `opened` 这类状态类**，统一用 `is-*`。
 
 ---
@@ -1685,11 +1685,11 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 | 1180 | 「510 个文件」+ 字数统计（`.statusbar__item--compact`） | 全量内容约 1213px，放不下这两个数字（与旧版 1180 断点同档，只是换了判定轴） |
 | 900 | 加上「当前文件夹」 | 再挤就要靠省略号啃路径了（+72px） |
 | 860 | 加上按钮文字（`.statusbar__label`；只剩图标 + `title` / `aria-label`） | 7 颗带字按钮 342px ↔ 纯图标 247px（GitHub 笔记本再多两颗 +74px） |
-| 720 | 加上光标行列、保存状态里的「· N 分钟前」 | +112px |
+| 720 | 加上光标行列 | |
 | 420 | 加上存放位置 | |
-| 400 | 保存状态只留圆点（`title` 说全文），并把两组间距收到 `--s2` | 「窗口 900 + 侧栏 520」= 底栏 356px，9 颗图标（GitHub 笔记本）+ 圆点约 320px |
+| 400 | 不再隐藏内容，只把两组间距收到 `--s2` | 「窗口 900 + 侧栏 520」= 底栏 356px |
 
-- **任何一档都不许隐藏按钮或保存圆点**：这条是源码契约，由 `src/components/statusbarLayout.test.ts` 守着（逐个 `@container` 块断言没有 `--button` / `.statusbar__dot`）。
+- **任何一档都不许隐藏按钮**：这条是源码契约，由 `src/components/statusbarLayout.test.ts` 守着（逐个 `@container` 块断言没有 `--button`）。
 - **允许省略号的两项**：存放位置、当前文件夹（`.statusbar__ellipsis`，`flex: 0 1 auto; min-width: 0`）。其余信息项 `flex: none`，所以「谁会被省略号啃」是确定的。
 - **降级后仍然可达**：每个按钮都有 `title` 与 `aria-label`；全部动作都在命令面板（`Ctrl/⌘ + K`）里有同名条目，键盘快捷键不变（大纲 `⇧⌘O`、打字机 `⇧⌘Y`、专注 `⇧⌘D`、夜读 `⌥⌘T`）。
 
@@ -1706,7 +1706,7 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 
 | 顺序 | 位置 | 是什么 |
 | --- | --- | --- |
-| 1 | `src/styles/tokens.css` | **令牌唯一产地**（55 个自定义属性）。有分歧时以它为准 |
+| 1 | `src/styles/tokens.css` | **令牌唯一产地**（58 个自定义属性）。有分歧时以它为准 |
 | 2 | `src/styles/base.css` | 重置、公共 chrome（`.btn` / `.icon-btn` / `.field` / `kbd` / `.seal` / `.hairline` / `.muted` / `.truncate` / `.sr-only`）、4 个进场景动画、全局 `:focus-visible`、滚动条、启动页、存储提示 |
 | 3 | `src/styles/app.css` | 应用外壳、侧栏、文件树、标签栏、状态栏、大纲、空态、浮层、对话框、命令面板、设置、菜单、toast、收件箱、拖放 |
 | 4 | `src/styles/prose.css` | 正文排版（**被编辑器 / 剪藏预览 / 导出 HTML / 打印共用**）+ `@media print` |
@@ -1784,12 +1784,12 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 
 | 位置 | 现状 | 正确做法 |
 | --- | --- | --- |
-| `.scrim` / `.scrim--menu` | `rgb(20 16 12 / 0.32)` / `rgb(20 16 12 / 0.28)` | 遮罩底色是「墨的透明版」，应当有一个令牌或走 `color-mix(--ink …)`。当前写死导致它不随主题的墨色变化 |
+| `.scrim` / `.scrim--menu` | `.scrim` 用 `color-mix(--paper-4 …)` 混了一个写死的 `rgb(20 16 12 / 0.32)`，`.scrim--menu` 整个是 `rgb(20 16 12 / 0.28)` | 遮罩底色是「墨的透明版」，应当有一个令牌或走 `color-mix(--ink …)`。写死的部分不随主题的墨色变化 |
 | `.field--search` 的放大镜 | 内联 SVG 的 `stroke='%2397897a'` —— **写死了素笺的 `--ink-3`** | 这是**真实缺陷**：暗色主题下放大镜仍然是浅灰。data URI 里没法用 `var()`，修法是用 `mask-image` + `background-color: var(--ink-3)`，或维护两份 data URI |
 | `.seal` / `.empty__seal` / `.boot__seal` 的内高光 | `rgb(255 255 255 / α)`，α 有 `0.32` 与 `0.35` 两个值 | 可接受（纸色高光），但应统一成一个值 |
 | `src/components/AppDialogs.tsx` 的主题预览色块 | `style={{ background: "linear-gradient(135deg,#1c1915 50%,#eae3d7 50%)" }}` —— **写死了夜读主题的 `--paper-2` / `--ink`** | 主题预览要显示「这套主题长什么样」，所以它天然需要该主题的色值；正确做法是从 `THEMES` 元数据里带出两个代表色（像 `ACCENTS[].swatch` 那样），而不是在 JSX 里写 hex |
-| `extension/src/background.js:613` 的徽标色 | `color: "#8c2f24"` | 见 §6 |
-| `.swatch__dot` | `inset 0 0 0 1px rgb(0 0 0 / 0.12)` | 同上，可接受，但应走 `--shadow-c` |
+| `extension/src/background.js` 的徽标色 | `color: "#8c2f24"` | 见 §6 |
+| `.swatch__dot` | `inset 0 0 0 1px rgb(0 0 0 / 0.12)` | 可接受，但应走 `--shadow-c` |
 | `scripts/make_icons.py` / `public/favicon.svg` | `#b23a2e` / `#fbf8f3` | **故意的例外**：构建期 PNG 生成器读不到 CSS 变量。改品牌色时两处一起改 |
 
 ### 2. 硬编码的字号与间距（应改用令牌）
@@ -1809,29 +1809,29 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 
 ### 3. 圆角写法不统一
 
-`99px`（`.toast` / `.tag` / `.switch` / `.storage-bar` / 滚动条）与 `999px`（`.busy`）并存；`4px`（多处的微圆角）、`5px`（`.seal` 的内联值，等于 `--radius-sm`）、`11px` / `12px` / `13px`（各档印章）、`3px`（`.md-mark` / `.md-wikilink` / 焦点环）都没有令牌。
+`99px`（`.toast` / `.tag` / `.switch` / `.storage-bar` / 滚动条）与 `999px`（`.busy`）并存；`4px`（多处的微圆角）、`5px`（`.seal`，等于 `--radius-sm`）、`11px` / `12px`（各档印章）、`3px`（`.md-mark` / `.md-wikilink` / 焦点环）都没有令牌。
 **不影响观感，但新代码请用 `99px` 与既有令牌。**
 
-### 4. 内联样式（`src/*.tsx` + `src/components/*.tsx`：`style={…}` 共 81 处，其中 `style={{ … }}` 字面对象 65 处）
+### 4. 内联样式（`src/*.tsx` + `src/components/*.tsx`：`style={…}` 共 79 处，其中 `style={{ … }}` 字面对象 61 处）
 
-按文件分布（`style={{` 计数）：**65 处**，分布：
+按文件分布（`style={{` 计数）：**61 处**，分布：
 
 | 文件 | 处数 |
 | --- | --- |
 | `src/components/ImportApiPanel.tsx` | 24 |
-| `src/components/Sidebar.tsx` | 14 |
-| `src/components/AppDialogs.tsx` | 9 |
-| `src/components/InboxPanel.tsx` | 6 |
-| `src/components/Overlays.tsx` | 6 |
+| `src/components/Sidebar.tsx` | 11 |
+| `src/components/AppDialogs.tsx` | 11 |
+| `src/components/Overlays.tsx` | 5 |
+| `src/components/InboxPanel.tsx` | 4 |
 | `src/components/Outline.tsx` | 3 |
 | `src/components/CommandPalette.tsx` | 2 |
 | `src/App.tsx` | 1 |
 
 三类要分开看：
 
-1. **合理且已文档化**：`ImportApiPanel.tsx` 是最大的一处（`style={{` 24 处 / `style={` 约 55 处），文件顶部明确写了「不新增 CSS：只用既有类名 + 既有 token 的内联样式」，并且用的是**引用令牌的 `CSSProperties` 常量**（`gap: "var(--s2)"`、`fontSize: "var(--fs-xs)"`、`borderRadius: "var(--radius-sm)"`）。这一处**不是违规**。
+1. **合理且已文档化**：`ImportApiPanel.tsx` 是最大的一处（`style={{` 24 处 / `style={` 41 处），文件顶部明确写了「不新增 CSS：只用既有类名 + 既有 token 的内联样式」，并且用的是**引用令牌的 `CSSProperties` 常量**（`gap: "var(--s2)"`、`fontSize: "var(--fs-xs)"`、`borderRadius: "var(--radius-sm)"`）。这一处**不是违规**。
 2. **合理**：把运行时才知道的值传给固定定位的浮层 —— `Overlays.tsx` 的 `.menu` 的 `left` / `top`、`Sidebar.tsx` 的树缩进 `paddingLeft: 6 + depth * 13`、`Outline.tsx` 的 `paddingLeft: 8 + (level - 1) * 11`。
-3. **应当进 CSS 的**：例如 `Overlays.tsx` 里 `style={{ display: "block", fontSize: 12.5, marginBottom: 6 }}`（`12.5` 就是 `--fs-sm`）、`Outline.tsx:30` 的 `fontSize: level <= 2 ? 13 : 12.5`（`--fs-md` / `--fs-sm`）、`AppDialogs.tsx` 里给主题预览色块写的 `linear-gradient(135deg,#1c1915 50%,#eae3d7 50%)`（**字面色值**，且写死了夜读主题的两个色）。
+3. **应当进 CSS 的**：例如 `Overlays.tsx` 里 `style={{ display: "block", fontSize: 12.5, marginBottom: 6 }}`（`12.5` 就是 `--fs-sm`）、`Outline.tsx` 的 `fontSize: level <= 2 ? 13 : 12.5`（`--fs-md` / `--fs-sm`）、`AppDialogs.tsx` 里给主题预览色块写的 `linear-gradient(135deg,#1c1915 50%,#eae3d7 50%)`（**字面色值**，且写死了夜读主题的两个色）。
 
 **新代码的规则**：只有「值在运行时才知道」时才用内联样式，且**只放定位与尺寸**；颜色 / 字体 / 圆角一律进 CSS，需要令牌时写 `var(--token)` 而不是它的字面值。
 
@@ -1854,8 +1854,8 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 
 | 位置 | 现状 | 正确做法 |
 | --- | --- | --- |
-| `extension/src/background.js:613` | `chrome.action.setBadgeBackgroundColor({ color: "#8c2f24" })` —— 写死了「比朱砂稍深」的一个值，**不是任何一个令牌** | 徽标色应取自 `--accent`（构建期已经会解析 `--accent` 来生成图标 PNG，同一个机制可以复用）。当前写死导致换强调色时徽标不跟着变 |
-| `extension/src/popup/popup.html` | 用了 `.clip__token`、`.clip__token-main`、`.clip__token-saved`、`.clip__token-code`、`.clip__token-next`、`.clip__token-input`、`.clip__hint--cost`、`.clip__confirm--foot` 这些类名，但**`popup.css` 里没有任何对应规则**（逐条核对为 0 命中），还有 `.btn--danger` 也没定义 | 要么补规则，要么从 HTML 里删掉。留着会让人以为有样式约束，实际没有 |
+| `extension/src/background.js` | `chrome.action.setBadgeBackgroundColor({ color: "#8c2f24" })` —— 写死了「比朱砂稍深」的一个值，**不是任何一个令牌** | 徽标色应取自 `--accent`（构建期已经会解析 `--accent` 来生成图标 PNG，同一个机制可以复用）。当前写死导致换强调色时徽标不跟着变 |
+| `extension/src/popup/popup.html` | `.clip__confirm--foot` 与 `.btn--danger` 两个类名在 `popup.css` 里没有对应规则 | 要么补规则，要么从 HTML 里删掉。留着会让人以为有样式约束，实际没有 |
 
 ### 7. 交互态的写法不统一
 
@@ -1863,7 +1863,7 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 
 | 只改背景 | 背景 + 字色（**推荐，是多数**） |
 | --- | --- |
-| `.history__item:hover`、`.inbox__item:hover`、`.segmented button:hover`、`.swatch:hover`（只改边框）、`.tree__group--toggle:hover`（只改字色） | `.tree__row`、`.tab`、`.sidebar__tab`、`.outline__item`、`.menu__item`、`.settings__tab`、`.cmd`、`.empty__recent-item`、`.workspace__button`、`.statusbar__item--button`、`.choice`（边框 + 底） |
+| `.history__item:hover`、`.inbox__item:hover`、`.segmented button:hover`、`.swatch:hover`（只改边框） | `.tree__row`、`.tab`、`.sidebar__tab`、`.outline__item`、`.menu__item`、`.settings__tab`、`.cmd`、`.empty__recent-item`、`.workspace__button`、`.statusbar__item--button`、`.choice`（边框 + 底） |
 
 另外：
 - **声明了过渡的**：多数列表行 `transition: background …, color … var(--dur-fast) var(--ease)`；**漏了过渡的**：`.history__item`、`.menu__item`、`.segmented` —— 导致同类控件手感不一致。
@@ -1874,17 +1874,17 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 
 | 重复项 | 说明 |
 | --- | --- |
-| `.tree__group::after` 与 `.inbox__group::after` | **逐字节相同**（`flex: 1` + 1px `--rule` 横线），出现两处 |
+| `.tree__group::after`、`.inbox__group::after`、`.sync-divider::before/::after` | **声明完全相同**（`flex: 1` + 1px `--rule` 横线），出现三处 |
 | `.empty__seal` 与 `.inbox__empty .empty__seal` | 同一个印章徽标的两份定义（52px / 40px），第二份还少了 `--shadow-2` |
 | 印章的内描边 | `.seal`（1px/.32）、`.boot__seal`（1.5px/.35）、`.empty__seal`（1.5px/.32）、扩展 `.seal`（1px/.32）—— **四个近似值**，规范值应是 `inset 0 0 0 1.5px rgb(255 255 255 / 0.32)` |
 | `.btn` 的公共层 | 应用 `base.css` 一份 + 扩展 `popup.css` 一份（见 §5） |
 
 ### 9. 令牌的「定义了但没人用」与「用了但不是令牌」
 
-- **`app.css` 里从未使用的令牌**：`--s7`、`--fs-lg`、`--code-bg`、`--sel`、`--grain`、`--measure`、`--doc-fs`、`--doc-lh`（后四个的消费方在 `prose.css` / `editor.css` / `editor/theme.ts`）。`--shadow-1` 只用了一次（开关滑块）。
-  → 这不代表可以删：它们是**跨文件的契约**。但如果你在 `app.css` 里手写了 `15px`，先想到 `--fs-lg` 就在那儿。
+- **`app.css` 里从未使用的令牌**：`--s7`、`--sel`、`--grain`、`--doc-fs`、`--doc-lh`、`--font-doc`（消费方在 `base.css` / `prose.css` / `editor.css` / `editor/theme.ts`）。
+  → 这不代表可以删：它们是**跨文件的契约**。但 `app.css` 里仍有手写的 `15px`，应改用 `--fs-lg`。
+- **`--ok` / `--warn` / `--danger` 与「没有语义色」的规则冲突**：§Colors 规定不提供成功 / 警告 / 失败色，但 `tokens.css` 有这三个令牌，状态栏同步入口、同步设置页和冲突面板在用。别处**不要**跟着用。
 - **`font-weight: 550`**（`.tree__row.is-active`、`.tab.is-active`、`.setting__label`）依赖**可变字体的中间字重**。如果哪天把 `--font-ui` 换成非可变字体，这些地方会退化成 600（或 400），需要重新指定。正文里的强调用 650（`.prose strong`、`.md-strong`），同理。
-- **`.sr-only` 已定义但当前全仓无人使用**（`base.css`）。它是正确的工具，需要「仅读屏可见」的文字时用它，不要 `display: none`。
 
 ### 10. 没有自动化的设计约束检查
 
@@ -1894,10 +1894,10 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 ### 11. 明确「不在范围内」的东西
 
 - **动画的物理细节**：Mermaid / KaTeX 的渲染时序、CodeMirror 的滚动惯性、系统级滚动条在 Windows 上的宽度（`10px` 是作者样式，`scrollbar-width: thin` 生效于 Firefox）。
-- **移动端布局**：`≤720px` 是当前实现的下限，但没有针对触屏做专门的手势与安全区适配（`viewport-fit=cover` 已设，`env(safe-area-inset-*)` 未使用）。
+- **移动端布局**：`≤720px` 是当前实现的下限，但没有针对触屏做专门的手势适配。
 - **高对比度模式（`forced-colors`）**：没有适配。
 - **`--ink-3` 的对比度**：见 §Accessibility，是既有限制，修它需要改整套令牌。
-- **5 主题 × 4 强调色的视觉回归**：目前靠人眼，没有截图基线。`docs/screenshot*.png` 是 README 用的样张，不是回归基线。
+- **5 主题 × 4 强调色的视觉回归**：目前靠人眼，没有截图基线。`docs/screenshot.png` 是 README 用的样张，不是回归基线。
 - **`clip-web` 与扩展 popup 的「同一界面两份实现」**：这是刻意的（插件里那半件事已由「Opennote 自己服务网页版剪藏页」取代）。
 
 ---
@@ -1908,7 +1908,7 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 
 | 文件 | 承载的事实 |
 | --- | --- |
-| `src/styles/tokens.css` | 55 个令牌的全部取值：布局常量、间距、动效、字体栈、字号、5 套调色板、4 套强调色、`[data-font]` / `[data-width]` 预设 |
+| `src/styles/tokens.css` | 58 个令牌的全部取值：布局常量、间距、动效、字体栈、字号、5 套调色板、4 套强调色、`[data-font]` / `[data-width]` 预设 |
 | `src/styles/base.css` | 重置、公共 chrome 类、`:focus-visible`、4 个进场景动画、`prefers-reduced-motion` 降级、滚动条、纸张颗粒、启动页 |
 | `src/styles/app.css` | 应用外壳与全部界面组件（§Components 的出处） |
 | `src/styles/prose.css` | 正文排版 + `@media print` |
@@ -1923,7 +1923,7 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 | `src/data/ui.ts` | 主题的持久化（`opennote.ui.v1`）、`applyUi()` 的 `data-*` 契约、霞鹜文楷的按需加载 |
 | `index.html` | 首屏防闪的内联主题脚本、`theme-color`、`lang="zh-CN"`、启动失败卡片 |
 | `electron/main.cjs` | 窗口尺寸与最小尺寸、无边框标题栏（`titleBarStyle` / `titleBarOverlay` / macOS 红绿灯位置）、`--titlebar-inset` 的由来 |
-| `src/components/Icons.tsx` | 39 个图标名字与 `Icon` 的几何契约 |
+| `src/components/Icons.tsx` | 41 个图标名字与 `Icon` 的几何契约 |
 | `src/lib/toast.ts` | toast 的两档时长与最多 4 条的堆叠上限 |
 | `scripts/make_icons.py` / `public/favicon.svg` | 品牌印章的几何、唯一的「品牌色字面值」，以及 macOS 图标网格（`MAC_*`：824/1024 身体、rx 185.4、投影） |
 
