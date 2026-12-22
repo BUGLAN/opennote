@@ -711,8 +711,10 @@ function longDoc(opts: { above?: boolean; below?: boolean } = {}): string {
  * effect **同一份代码**（`minimalReplace` 就是产品里那一个），只差 `updateListener`。
  */
 function applyExternalReplace(v: EditorView, next: string): void {
-  const { changes, selection } = minimalReplace(v.state.doc.toString(), next, v.state.selection.main);
-  v.dispatch({ changes, selection, annotations: Transaction.addToHistory.of(false) });
+  const changes = minimalReplace(v.state.doc.toString(), next);
+  v.dispatch({ changes, annotations: Transaction.addToHistory.of(false) });
+  // 改动没落下来时三条断言会量到「一动不动」而假绿，必须当场报错。
+  if (v.state.doc.toString() !== next) throw new Error("外部改动没有落进编辑器");
 }
 
 /**
