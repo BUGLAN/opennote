@@ -15,8 +15,7 @@ const { contextBridge, ipcRenderer } = require('electron')
  *
  * `main.cjs` 的 `installApplicationMenu()` 在非 darwin 上 `Menu.setApplicationMenu(null)`，
  * darwin 上只有纯 role 的最小菜单，注释写明「不额外增加自定义项」——菜单栏是被**故意移除**的。
- * 所以 preload 这里原来那个 `onMenu` 订阅**听了没人发**（`verify-contract.cjs` 的 C-12c
- * 死订阅判据咬的就是这一条）。
+ * 所以 preload 这里原来那个 `onMenu` 订阅**听了没人发**。
  *
  * **若将来恢复原生菜单，这里是接入点**：主进程用 `webContents.send` 往这个频道发命令，
  * preload 用上面那个 `subscribe` 订阅并暴露给渲染层，`src/App.tsx` 里重建命令映射表。
@@ -249,8 +248,8 @@ const bridge = {
    * `window.setTitleBarOverlay` **已删除**（不是漏发）：原生按钮在 macOS 与
    * Windows/Linux 上都不再出现，也就没有「同步原生按钮底色」这件事了 —— 自绘按钮的
    * 颜色直接由 CSS 变量决定，主题切换自动跟随，不需要过 IPC。
-   * 这条删除在 `ipc-safety-check.cjs` 与 `verify-contract.cjs` 的
-   * `DECLARED_PRELOAD_REMOVALS` 里都有申报；**恢复原生按钮时要一起恢复它**（连同 arity 断言）。
+   * 这条删除在 `ipc-safety-check.cjs` 的
+   * `DECLARED_PRELOAD_REMOVALS` 里有申报；**恢复原生按钮时要一起恢复它**（连同 arity 断言）。
    */
   window: {
     minimize: () => invoke(WINDOW_MINIMIZE_CHANNEL),

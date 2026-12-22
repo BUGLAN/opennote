@@ -1420,8 +1420,7 @@ export default function App(): ReactNode {
    * `main.cjs` 的 `installApplicationMenu()` 在非 darwin 上 `Menu.setApplicationMenu(null)`，
    * darwin 上只装纯 role 的最小菜单（注释写明「不额外增加自定义项」）⇒ 菜单栏是被**故意
    * 移除**的，主进程从不下发 `opennote:menu`。原先这里挂着一个 `bridge.onMenu(...)`
-   * 的订阅映射（13 个命令），**听了没人发** —— `verify-contract.cjs` 的 C-12c 死订阅判据
-   * 咬的就是它。补一个发送方等于把「被移除的菜单栏」偷偷加回来，不是我们想要的。
+   * 的订阅映射（13 个命令），**听了没人发**。补一个发送方等于把「被移除的菜单栏」偷偷加回来，不是我们想要的。
    * 若将来恢复：主进程 `webContents.send('opennote:menu', command)` + preload
    * `subscribe('opennote:menu', cb)` + 这里重建映射表，**三处一起**。
    */

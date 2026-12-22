@@ -1192,12 +1192,12 @@ async function main() {
   section('preload 面：既有契约不得改变，新 API 必须存在')
   const preload = loadPreloadBridge()
   /**
-   * **声明的删除**（与 `verify-contract.cjs` 的 `BR-14` 同一范式）。
+   * **声明的删除**。
    *
    * `onMenu` 于 0.3.3 按 `00` 号 §6.16 ㊿ 删除：`main.cjs` 的 `installApplicationMenu()`
    * 在非 darwin 上 `Menu.setApplicationMenu(null)`、darwin 上只装纯 role 的最小菜单
    * （注释写明「不额外增加自定义项」）⇒ **菜单栏是被故意移除的**，主进程从不下发
-   * `opennote:menu`，preload 那个订阅是「听了没人发」的死订阅（`C-12c` 咬的就是它）。
+   * `opennote:menu`，preload 那个订阅是「听了没人发」的死订阅。
    *
    * 豁免必须**自证**，且**只对这里列出的名字生效**：
    *   ① 名字要能在 `electron/preload.cjs` 的**注释**里找到（写清为什么删、以及恢复时的接入点）；

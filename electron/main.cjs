@@ -39,7 +39,7 @@ const { DEEPLINK_CHANNEL, PROTOCOL, deeplinkMessage, findDeeplinkInArgv, parseOp
 const { downloadImages: downloadImagesInMain } = require('./fetch-images.cjs')
 const { createSyncProxy, composeUrl, normalizeBaseUrl, assertSafeRelPath, fetchWithIdleTimeout } = require('./sync.cjs')
 
-/** 图片下载通道（preload 用同一个常量；verify-contract 的 C-12a 靠常量名配对两侧）。 */
+/** 图片下载通道（preload 用同一个常量）。 */
 const NET_DOWNLOAD_IMAGES_CHANNEL = 'opennote:net:downloadImages'
 
 const APP_ID = 'com.opennote.app'
@@ -1564,7 +1564,7 @@ function registerAppHandlers() {
  * 自绘窗口按钮的控制面（原生按钮两个平台都已隐藏，见文件顶部注释）。
  *
  * 频道沿用 `opennote:<group>:<op>` 命名；preload 侧有同名常量与之一一配对，
- * `verify-contract.cjs` 的 C-12a 靠「常量可解析」把两侧咬住，所以这里写常量、不内联字符串。
+ * 所以这里写常量、不内联字符串。
  */
 const WINDOW_MINIMIZE_CHANNEL = 'opennote:window:minimize'
 const WINDOW_TOGGLE_MAXIMIZE_CHANNEL = 'opennote:window:toggleMaximize'
@@ -1781,8 +1781,7 @@ const NO_WINDOW_ERROR = () =>
     'IMP-4006',
     // 逐字与 `electron/bridge.cjs` 的 `ERROR_TABLE['IMP-4006']`、`02` 附录 A.3 一致
     // （00 号 §6.14㉗）。主进程这条与桥那条是同一个 code 的两个产地，措辞必须相同，
-    // 否则客户端会看到两套「Opennote 没运行」的说法。`verify-contract.cjs` 的 C-6c
-    // 只逐字比对桥的 ERROR_TABLE，盖不住这里 —— 靠这条注释与代码审查守住。
+    // 否则客户端会看到两套「Opennote 没运行」的说法。没有自动检查盖住这一处，改时两边一起改。
     'Opennote 没有在运行。请先打开 Opennote，再试一次。',
     409,
     true,
@@ -2614,8 +2613,7 @@ function registerNetHandlers() {
  *
  * 为什么不用 `handle()`：它不把 `event` 交给回调，而更新能覆盖磁盘上的可执行文件，
  * 必须校验来源（`ipc-safety-check.cjs` 有「未授权来源被拒」的断言）。
- * 注册处一律写成 `ipcMain.handle(常量, …)`：`verify-contract.cjs` 的 C-12a 靠
- * 「常量可解析」把两侧配对咬住，套一层自定义函数名会让通道名解析不出来。
+ * 注册处一律写成 `ipcMain.handle(常量, …)`，通道名才能与 preload 侧逐个对上。
  */
 function trustedUpdateHandler(fn, fallbackMessage) {
   return async (event, ...args) => {

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { IMPORT_ERRORS, IMPORT_WARNINGS } from "./envelope";
 
 /**
- * 错误码表的「多产地逐字」护栏（`scripts/verify-contract.cjs` 的 `C-6f` 单元版）。
+ * 错误码表的「多产地逐字」护栏。
  *
  * 为什么需要它：同一个错误码的 `userMessage` 在**三个产地**各写一份 ——
  * `src/lib/clip/envelope.ts`（接收端）、`electron/bridge.cjs`（桥）、`src/data/inbox.ts`（收件箱）。
