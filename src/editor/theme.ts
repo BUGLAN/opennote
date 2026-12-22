@@ -62,6 +62,9 @@ const baseTheme = EditorView.theme({
     fontFamily: "var(--font-mono)",
     fontSize: "11px",
   },
+  // CodeMirror 自带的是固定的青绿 / 红底，不随主题走。
+  "&.cm-focused .cm-matchingBracket": { backgroundColor: "var(--accent-soft)" },
+  "&.cm-focused .cm-nonmatchingBracket": { backgroundColor: "transparent" },
   ".cm-selectionMatch": { backgroundColor: "var(--accent-soft)" },
   ".cm-searchMatch": {
     backgroundColor: "var(--mark)",

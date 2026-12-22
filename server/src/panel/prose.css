@@ -360,6 +360,8 @@
  */
 .cm-content .table-widget {
   margin-block: 0;
+  /* 列多到放不下时在表格内横向滚动，不能把右边的列裁掉。 */
+  overflow: auto hidden;
 }
 
 .prose th,
