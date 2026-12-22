@@ -278,7 +278,6 @@ export const insertTable = insertBlock(
   3,
 );
 export const insertHorizontalRule = insertBlock("---\n");
-export const insertTaskItem = insertBlock("- [ ] ");
 
 function insertInline(text: string, cursorOffset?: number, selectLength = 0): Command {
   return (view) => {

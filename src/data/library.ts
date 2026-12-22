@@ -6,7 +6,6 @@ import {
   TRASH_DIR,
   baseName,
   extName,
-  formatStamp,
   isCanvasPath,
   isHiddenPath,
   isHtmlPath,
@@ -31,7 +30,6 @@ import {
   normalizeEol,
   splitFrontMatter,
   stripMarkdown,
-  uid,
 } from "../lib/utils";
 // 附件目录的**唯一产地**（`<目录>/<笔记名>.assets/`）。这里只 import，绝不自己再写一遍
 // 派生规则 —— 剪藏接收端（`src/lib/clip/receive.ts`）用的是同一个函数，两个产地会漂移。
@@ -326,11 +324,6 @@ function requireBackend(): FileSystemBackend {
 
 export function isWorkspaceOpen(): boolean {
   return backend !== null;
-}
-
-/** Folder of a note, as the editor needs it for relative image paths. */
-export function parentPathOf(path: Id): string {
-  return parentPath(path) || "";
 }
 
 /** Surface write failures as toasts without React having to poll the store. */
@@ -3150,19 +3143,6 @@ export function collapseFolder(id: Id): void {
   scheduleMeta();
 }
 
-export function toggleFolder(id: Id): void {
-  const ui = getUi();
-  if (ui.expanded.includes(id)) {
-    collapseFolder(id);
-    return;
-  }
-  const children = descendantFolderIds(id).filter((folderId) => !ui.collapsed.includes(folderId));
-  const expanded = [...new Set([...ui.expanded, id, ...children])];
-  patchUi({ expanded });
-  meta = { ...meta, expanded };
-  scheduleMeta();
-}
-
 /* ---------------------------------------------------------------------- tabs */
 
 export function openNote(id: Id, options: { activate?: boolean } = {}): void {
@@ -3188,21 +3168,6 @@ export function closeTab(id: Id): void {
   const tabs = ui.tabs.filter((tabId) => tabId !== id);
   const activeId = ui.activeId === id ? (tabs[Math.min(index, tabs.length - 1)] ?? null) : ui.activeId;
   patchUi({ tabs, activeId });
-}
-
-export function closeOtherTabs(id: Id): void {
-  patchUi({ tabs: [id], activeId: id });
-}
-
-export function closeTabsToRight(id: Id): void {
-  const ui = getUi();
-  const index = ui.tabs.indexOf(id);
-  if (index < 0) return;
-  patchUi({ tabs: ui.tabs.slice(0, index + 1), activeId: id });
-}
-
-export function closeAllTabs(): void {
-  patchUi({ tabs: [], activeId: null });
 }
 
 export function cycleTab(direction: 1 | -1): void {
@@ -3586,10 +3551,6 @@ export function searchFolders(query: string, options: { limit?: number } = {}): 
     }));
 }
 
-export function foldersArray(state: LibraryState = libraryStore.get()): Folder[] {
-  return Object.values(state.folders);
-}
-
 /**
  * 过滤（搜索 / 筛选）时**文件树里可见的东西**：命中的笔记 + 要显示的目录。
  *
@@ -3897,5 +3858,3 @@ export async function seedWelcome(content: string, title = "欢迎来到 Opennot
   await flushNote(note.id);
   return note;
 }
-
-export { uid, formatStamp };

@@ -84,9 +84,6 @@ export const HTML_RESOURCE_MIME_BY_EXT: Readonly<Record<string, string>> = {
   ".csv": "text/csv",
 };
 
-/** 白名单里的全部 MIME（信封 `resources[].mime` 的校验用它）。 */
-export const HTML_RESOURCE_MIMES: readonly string[] = [...new Set(Object.values(HTML_RESOURCE_MIME_BY_EXT))];
-
 const DEFAULT_MAX_BYTES = 24 * 1024 * 1024;
 /** CSS `@import` 的递归深度上限（循环引用另有 visited 集合兜底）。 */
 const MAX_CSS_DEPTH = 8;

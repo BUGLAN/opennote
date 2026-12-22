@@ -10,7 +10,6 @@ import {
   getDirectoryHandle,
   hasPermission,
   isCapacitorNative,
-  joinPath,
   opfsWorkspaceDir,
   pickDirectory,
   putDirectoryHandle,
@@ -411,5 +410,3 @@ export function workspaceDisplayName(record: WorkspaceRecord): string {
   if (record.kind === "node") return record.name;
   return record.name;
 }
-
-export { joinPath };

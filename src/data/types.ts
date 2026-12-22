@@ -96,15 +96,6 @@ export interface Snapshot extends SnapshotMeta {
   content: string;
 }
 
-export interface Asset {
-  id: Id;
-  name: string;
-  mime: string;
-  size: number;
-  createdAt: number;
-  blob: Blob;
-}
-
 export type ThemeId = "paper" | "celadon" | "sepia" | "night" | "ink";
 export type ThemeKind = "light" | "dark";
 export type AccentId = "seal" | "indigo" | "pine" | "gamboge";

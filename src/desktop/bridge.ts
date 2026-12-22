@@ -494,7 +494,3 @@ export function desktopBridge(): OpennoteBridge | null {
   const value = (window as unknown as { opennote?: OpennoteBridge }).opennote;
   return value?.isElectron ? value : null;
 }
-
-export function isDesktop(): boolean {
-  return desktopBridge() !== null;
-}

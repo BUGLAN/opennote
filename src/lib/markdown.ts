@@ -25,8 +25,6 @@ export function sanitizeHtml(html: string): string {
   });
 }
 
-export { md as markdownIt };
-
 /**
  * `renderMarkdown()` 的输出里，图片与链接的目标会被 markdown-it 的 `normalizeLink`
  * **百分号编码**：`![x](assets/计算机启动过程/a.png)` → `src="assets/%E8%AE%A1.../a.png"`。

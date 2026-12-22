@@ -54,11 +54,6 @@ export function blockHeightFor(key: string): number | null {
  */
 export const setBlockPad = StateEffect.define<{ key: string; pad: number }>();
 
-/** @internal 单测用：看记忆表现状。 */
-export function blockHeightStats(): { sizes: number } {
-  return { sizes: heights.size };
-}
-
 /** @internal 单测用：清空记忆表。模块级单例，用例之间需要干净的起点。 */
 export function clearBlockHeights(): void {
   heights.clear();

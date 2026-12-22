@@ -1,7 +1,7 @@
 import { Capacitor } from "@capacitor/core";
 import { Directory, Encoding, Filesystem } from "@capacitor/filesystem";
 import { notFoundError } from "./io";
-import { assertSafeRelative, baseName, joinPath, parentPath, sanitizeName } from "./paths";
+import { assertSafeRelative, joinPath, parentPath, sanitizeName } from "./paths";
 import type { EntryInfo, FileSystemBackend } from "./types";
 
 /**
@@ -279,9 +279,4 @@ export function createCapacitorBackend(root: string): FileSystemBackend {
       }
     },
   } satisfies FileSystemBackend;
-}
-
-/** 供 UI 文案使用：移动端笔记本在文件管理器里的位置。 */
-export function capacitorWorkspaceHint(name: string): string {
-  return `${CAPACITOR_NOTES_ROOT}/${baseName(sanitizeName(name))}`;
 }

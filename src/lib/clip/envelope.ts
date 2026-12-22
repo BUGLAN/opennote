@@ -471,13 +471,6 @@ export function isParseableTimestamp(value: string): boolean {
   return !Number.isNaN(Date.parse(value.trim()));
 }
 
-/** 时间戳 → 毫秒；不可解析时回退 `Date.now()`。 */
-export function timestampMs(value: string | null | undefined): number {
-  if (!value) return Date.now();
-  const ms = Date.parse(value);
-  return Number.isNaN(ms) ? Date.now() : ms;
-}
-
 /* ============================ 标签（§2.2 / §6.11③） ============================ */
 
 /**

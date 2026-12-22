@@ -23,7 +23,6 @@ import {
   libraryStore,
   rescanWorkspace,
   resolveAvailablePath,
-  updateNoteContent,
 } from "../data/library";
 import type { Id } from "../data/types";
 import { assetsDirFor, relativeAssetRef } from "../lib/clip/landing";
@@ -332,5 +331,3 @@ export async function migrateLegacyData(): Promise<ImportResult> {
   invalidateSearchCache();
   return result;
 }
-
-export { updateNoteContent };

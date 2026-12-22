@@ -98,13 +98,3 @@ export function tagCompletion(getTags: () => string[]): CompletionSource {
     };
   };
 }
-
-/** Headings of the current note, offered when the line starts with `#`. */
-export function headingCompletion(getHeadings: () => string[]): CompletionSource {
-  return (context: CompletionContext): CompletionResult | null => {
-    const before = context.matchBefore(/(?:^|\s)\[\[?$/);
-    if (!before) return null;
-    void getHeadings;
-    return null;
-  };
-}

@@ -179,10 +179,6 @@ export async function readLocalImageBlob(src: string, baseDir = ""): Promise<Blo
   return null;
 }
 
-export async function preloadImages(markdown: string, baseDir: string): Promise<void> {
-  await Promise.all(collectImagePaths(markdown).map((src) => resolveImageSrc(src, baseDir)));
-}
-
 /** Drop every cached blob URL (workspace closed, or a different notebook opened). */
 export function releaseImageUrls(): void {
   assetEpoch += 1;

@@ -62,15 +62,3 @@ export function pickFiles(options: { directory?: boolean; accept?: string } = {}
     input.click();
   });
 }
-
-export function downloadBytes(bytes: Uint8Array | string, filename: string, mime = "application/octet-stream"): void {
-  const blob = typeof bytes === "string" ? new Blob([bytes], { type: "text/plain;charset=utf-8" }) : new Blob([bytes as BlobPart], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
-}

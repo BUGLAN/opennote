@@ -9,30 +9,6 @@ export function cn(...parts: (string | false | null | undefined)[]): string {
   return parts.filter(Boolean).join(" ");
 }
 
-export function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
-}
-
-export function debounce<A extends unknown[]>(fn: (...args: A) => void, wait: number) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const wrapped = (...args: A) => {
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(() => {
-      timer = undefined;
-      fn(...args);
-    }, wait);
-  };
-  wrapped.cancel = () => {
-    if (timer) clearTimeout(timer);
-    timer = undefined;
-  };
-  wrapped.flush = (...args: A) => {
-    wrapped.cancel();
-    fn(...args);
-  };
-  return wrapped;
-}
-
 export function normalizeEol(text: string): string {
   return text.replace(/\r\n?/g, "\n");
 }
@@ -370,11 +346,6 @@ export function uniqueName(name: string, taken: Set<string>): string {
 export const isMac =
   typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
 
-/** ⌘ on Apple platforms, Ctrl elsewhere. */
-export function modKey(): string {
-  return isMac ? "⌘" : "Ctrl";
-}
-
 export function isApple(): boolean {
   return isMac;
 }
@@ -406,13 +377,4 @@ export function blobToDataUrl(blob: Blob): Promise<string> {
     reader.onerror = () => reject(reader.error ?? new Error("读取文件失败"));
     reader.readAsDataURL(blob);
   });
-}
-
-export async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
-  const response = await fetch(dataUrl);
-  return response.blob();
-}
-
-export function nextTick(): Promise<void> {
-  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }

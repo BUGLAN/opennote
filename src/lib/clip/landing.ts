@@ -344,10 +344,3 @@ export function rewriteRemoteImageUrls(body: string, mappings: Array<{ url: stri
   }
   return next;
 }
-
-/**
- * `overwrite` 的反面：第一段之前的内容必须原样保留。测试与撤销都用它做前后像比对。
- */
-export function isAppendOf(existing: string, next: string): boolean {
-  return next.startsWith(existing.replace(/\r\n?/g, "\n").trimEnd());
-}

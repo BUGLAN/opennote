@@ -1,5 +1,5 @@
 import JSZip from "jszip";
-import { ASSETS_DIR, META_DIR, joinPath, parentPath, sanitizeName, stripExtension, baseName } from "../fs";
+import { META_DIR, joinPath, parentPath, sanitizeName } from "../fs";
 import { currentBackend } from "../data/library";
 import { resolveImageSrc, collectImagePaths } from "../data/assets";
 import type { Note } from "../data/types";
@@ -148,13 +148,3 @@ export async function exportWorkspaceZip(options: ZipOptions = {}): Promise<void
   const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
   download(blob, `opennote-backup-${stamp}.zip`);
 }
-
-/** Copy an attachment out of the workspace (used by the asset context menu). */
-export async function exportAttachment(path: string): Promise<void> {
-  const backend = currentBackend();
-  if (!backend) return;
-  const bytes = await backend.readBytes(path);
-  download(new Blob([bytes as BlobPart]), baseName(path));
-}
-
-export { ASSETS_DIR, stripExtension };

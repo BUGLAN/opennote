@@ -35,11 +35,6 @@ function writeItem(key: string, value: string): void {
   }
 }
 
-/** True when the browser refuses `localStorage` (see D04). */
-export function isStorageBlocked(): boolean {
-  return blockedReason !== null;
-}
-
 /** Why storage is unavailable, or `null` when it works. Used for the UI notice. */
 export function storageBlockedReason(): string | null {
   return blockedReason;

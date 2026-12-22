@@ -1,6 +1,4 @@
 /** The note that greets a brand-new library — it also documents the feature set. */
-export const WELCOME_TITLE = "欢迎来到 Opennote";
-
 export const WELCOME_CONTENT = `# 欢迎来到 Opennote
 
 这是一个**纯前端**的开源笔记应用，但它和大多数网页笔记不一样：**你的笔记就是磁盘上的 Markdown 文件**。

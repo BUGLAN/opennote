@@ -135,12 +135,3 @@ export function renderAppended(existing: string, envelope: ImportEnvelope, body:
   const next = `${normalizeEol(existing).trimEnd()}${separator}${stamp}\n${renderBodyBlock(envelope.title, body)}`;
   return `${normalizeEol(next).trimEnd()}\n`;
 }
-
-/** 从正文抽取 `# {title}` 行（供日志与 UI 展示；不改写正文）。 */
-export function firstHeading(body: string): string | null {
-  for (const line of normalizeEol(body).split("\n")) {
-    const match = /^#\s+(.*)$/.exec(line.trim());
-    if (match) return match[1] || null;
-  }
-  return null;
-}

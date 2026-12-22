@@ -48,7 +48,6 @@ export {
   encodeBase64,
   serializeEnvelope,
   serializeEnvelopeJson,
-  timestampMs,
   utf8Bytes,
   validateEnvelope,
   validateImportEnvelope,
@@ -127,7 +126,6 @@ export type { InpageEventLike, InpageHost, InpageMessage, InpageReason, InpageBr
 export {
   FRONT_MATTER_KEYS,
   downgradeLeadingH1,
-  firstHeading,
   renderAppended,
   renderBodyBlock,
   renderFrontMatter,
@@ -147,7 +145,6 @@ export {
   collectRemoteImageUrls,
   ensureFolderDirs,
   findUndeclaredAssetRefs,
-  isAppendOf,
   markdownRef,
   rebaseSharedAssetRefs,
   relativeAssetRef,
