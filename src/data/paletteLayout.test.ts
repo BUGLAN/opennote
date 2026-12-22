@@ -4,11 +4,11 @@ import { describe, expect, it } from "vitest";
 /**
  * 命令面板「顶部锚定」的护栏：打字过滤结果时，输入框不许跟着面板跑。
  *
- * 几何没法靠单测算（要真浏览器），但契约是源码里写死的：`.palette` 高度随结果条数
- * 实时变（`max-height` 封顶），如果它挂在居中的 `.overlay-root` 里，结果一变整块面板
+ * 几何没法靠单测算（要真浏览器），但契约是源码里写死的：以前 `.palette` 高度随结果条数
+ * 实时变，又挂在居中的 `.overlay-root` 里，结果一变整块面板
  * 连同输入框就重新垂直居中 —— 60 项 → 5 项在 1440×900 下实测下跳 111.03px
  * （2026-10 修复前的真 Chrome 实测）。修法是面板单独走 `.overlay-root--palette`
- * 顶部锚定，变短只朝下收缩。真实几何的验收在浏览器里做（修前/修后三档视口
+ * 顶部锚定，高度也固定，筛选时上下边都不动。真实几何的验收在浏览器里做（修前/修后三档视口
  * ΔinputTop 111.03/25.23/12.03 → 0/0/0），这里守的是**别把它改回去**。
  *
  * 口径与 `shellLayout.test.ts` 一致：直接读源码文本，且**先剥注释**，免得注释里
@@ -43,8 +43,8 @@ describe("命令面板顶部锚定（打字时输入框不许跑）", () => {
     expect(block(app, ".overlay-root")).toMatch(/place-items:\s*center/);
   });
 
-  it(".palette 高度仍由 max-height 封顶（锚定不越界靠 17vh + 66vh = 83vh）", () => {
-    expect(block(app, ".palette")).toMatch(/max-height:\s*min\(\s*66vh\s*,\s*640px\s*\)/);
+  it(".palette 高度固定，不随结果数伸缩（锚定不越界靠 17vh + 66vh = 83vh）", () => {
+    expect(block(app, ".palette")).toMatch(/(?:^|\s)height:\s*min\(\s*66vh\s*,\s*640px\s*\)/);
   });
 
   it("输入框仍是 flex: none（0.5.0「被结果压扁」的缺陷不许回归）", () => {

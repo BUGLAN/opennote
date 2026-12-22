@@ -18,6 +18,7 @@ import { getUi } from "../data/ui";
 import type { Id } from "../data/types";
 import { dismissToast, useToasts, type ToastItem } from "../lib/toast";
 import { cn } from "../lib/utils";
+import { isTopOverlay, trapTab, useDialogFocus } from "./dialogFocus";
 import { Icon, type IconName } from "./Icons";
 import { EXIT_MS, Leaving, usePresence } from "./presence";
 
@@ -139,15 +140,18 @@ export function Modal({
   tall?: boolean;
 }): ReactNode {
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(dialogRef);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      // 正在退场（`Presence` 把容器设成 inert）的对话框不再响应：紧接着弹出的下一个
-      // 对话框也挂在 window 上，否则这一下 Esc 会把新的那个一起关掉。
-      if (rootRef.current?.closest("[inert]")) return;
+      if (!rootRef.current || !dialogRef.current || !isTopOverlay(rootRef.current)) return;
       if (event.key === "Escape") {
-        event.stopPropagation();
+        // 同在 window 上监听的其他弹窗不能再收到这一下，否则会跟着一起关掉。
+        event.stopImmediatePropagation();
         onClose();
+        return;
       }
+      trapTab(event, dialogRef.current);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -157,6 +161,8 @@ export function Modal({
     <div className="overlay-root" ref={rootRef}>
       <div className="scrim" onMouseDown={onClose} />
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className={cn("dialog", settings ? "dialog--settings" : wide && "dialog--wide", tall && "dialog--tall")}
         role="dialog"
         aria-modal="true"

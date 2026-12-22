@@ -769,6 +769,7 @@ export function HistoryDialog({ noteId, onClose }: { noteId: Id; onClose(): void
     <Modal
       title="历史版本"
       wide
+      tall
       onClose={onClose}
       footer={
         <>

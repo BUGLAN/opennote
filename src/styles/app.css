@@ -1906,7 +1906,8 @@ mark.hit {
 .palette {
   position: relative;
   width: min(620px, calc(100vw - 32px));
-  max-height: min(66vh, 640px);
+  /* 高度固定：一边打字一边筛选时，面板不跟着结果数伸缩。 */
+  height: min(66vh, 640px);
   display: flex;
   flex-direction: column;
   background: var(--paper-2);
@@ -2030,6 +2031,11 @@ mark.hit {
   box-shadow: var(--shadow-3);
   overflow: hidden;
   animation: pop var(--dur) var(--ease-out) both;
+}
+
+/* 打开时焦点落在弹窗本身，不画焦点环。 */
+.dialog:focus-visible {
+  outline: none;
 }
 
 .dialog--wide {
@@ -2704,14 +2710,15 @@ mark.hit {
 .history {
   display: grid;
   grid-template-columns: 190px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: var(--s4);
-  min-height: 300px;
+  flex: 1;
+  min-height: 0;
 }
 
 .history__list {
   border-right: 1px solid var(--rule);
   padding-right: var(--s3);
-  max-height: 54vh;
   overflow-y: auto;
 }
 
@@ -2741,7 +2748,7 @@ mark.hit {
 }
 
 .history__preview {
-  max-height: 54vh;
+  margin: 0;
   overflow: auto;
   padding: var(--s3);
   border: 1px solid var(--rule);
@@ -2752,6 +2759,35 @@ mark.hit {
   font-size: 12.5px;
   line-height: 1.7;
   color: var(--ink-2);
+}
+
+/* 窄屏：设置项改成标题在上、控件占满整行；历史版本的列表在上、预览在下。 */
+@media (max-width: 720px) {
+  .setting {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--s2);
+  }
+
+  .setting__label {
+    width: auto;
+  }
+
+  .setting__control {
+    flex: none;
+  }
+
+  .history {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 2fr);
+    gap: var(--s3);
+  }
+
+  .history__list {
+    border-right: none;
+    border-bottom: 1px solid var(--rule);
+    padding: 0 0 var(--s2);
+  }
 }
 
 /* ------------------------------ shortcuts ------------------------------ */

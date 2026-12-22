@@ -45,6 +45,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { trapTab, useDialogFocus } from "./dialogFocus";
 import { Icon } from "./Icons";
 import { HtmlFrame } from "../html/HtmlFrame";
 import { desktopBridge } from "../desktop/bridge";
@@ -668,6 +669,7 @@ export function InboxPanel({ open, onClose, onOpenNote, initialFilter }: InboxPa
   const loading = !loaded && details.length === 0;
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(dialogRef, open);
   const listRef = useRef<HTMLDivElement | null>(null);
   /** 详情栏的标签行（键盘移动时用它把焦点搬到新选中的那个 tab 上）。 */
   const tabsRef = useRef<HTMLDivElement | null>(null);
@@ -1036,7 +1038,6 @@ export function InboxPanel({ open, onClose, onOpenNote, initialFilter }: InboxPa
     }
   };
 
-  /** 焦点陷阱：Tab 循环在对话框内（mockup 526 行；`Modal` 没有实现这一条）。 */
   const onDialogKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
       event.preventDefault();
@@ -1044,23 +1045,7 @@ export function InboxPanel({ open, onClose, onOpenNote, initialFilter }: InboxPa
       onClose();
       return;
     }
-    if (event.key !== "Tab") return;
-    const root = dialogRef.current;
-    if (!root) return;
-    const nodes = [...root.querySelectorAll<HTMLElement>(
-      'button:not([disabled]), input:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
-    )].filter((node) => node.getClientRects().length > 0);
-    if (!nodes.length) return;
-    const first = nodes[0];
-    const last = nodes[nodes.length - 1];
-    const active = document.activeElement;
-    if (!event.shiftKey && active === last) {
-      event.preventDefault();
-      first.focus();
-    } else if (event.shiftKey && active === first) {
-      event.preventDefault();
-      last.focus();
-    }
+    if (dialogRef.current) trapTab(event, dialogRef.current);
   };
 
   /* ------------------------------- 渲染 ---------------------------------- */
@@ -1100,6 +1085,7 @@ export function InboxPanel({ open, onClose, onOpenNote, initialFilter }: InboxPa
       <div className="scrim" onMouseDown={onClose} />
       <div
         ref={dialogRef}
+        tabIndex={-1}
         // 宽度**固定**（0.3.4 用户要求）：以前是 `showList && "dialog--wide"`，于是
         // 「空态 560px / 有列表 760px」两档，打开面板、丢弃最后一条、清空收件箱都会让
         // 整个对话框横向跳一次。高度早已固定（`.dialog--tall`），宽度现在也固定。
