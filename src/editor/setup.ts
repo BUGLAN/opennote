@@ -13,6 +13,7 @@ import { blockPad } from "./blockPad";
 import { markdownCommands, setHeading, toggleLinePrefix } from "./commands";
 import { slashCompletion, tagCompletion, wikiCompletion } from "./completion";
 import { createFindPanel } from "./findPanel";
+import { tripleClickSelectsLine } from "./lineSelection";
 import { livePreviewField } from "./livePreview";
 import { markdownSupport } from "./markdown";
 import { linkClickHandler, mediaHandlers } from "./media";
@@ -161,6 +162,7 @@ export function buildEditorExtensions(hooks: EditorHooks): Extension[] {
     history(),
     drawSelection(),
     dropCursor(),
+    tripleClickSelectsLine,
     bracketMatching(),
     highlightSelectionMatches(),
     /*
