@@ -33,6 +33,7 @@
  */
 
 import { SyncProviderError } from "./provider-types";
+import { SyncApiError } from "./syncApi";
 import type { SyncOnceResult } from "./engine";
 
 /** `StatusBar` 要显示的状态（§5.3 列了五种，这里一一对应）。 */
@@ -165,6 +166,13 @@ export function statusForError(error: unknown, lastSyncedAt: number | null): Syn
     if (error.code === "signed-out") return { phase: "signed-out", lastSyncedAt };
     if (error.code === "disabled") return { phase: "disabled", lastSyncedAt };
     // 网络类问题报「离线」——它对用户的含义与「服务端 500」不同（前者等等就好）。
+    if (error.code === "network") return { phase: "offline", error: error.message, lastSyncedAt };
+    return { phase: "error", error: error.message, code: error.code, lastSyncedAt };
+  }
+  // 接入阶段（配对云端笔记本）走的是账号类接口，错误是另一个类型，分类与上面一致。
+  if (error instanceof SyncApiError) {
+    if (error.status === 401) return { phase: "signed-out", lastSyncedAt };
+    if (error.code === "disabled") return { phase: "disabled", lastSyncedAt };
     if (error.code === "network") return { phase: "offline", error: error.message, lastSyncedAt };
     return { phase: "error", error: error.message, code: error.code, lastSyncedAt };
   }

@@ -180,7 +180,9 @@ describe("★ attach 抛错之后自动重新接上", () => {
     const timers = manualTimers();
     const made = fakeController();
     let calls = 0;
+    const statuses: SyncStatus[] = [];
     const binding = createWorkspaceSyncBinding({
+      onStatus: (status) => statuses.push(status),
       attach: async () => {
         calls += 1;
         if (calls < 3) throw new Error("fetch failed");
@@ -200,6 +202,24 @@ describe("★ attach 抛错之后自动重新接上", () => {
     expect(binding.phase()).toBe("attached");
     expect(made.calls).toEqual(["start"]);
     expect(timers.queued).toHaveLength(0);
+    // 每次失败都报出来，接上之后由会话自己的状态盖掉。
+    expect(statuses.map((status) => status.phase)).toEqual(["error", "error", "idle"]);
+    expect(statuses[0]).toMatchObject({ error: "fetch failed" });
+  });
+
+  it("★ 切走之后才失败的那次 attach 不报状态（不能把别的笔记本的失败显示出来）", async () => {
+    const statuses: SyncStatus[] = [];
+    let fail!: (error: Error) => void;
+    const binding = createWorkspaceSyncBinding({
+      attach: () => new Promise<AttachResult>((_, reject) => (fail = reject)),
+      onStatus: (status) => statuses.push(status),
+      ...manualTimers(),
+    });
+    const starting = binding.start();
+    binding.stop();
+    fail(new Error("fetch failed"));
+    await starting;
+    expect(statuses).toEqual([]);
   });
 
   it("`stop()` 取消挂着的重试（关掉工作区之后不该再偷偷接上）", async () => {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createLedgerWriteQueue } from "./ledgerWriter";
 import { createSyncLedger, type SyncLedger } from "./state";
 
@@ -155,5 +155,44 @@ describe("账本单写队列", () => {
     const queue = createLedgerWriteQueue(async () => undefined);
     await queue.seal();
     await expect(queue.persist(newLedger("v1"))).rejects.toThrow("已经关闭");
+  });
+
+  it("写失败后自动重写最新账本，写成功就通知；封口后不再重试", async () => {
+    vi.useFakeTimers();
+    try {
+      let full = true;
+      const seen: string[] = [];
+      const events: string[] = [];
+      const queue = createLedgerWriteQueue(
+        async (ledger) => {
+          if (full) throw new Error("ENOSPC");
+          seen.push(ledger.remote.notebookId);
+        },
+        { onError: () => events.push("失败"), onWritten: () => events.push("写成"), retryBaseDelayMs: 1000 },
+      );
+      const ledger = newLedger("v1");
+      queue.enqueue(ledger);
+      await queue.flush();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(events).toEqual(["失败", "失败"]);
+
+      full = false;
+      ledger.remote.notebookId = "v2";
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(seen).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(seen).toEqual(["v2"]);
+      expect(events).toEqual(["失败", "失败", "写成"]);
+      expect(vi.getTimerCount()).toBe(0);
+
+      full = true;
+      queue.enqueue(ledger);
+      await queue.flush();
+      expect(vi.getTimerCount()).toBe(1);
+      await queue.seal();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

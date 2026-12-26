@@ -9,6 +9,7 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import { createSyncRunner, describeSyncStatus, statusForError, type SyncStatus } from "./runner";
+import { SyncApiError } from "./syncApi";
 import { SyncProviderError } from "./provider-types";
 import type { SyncOnceResult } from "./engine";
 
@@ -194,6 +195,13 @@ describe("§5.3 · `StatusBar` 要的那几个状态", () => {
   it("非 `SyncProviderError` 的异常也能翻成状态（不把异常漏给 UI）", () => {
     expect(statusForError(new Error("别的什么东西"), null)).toMatchObject({ phase: "error", code: "unknown" });
     expect(statusForError("字符串异常", null)).toMatchObject({ phase: "error", code: "unknown" });
+  });
+
+  it("账号类接口的错误（接入阶段）分类相同：连不上 ⇒ 离线，401 / 停用各成一态，其余照原话报", () => {
+    expect(statusForError(new SyncApiError(0, "连不上 x", "network"), null)).toMatchObject({ phase: "offline", error: "连不上 x" });
+    expect(statusForError(new SyncApiError(401, "登录已失效", "http"), null).phase).toBe("signed-out");
+    expect(statusForError(new SyncApiError(403, "账号已停用", "disabled"), null).phase).toBe("disabled");
+    expect(statusForError(new SyncApiError(500, "同步服务出错了", "server"), null)).toMatchObject({ phase: "error", error: "同步服务出错了", code: "server" });
   });
 });
 

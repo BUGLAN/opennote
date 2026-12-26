@@ -104,15 +104,11 @@ export interface SyncUiState {
   last: LastSyncSummary | null;
   /** 删除保护拦下、等用户决定的删除（来源是账本，所以重开应用也还在）。 */
   pendingDeletions?: PendingDeletion[];
-  /** 绑定/接上过程中的意外错误（可预期的跳过走 `reason`，不进这里）。 */
-  error: string | null;
   /**
    * 诊断日志（最近的若干行，**只进「诊断」折叠区**）。
    *
-   * ★ 以前这里没有单独的字段：所有 `log` 输出都写进 `error`，于是
-   * 「[sync] 收到远端信号（游标 1152-g1AAAACR…）」这种例行信息被当成错误，
-   * 以红字长条的形式怼在界面上，还撑出了横向滚动条。
-   * 日志是排查用的，不该占用「出问题了」的位置。
+   * 日志是排查用的，不占用「出问题了」的位置：要用户看见的失败一律走 `status`
+   * （接入失败见 `binding.ts`，账本写不进磁盘见 `publishStatus`）。
    */
   logs: string[];
 }
@@ -122,7 +118,6 @@ export const syncUiStore = createStore<SyncUiState>({
   reason: null,
   status: null,
   last: null,
-  error: null,
   logs: [],
 });
 
@@ -139,7 +134,7 @@ export type { SyncBarInfo, SyncBarTone } from "./statusBar";
  */
 const cursorStore = resolveCursorStore();
 
-let binding = createWorkspaceSyncBinding({ attach: () => attachCurrent(), onStatus: onBindingStatus, onPhase: onBindingPhase, log: onBindingLog });
+let binding = createWorkspaceSyncBinding({ attach: () => attachCurrent(), onStatus: onAttachStatus, onPhase: onBindingPhase, log: onBindingLog });
 let currentRecord: WorkspaceRecord | null = null;
 let currentBackend: FileSystemBackend | null = null;
 /** 当前接上的会话（冲突裁决与「保存后去抖」都要用它）。 */
@@ -176,14 +171,73 @@ let writeUnsubscribed: (() => void) | null = null;
  */
 const LEDGER_HEARTBEAT_MS = 2000;
 
-function onBindingStatus(status: SyncStatus): void {
+/** 会话（或接入过程）自己报的状态，还没叠上账本写盘失败。 */
+let sessionStatus: SyncStatus | null = null;
+/** 最近一次账本写盘失败的说明；写成功 / 换会话时清掉。 */
+let ledgerFailure: { message: string; /** 已经记进「最近同步」。 */ recorded: boolean } | null = null;
+
+/**
+ * 界面看到的状态 = 会话状态叠上账本写盘失败。
+ *
+ * 只盖住 `idle`：同步本身成功而账本没存下来时，「已同步」是错的（重启后会整库重来）；
+ * 正在同步、离线、需要登录这些状态各有更要紧的话要说。
+ */
+function publishStatus(): void {
+  let status = sessionStatus;
+  if (ledgerFailure !== null && status?.phase === "idle") {
+    status = { phase: "error", error: ledgerFailure.message, code: "ledger-write", lastSyncedAt: status.lastSyncedAt };
+    if (!ledgerFailure.recorded) {
+      ledgerFailure.recorded = true;
+      recordCurrentFailure(status);
+    }
+  }
   syncUiStore.set((prev) => ({ ...prev, status }));
+}
+
+/** 换会话 / 关笔记本 / 这次没接上：上一份状态不再成立。 */
+function clearStatus(): void {
+  sessionStatus = null;
+  ledgerFailure = null;
+  publishStatus();
+}
+
+const ledgerFailureText = (message: string): string => `同步记录没存下来：${message}`;
+
+function onLedgerWriteFailed(message: string): void {
+  ledgerFailure = { message: ledgerFailureText(message), recorded: false };
+  publishStatus();
+}
+
+function onLedgerWritten(): void {
+  if (ledgerFailure === null) return;
+  ledgerFailure = null;
+  publishStatus();
+  // 账本存不下来时那一轮可能已经停在出错上（推送前要先存账本），能存了就补跑一轮。
+  if (sessionStatus?.phase === "error") void activeSession?.runner.request("retry");
+}
+
+/** 绑定层报的状态：接入失败，或刚接上时的初始状态。会话自己的状态由它的 `onStatus` 报（见 `attachCurrentInner`）。 */
+function onAttachStatus(status: SyncStatus): void {
+  onBindingStatus(status);
+  recordCurrentFailure(status);
+}
+
+/** 记进当前笔记本的「最近同步」。会话自己的失败按会话的 `notebookId` 记，不走这里。 */
+function recordCurrentFailure(status: SyncStatus): void {
+  if (currentRecord) recordFailure(normalizeSyncConfig(currentRecord.sync).notebookId, status);
+}
+
+function onBindingStatus(status: SyncStatus): void {
+  sessionStatus = status;
+  publishStatus();
   // 服务端说这台设备的登录失效了 / 账号停了：账号状态上也要标出来（设置页据此给「重新登录」）。
   if (status.phase === "signed-out") reportSessionProblem("signed-out");
   if (status.phase === "disabled") reportSessionProblem("disabled");
 }
 
 function onBindingPhase(phase: BindingPhase): void {
+  // 跳过 = 没有会话在跑，原因由 `reason` 说；之前那次的失败不能还挂着。
+  if (phase === "skipped") clearStatus();
   syncUiStore.set((prev) => ({ ...prev, phase, reason: phase === "skipped" ? binding.reason() : null }));
 }
 
@@ -515,6 +569,7 @@ async function attachCurrentInner(): Promise<AttachResult> {
   const record = currentRecord;
   const backend = currentBackend;
   const token = ++attachToken;
+  ledgerFailure = null;
   // 旧会话的 runner 已被绑定层停掉（dispose 后不再响应），别再往它身上挂写入通知。
   activeSession = null;
   if (!record || !backend) return { ok: false, reason: "disabled", message: "没有打开的笔记本" };
@@ -554,9 +609,12 @@ async function attachCurrentInner(): Promise<AttachResult> {
     onError: (error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
       log(`[sync] 账本落盘失败：${message}`);
-      ui(() => syncUiStore.set((prev) => ({ ...prev, error: `账本落盘失败：${message}` })))();
+      ui(onLedgerWriteFailed)(message);
       // 已经切走的笔记本没有界面可以显示，记进它自己的「最近同步」。
-      if (token !== attachToken) recordSyncHistory(config.notebookId, failureEntry("error", `账本落盘失败：${message}`, Date.now()));
+      if (token !== attachToken) recordSyncHistory(config.notebookId, failureEntry("error", ledgerFailureText(message), Date.now()));
+    },
+    onWritten: () => {
+      ui(onLedgerWritten)();
     },
     onCoalesced: (stats) => {
       log(`[sync] 账本写盘忙，已合并为最新版（累计合并 ${stats.coalesced} 次）`);
@@ -674,13 +732,7 @@ async function attachCurrentInner(): Promise<AttachResult> {
       if (status.phase !== "syncing") settleRetired(syncLockKey(record), ledgerWrites, ledger);
     },
     openEventStream,
-    /*
-     * ★ 日志进 `logs`（诊断折叠区），**不进 `error`**。
-     *
-     * 以前这行是 `error: line`，于是「[sync] 收到远端信号（游标 …）」这种例行信息
-     * 被当成错误，以红字长条的形式压在状态卡片里，还把面板撑出了横向滚动条。
-     * 日志是排查用的；`error` 只留给真正要用户看见的失败。
-     */
+    // 日志只进 `logs`（诊断折叠区），不是错误。
     log,
   });
   /*
@@ -719,6 +771,7 @@ export async function openWorkspaceSync(record: WorkspaceRecord, backend: FileSy
   currentBackend = backend;
   // 换了一个工作区（不是同一个重开）⇒ 上一份同步概要不再属于这里（L8，见 closeWorkspaceSync 的说明）。
   if (previous === null || previous.id !== record.id) {
+    clearStatus();
     syncUiStore.set((prev) => ({ ...prev, last: null, pendingDeletions: [] }));
   }
   subscribeWorkspaceWrites();
@@ -749,7 +802,8 @@ export function closeWorkspaceSync(): Promise<void> {
    * 留着它，新工作区在第一轮同步完成前会显示别人的统计（状态栏「N 条删除已暂缓」、
    * 对话框里一串不属于它的冲突），用户可能据此做错误操作。
    */
-  syncUiStore.set((prev) => ({ ...prev, status: null, last: null, pendingDeletions: [] }));
+  clearStatus();
+  syncUiStore.set((prev) => ({ ...prev, last: null, pendingDeletions: [] }));
   return flushed;
 }
 
@@ -845,9 +899,10 @@ export function scheduleAfterLocalWrite(): void {
 }
 
 /** 手动「立即同步」。返回值给对话框展示；错误已经落在 status 里。 */
-export function manualSync(): Promise<SyncOnceResult | null> {
-  const controller = binding.controller();
-  return controller ? controller.syncNow() : Promise.resolve(null);
+export async function manualSync(): Promise<SyncOnceResult | null> {
+  // 接入失败、正等着退避重试：点「现在重试」就立刻重新接，不等定时器。
+  if (binding.phase() === "idle" && currentRecord !== null) await binding.start();
+  return (await binding.controller()?.syncNow()) ?? null;
 }
 
 /**

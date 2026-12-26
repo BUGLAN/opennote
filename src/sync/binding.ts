@@ -29,6 +29,7 @@
 
 import type { AttachResult, AttachSkipReason } from "./attach";
 import type { SyncController } from "./controller";
+import { statusForError } from "./runner";
 
 export type BindingPhase = "idle" | "attaching" | "attached" | "skipped";
 
@@ -36,6 +37,7 @@ export interface WorkspaceSyncBindingOptions {
   /** 接上（通常就是 `attachWorkspaceSync`）。 */
   attach: () => Promise<AttachResult>;
   onPhase?: (phase: BindingPhase) => void;
+  /** 接上那一刻的状态；attach 抛错时是对应的 `offline` / `error`（接上之后被前者覆盖）。 */
   onStatus?: (status: ReturnType<SyncController["status"]>) => void;
   log?: (line: string) => void;
   /**
@@ -134,6 +136,7 @@ export function createWorkspaceSyncBinding(options: WorkspaceSyncBindingOptions)
       options.log?.(`[binding] attach 抛错：${String(error)}`);
       if (mine !== generation) return;
       publish("idle");
+      options.onStatus?.(statusForError(error, null));
       const delay = Math.min(retryBase * 2 ** retryAttempt, retryMax);
       retryAttempt += 1;
       options.log?.(`[binding] ${delay}ms 后重新接上（第 ${retryAttempt} 次）`);

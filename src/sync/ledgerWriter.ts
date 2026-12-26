@@ -28,6 +28,14 @@ export interface LedgerWriteStats {
 export interface LedgerWriteQueueOptions {
   /** 每次写盘失败时调用一次。异常会被这里吞掉，不会变成未处理的 rejection。 */
   onError?: (error: unknown) => void;
+  /** 每次写盘成功时调用一次（上一次失败的提示据此撤下）。 */
+  onWritten?: () => void;
+  /**
+   * 写失败之后多久自动再写一次最新账本（指数增长，带上限）。默认 5000ms 起、120000ms 封顶。
+   * 没有它，磁盘腾出空间之后要等到下一轮同步才会重写，失败的提示也就一直挂着。
+   */
+  retryBaseDelayMs?: number;
+  retryMaxDelayMs?: number;
   /** 有新请求被合并到在途写入时调用；用于记录合并次数。 */
   onCoalesced?: (stats: Readonly<LedgerWriteStats>) => void;
 }
@@ -70,6 +78,10 @@ export function createLedgerWriteQueue(
   let worker: Promise<void> | null = null;
   let sealed = false;
   let waiters: { version: number; resolve: () => void; reject: (error: unknown) => void }[] = [];
+  const retryBase = options.retryBaseDelayMs ?? 5000;
+  const retryMax = options.retryMaxDelayMs ?? 120_000;
+  let retryHandle: ReturnType<typeof setTimeout> | null = null;
+  let retryAttempt = 0;
   const counters: LedgerWriteStats = { requested: 0, written: 0, coalesced: 0, failed: 0 };
 
   const reportError = (error: unknown): void => {
@@ -79,6 +91,31 @@ export function createLedgerWriteQueue(
       // 报告失败不能反过来中断写盘链，更不能制造未处理的 rejection。
       console.warn("[opennote] 账本落盘失败回调抛错", callbackError);
     }
+  };
+
+  const reportWritten = (): void => {
+    try {
+      options.onWritten?.();
+    } catch (callbackError) {
+      console.warn("[opennote] 账本落盘成功回调抛错", callbackError);
+    }
+  };
+
+  const clearRetry = (): void => {
+    if (retryHandle === null) return;
+    clearTimeout(retryHandle);
+    retryHandle = null;
+  };
+
+  const scheduleRetry = (): void => {
+    if (sealed) return;
+    clearRetry();
+    retryHandle = setTimeout(() => {
+      retryHandle = null;
+      requested += 1;
+      startWorker();
+    }, Math.min(retryBase * 2 ** retryAttempt, retryMax));
+    retryAttempt += 1;
   };
 
   const reportCoalesced = (): void => {
@@ -118,10 +155,14 @@ export function createLedgerWriteQueue(
           try {
             await write(ledger);
             counters.written += 1;
+            retryAttempt = 0;
+            clearRetry();
+            reportWritten();
           } catch (error) {
             counters.failed += 1;
             failure = { error };
             reportError(error);
+            scheduleRetry();
           } finally {
             completed = version;
             settleWaiters(version, failure);
@@ -167,6 +208,7 @@ export function createLedgerWriteQueue(
 
     seal(): Promise<void> {
       sealed = true;
+      clearRetry();
       return flush();
     },
 

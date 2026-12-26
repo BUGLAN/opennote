@@ -17,7 +17,6 @@ function state(patch: Partial<SyncUiState>): SyncUiState {
     reason: null,
     status: null,
     last: null,
-    error: null,
     logs: [],
     ...patch,
   };

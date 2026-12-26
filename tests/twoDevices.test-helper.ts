@@ -231,6 +231,7 @@ export async function makeSyncWorld(env: Record<string, string> = {}) {
       provider,
       cursorStore,
       authToken,
+      deviceId,
       statuses,
       applied,
       logs,
