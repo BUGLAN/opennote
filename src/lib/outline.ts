@@ -9,6 +9,11 @@ export interface Heading {
   pos: number;
 }
 
+/** 围栏和标题可能的首字符：`#`、`` ` ``、`~`，以及围栏前允许的空白（缩进、BOM 这类与 `\s` 同集合的字符）。 */
+const MAYBE_FENCE_OR_HEADING = new Set(
+  [..."#`~", ..." \t\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"].map((char) => char.charCodeAt(0)),
+);
+
 /** Pull the document outline out of the raw markdown, ignoring fenced code. */
 export function extractHeadings(markdown: string): Heading[] {
   const headings: Heading[] = [];
@@ -18,6 +23,11 @@ export function extractHeadings(markdown: string): Heading[] {
 
   for (let index = 0; index < lines.length; index += 1) {
     const raw = lines[index];
+    // 长文档绝大多数行既不是围栏也不是标题：看首字符就能跳过，不必每行跑两遍正则。
+    if (!MAYBE_FENCE_OR_HEADING.has(raw.charCodeAt(0))) {
+      pos += raw.length + 1;
+      continue;
+    }
     const fence = /^\s{0,3}(```+|~~~+)/.exec(raw);
     if (fence) {
       const marker = fence[1][0];

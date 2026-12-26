@@ -10,7 +10,8 @@ export function cn(...parts: (string | false | null | undefined)[]): string {
 }
 
 export function normalizeEol(text: string): string {
-  return text.replace(/\r\n?/g, "\n");
+  // 每次按键都会对全文调一次：绝大多数文本没有 \r，先查一眼。
+  return text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text;
 }
 
 export function escapeHtml(text: string): string {
@@ -161,6 +162,10 @@ export function excerpt(md: string, limit = 120): string {
 
 /* -------------------------------------------------------------------- tags */
 
+/** 行内标签前面只能是行首、空白或这几个左括号 / 引用号。 */
+const TAG_PREFIX = /[\s(（[【>]/;
+const TAG_BODY = /[\p{L}\p{N}][\p{L}\p{N}_\-/]{0,31}/uy;
+
 /** Tags come from front matter `tags:` and from inline `#tag` tokens. */
 export function deriveTags(md: string): string[] {
   const tags = new Set<string>();
@@ -183,11 +188,14 @@ export function deriveTags(md: string): string[] {
     }
   }
   // Inline tags: `#tag` must not be a heading (`# `) nor a URL fragment.
-  const re = /(^|[\s(（[【>])#([\p{L}\p{N}][\p{L}\p{N}_\-/]{0,31})/gu;
-  let match: RegExpExecArray | null;
+  // 每次按键都要扫一遍全文：直接跳到每个 `#`，不让正则逐字符试前缀。
   const scan = stripFencedCode(body);
-  while ((match = re.exec(scan))) {
-    const tag = normalizeTag(match[2]);
+  for (let at = scan.indexOf("#"); at >= 0; at = scan.indexOf("#", at + 1)) {
+    if (at > 0 && !TAG_PREFIX.test(scan[at - 1])) continue;
+    TAG_BODY.lastIndex = at + 1;
+    const match = TAG_BODY.exec(scan);
+    if (!match) continue;
+    const tag = normalizeTag(match[0]);
     if (tag) tags.add(tag);
   }
   return [...tags].sort((a, b) => a.localeCompare(b, "zh-Hans-CN"));
