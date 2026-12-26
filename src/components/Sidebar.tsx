@@ -196,7 +196,7 @@ export function Sidebar(rawProps: SidebarProps): ReactNode {
    */
   const searchFilter = useMemo(
     () => (query.trim() && ui.searchFolders ? treeFilterFor(query) : null),
-    [library, query, ui.searchFolders],
+    [library.notes, library.folders, query, ui.searchFolders],
   );
 
   const handleDrop = (folderId: Id | null) => {

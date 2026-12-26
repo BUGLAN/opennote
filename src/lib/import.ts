@@ -19,7 +19,6 @@ import {
   currentBackend,
   flushAll,
   flushMeta,
-  invalidateSearchCache,
   libraryStore,
   rescanWorkspace,
   resolveAvailablePath,
@@ -264,7 +263,6 @@ export async function importIntoWorkspace(
   await flushAll();
   await flushMeta();
   await rescanWorkspace();
-  invalidateSearchCache();
   return result;
 }
 
@@ -328,6 +326,5 @@ export async function migrateLegacyData(): Promise<ImportResult> {
   await flushAll();
   await flushMeta();
   await rescanWorkspace();
-  invalidateSearchCache();
   return result;
 }

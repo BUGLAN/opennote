@@ -432,6 +432,40 @@ describe("D05 全文搜索缓存", () => {
     expect(searchNotes("QAMARKER-END-9")).toHaveLength(0);
   });
 
+  it("刚敲进去的字不用等落盘就能搜到", async () => {
+    await openSingle((b) => b.seed("a.md", "# 图片\n旧词"));
+    expect(searchNotes("旧词")).toHaveLength(1);
+    updateNoteContent("a.md", "# 图片\n新词");
+    expect(searchNotes("新词")).toHaveLength(1);
+    expect(treeFilterFor("新词")!.notes).toEqual(new Set(["a.md"]));
+    expect(searchNotes("旧词")).toHaveLength(0);
+  });
+
+  it("打开笔记本后排上预热；切换、关闭笔记本时把没做完的停掉", async () => {
+    const queued = new Set<number>();
+    let handle = 0;
+    vi.stubGlobal("requestIdleCallback", () => {
+      queued.add(++handle);
+      return handle;
+    });
+    vi.stubGlobal("cancelIdleCallback", (id: number) => queued.delete(id));
+    try {
+      register("A", (b) => b.seed("a.md", "甲"));
+      register("B", (b) => b.seed("b.md", "乙"));
+      await openRecord("A");
+      expect([...queued]).toEqual([1]);
+      const opening = openRecord("B");
+      expect(queued.size).toBe(0);
+      await opening;
+      expect([...queued]).toEqual([2]);
+      await closeWorkspace();
+      expect(queued.size).toBe(0);
+    } finally {
+      await closeWorkspace();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("切换笔记本后旧工作区的内容不再命中", async () => {
     register("A", (b) => b.seed("note.md", "# tokA-唯一词"));
     register("B", (b) => b.seed("note.md", "# B 本 完全不同的内容"));
@@ -442,7 +476,7 @@ describe("D05 全文搜索缓存", () => {
     expect(searchNotes("完全不同")).toHaveLength(1);
   });
 
-  it("正文缓存有上限：超出后仍能搜到最早的笔记", async () => {
+  it("笔记再多也全都搜得到：最早的和最后的都在", async () => {
     const backend = new MockBackend();
     for (let index = 0; index < 420; index += 1) backend.seed(`批量/笔记-${index}.md`, `# 笔记 ${index}\n关键词-${index}`);
     register("big", () => undefined);
@@ -450,6 +484,17 @@ describe("D05 全文搜索缓存", () => {
     await openRecord("big");
     expect(searchNotes("关键词-0")).toHaveLength(1);
     expect(searchNotes("关键词-419")).toHaveLength(1);
+  });
+
+  it("改名后：没改到的笔记还是原来那个对象（搜索文本缓存还在），改名的那篇照样搜得到", async () => {
+    await openSingle((b) => {
+      b.seed("a.md", "甲篇正文");
+      b.seed("b.md", "乙篇正文");
+    });
+    const untouched = getLibrary().notes["b.md"];
+    await renameNote("a.md", "新名字");
+    expect(getLibrary().notes["b.md"]).toBe(untouched);
+    expect(searchNotes("甲篇").map((hit) => hit.note.id)).toEqual(["新名字.md"]);
   });
 });
 

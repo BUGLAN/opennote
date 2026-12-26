@@ -47,10 +47,7 @@ import { desktopBridge, type WorkspaceFileChange } from "../desktop/bridge";
 // 画布（JSON Canvas）的纯逻辑：解析/序列化与引用改写都住在 src/canvas，
 // 本文件只负责把它们接进「扫描 → 内存镜像 → 防抖落盘」的既有链路。
 import { parseCanvas, serializeCanvas } from "../canvas/jsonCanvas";
-// HTML 页面的纯文本（搜索用）：只取文字，不让内联的 base64 / 脚本污染检索。
-import { htmlPlainText } from "../html/bundle";
 import { canvasesReferencing as findCanvasRefs, rewriteFileRefs } from "../canvas/refs";
-import { canvasPlainText } from "../canvas/search";
 import { sha256Hex } from "../lib/clip/hash";
 // 同步层（P0）：冲突账本与「有没有开同步」这个开关。**方向永远是 data/ → sync/**，
 // 不许反过来（`src/sync/*` 不 import `data/*`），否则两边互相 import 成环。
@@ -58,6 +55,7 @@ import { clearConflicts, recordConflict, remapConflict, resolveConflict } from "
 import { isSyncActive } from "../sync/mode";
 import { beginWrite, fileStates, type FileRecord, type FileStamp } from "./fileStates";
 import { listOptionalDirectory, readOptionalText } from "./optionalFiles";
+import { searchTextOf, searchableText, stopWarmingSearchText, warmSearchText } from "./searchText";
 import {
   isReadOnlyKind,
   noteKind,
@@ -701,6 +699,7 @@ export async function openWorkspace(
   // The notebook being replaced must not deliver change notifications into the
   // next one (a failed open leaves no watcher behind either) — see D02/D08.
   stopWatching();
+  stopWarmingSearchText();
   setState((prev) => ({ ...prev, loading: true, error: null }));
   // The notebook that is being replaced is only abandoned once its edits are on
   // disk; a failure before that point must not throw them away.
@@ -720,7 +719,6 @@ export async function openWorkspace(
     resetWorkspaceTransients();
     meta = scanned.meta;
     fileStates.seedFromScan(scanned);
-    invalidateSearchCache();
     setActiveWorkspace(record.id);
     setState((prev) => ({
       ...prev,
@@ -743,6 +741,7 @@ export async function openWorkspace(
     });
     const last = meta.lastOpened && scanned.notes[meta.lastOpened] ? meta.lastOpened : null;
     if (last) openNote(last);
+    warmSearchText(notesArray());
     if (!options.silent) {
       await ensureWorkspaceScaffold(resolved);
     }
@@ -751,13 +750,13 @@ export async function openWorkspace(
   } catch (error) {
     if (myGen === generation) {
       stopWatching();
+      stopWarmingSearchText();
       if (flushed) {
         // A failed open must not leave a live backend behind a "no notebook"
         // UI: the next keystroke would land in a folder nobody can see (D26).
         backend = null;
         meta = { ...defaultMeta };
         resetWorkspaceTransients();
-        invalidateSearchCache();
         setState(() => ({
           ...emptyState,
           ready: true,
@@ -765,6 +764,8 @@ export async function openWorkspace(
         }));
       } else {
         setState((prev) => ({ ...prev, loading: false, ready: true }));
+        // 没换成，人还在原来的笔记本里：开头停掉的预热接着做。
+        warmSearchText(notesArray());
       }
     }
     throw error;
@@ -1063,7 +1064,6 @@ async function refreshPaths(target: FileSystemBackend, changes: WorkspaceFileCha
           return { ...prev, notes, trash };
         });
         fileStates.delete(id);
-        invalidateSearchCache(id);
         closeTab(id);
         reconcileTabs();
       }
@@ -1083,7 +1083,6 @@ async function refreshPaths(target: FileSystemBackend, changes: WorkspaceFileCha
           return { ...prev, notes, trash };
         });
         fileStates.delete(id);
-        invalidateSearchCache(id);
         closeTab(id);
         reconcileTabs();
       }
@@ -1119,7 +1118,6 @@ async function refreshPaths(target: FileSystemBackend, changes: WorkspaceFileCha
       expandFolder(ancestor);
     }
     fileStates.adoptFromDisk(id, onDisk, stat);
-    invalidateSearchCache(id);
   }
   // 非 md 的新增目录（外部建了个空文件夹）：补个节点，树里看得见。目录删除不处理
   //（纯装饰性，下一次全量重扫自会清）。
@@ -1143,6 +1141,7 @@ export async function closeWorkspace(): Promise<void> {
   generation += 1;
   // Leaving the notebook: no late notification may rescan into it (D02/D08).
   stopWatching();
+  stopWarmingSearchText();
   await flushAll();
   await flushMeta();
   backend = null;
@@ -1150,7 +1149,6 @@ export async function closeWorkspace(): Promise<void> {
   // Snapshot throttling is per notebook, so closing releases the table (D22).
   // 磁盘状态记账也随 resetWorkspaceTransients() 一起清（同一条 D22 规则）。
   resetWorkspaceTransients();
-  invalidateSearchCache();
   libraryStore.set({ ...emptyState, ready: true });
 }
 
@@ -1172,7 +1170,6 @@ export async function rescanWorkspace(): Promise<void> {
   if (myGen !== generation || target !== backend) return;
   meta = { ...scanned.meta, expanded: getUi().expanded, lastOpened: getUi().activeId ?? scanned.meta.lastOpened };
   fileStates.seedFromScan(scanned);
-  invalidateSearchCache();
   const keptDirty: Id[] = [];
   // 【磁盘赢】dirty 笔记在磁盘上出现了我们不知道的版本（内容溯源 + 时间戳双重确认）
   // 时：未保存的本地文本先进前像，然后采纳磁盘——不再走「保留本地」。
@@ -1257,6 +1254,8 @@ export async function rescanWorkspace(): Promise<void> {
   for (const id of keptDirty) if (!writeTimers.has(id)) persistNoteSoon(id, 300);
   reconcileTabs();
   flushMetaWarning();
+  // 重扫出来的全是新对象，搜索文本要重新备一份。
+  warmSearchText(notesArray());
 }
 
 /* -------------------------------------------------------------------- writes */
@@ -1326,7 +1325,6 @@ function adoptExternal(id: Id, content: string, stat: FileStamp): void {
   fileStates.noteEdited(id);
   fileStates.adoptFromDisk(id, content, stat);
   markClean(id);
-  invalidateSearchCache(id);
 }
 
 /**
@@ -1357,7 +1355,6 @@ async function reconcileExternalChange(
     fileStates.noteEdited(id);
     fileStates.adoptFromDisk(id, disk.content, disk.stat);
     markClean(id);
-    invalidateSearchCache(id);
     /*
      * 两边恰好一样 ⇒ 这不是冲突（false conflict，Unison）。**之前误报的要撤掉**。
      *
@@ -2080,7 +2077,6 @@ export function updateNoteContent(id: Id, content: string, options: { immediate?
   if (inTrash) setState((prev) => ({ ...prev, trash: { ...prev.trash, [id]: next } }));
   else patchNotes((notes) => ({ ...notes, [id]: next }));
   markDirty(id);
-  invalidateSearchCache(id);
   if (options.immediate) void flushNote(id).catch(() => undefined);
   else persistNoteSoon(id);
   // 占位名笔记的「停笔 5 秒落盘」：所有编辑入口都汇到这里（编辑器、快照恢复、剪藏追加前的
@@ -3020,6 +3016,11 @@ function remapIds(oldId: Id, newId: Id, options: { prefix?: boolean } = {}): voi
     const next: Record<Id, Note> = {};
     for (const [key, note] of Object.entries(notes)) {
       const id = replace(key);
+      // 没被改到的笔记留着原对象：搜索文本按对象缓存，全换新会让一次改名冲掉整个笔记本的缓存。
+      if (id === key) {
+        next[id] = note;
+        continue;
+      }
       // 撞名让位（`系统设计 2.md`）会改 stem：显示名跟着新文件名走。
       next[id] = { ...note, id, title: titleOf(id), folderId: parentPath(id) || null };
     }
@@ -3059,7 +3060,6 @@ function remapIds(oldId: Id, newId: Id, options: { prefix?: boolean } = {}): voi
     }
     persistNoteSoon(to, 200);
   }
-  remapKeyed(plainCache, replace);
   fileStates.remap(replace);
   // 冲突账本也是路径键：改名/移动后必须跟着换，否则用户会在一个已经不存在的路径上看到冲突。
   remapConflict(replace);
@@ -3083,6 +3083,8 @@ function remapIds(oldId: Id, newId: Id, options: { prefix?: boolean } = {}): voi
       : undefined,
   };
   scheduleMeta(400);
+  // 文件夹改名 / 移动会换掉整个子树的笔记对象。
+  if (options.prefix) warmSearchText(notesArray());
 }
 
 /* --------------------------------------------------------------- tree state */
@@ -3379,39 +3381,6 @@ export function tagTree(state: LibraryState, options: { sort?: SortKey } = {}): 
   return roots;
 }
 
-const plainCache = new Map<Id, string>();
-/** Bound the body cache so a huge notebook cannot grow it without limit (D05). */
-const PLAIN_CACHE_LIMIT = 400;
-
-/**
- * 一条笔记参与搜索的正文（未转小写）：HTML 页面认文字不认标记，画布取卡片里的
- * 文字（JSON 语法本身不进索引），其余按 Markdown 去标记。片段也从这里截。
- */
-function searchableText(note: Note): string {
-  const kind = noteKind(note);
-  if (kind === "html") return htmlPlainText(note.content);
-  if (kind === "canvas") return canvasPlainText(note.content);
-  return stripMarkdown(note.content);
-}
-
-function plainOf(note: Note): string {
-  const cached = plainCache.get(note.id);
-  if (cached !== undefined) return cached;
-  const text = searchableText(note).toLowerCase();
-  plainCache.set(note.id, text);
-  while (plainCache.size > PLAIN_CACHE_LIMIT) {
-    const oldest = plainCache.keys().next();
-    if (oldest.done) break;
-    plainCache.delete(oldest.value);
-  }
-  return text;
-}
-
-export function invalidateSearchCache(id?: Id): void {
-  if (id) plainCache.delete(id);
-  else plainCache.clear();
-}
-
 export interface SearchHit {
   note: Note;
   score: number;
@@ -3429,7 +3398,7 @@ export function searchNotes(query: string, options: { limit?: number; sort?: Sor
   for (const note of Object.values(state.notes)) {
     const title = note.title.toLowerCase();
     const tags = note.tags.join(" ").toLowerCase();
-    const body = plainOf(note);
+    const body = searchTextOf(note);
     let score = 0;
     let matchedAll = true;
     let position = -1;
