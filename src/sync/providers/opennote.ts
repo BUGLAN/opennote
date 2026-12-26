@@ -99,6 +99,7 @@ export class OpenNoteProvider implements SyncProvider {
   readonly cryptoMode: CryptoMode;
   private readonly transport: HttpTransport;
   private readonly deviceId: string;
+  private readonly notebookId: string;
 
   constructor(options: OpenNoteProviderOptions) {
     this.name = options.name ?? "opennote";
@@ -110,6 +111,7 @@ export class OpenNoteProvider implements SyncProvider {
      * 而为一个可选功能让整个同步起不来是不划算的。
      */
     this.deviceId = options.deviceId ?? "";
+    this.notebookId = options.notebookId;
   }
 
   /** 模式 A 下从 `did` 反解明文路径；模式 B（或形状不对）返回 `undefined`。 */
@@ -357,6 +359,15 @@ export class OpenNoteProvider implements SyncProvider {
       { method: "PUT", path: "/v1/checkpoint", headers: { "content-type": "application/json" }, body },
       () => undefined,
     );
+  }
+
+  async notebookMissing(): Promise<boolean> {
+    const response = await this.transport.send({ method: "GET", path: `/v1/notebooks/${encodeURIComponent(this.notebookId)}` });
+    if (response.status >= 200 && response.status < 300) return false;
+    const error = this.transport.errorFrom(response);
+    // 只认同步服务自己的 404（带 `code`）；反代的 HTML 404 说明不了笔记本的事。
+    if (error.code === "not-found" && error.serverCode === "not-found") return true;
+    throw error;
   }
 }
 

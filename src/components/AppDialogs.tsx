@@ -102,9 +102,9 @@ export function SettingsDialog({
   useEffect(() => {
     if (isOpfs) void refreshStoragePersistence();
   }, [isOpfs]);
-  // 分类栏上「同步」带一个点：只在需要你处理时（冲突 / 待解锁 / 需要重新登录）。
+  // 分类栏上「同步」带一个点：只在需要你处理时（冲突 / 待解锁 / 要重新接入 / 需要重新登录）。
   const syncNeedsYou =
-    (syncUi.last?.conflicts.length ?? 0) > 0 || syncUi.reason === "locked" || syncAccount.needsSignIn || syncAccount.disabled;
+    (syncUi.last?.conflicts.length ?? 0) > 0 || syncUi.reason === "locked" || syncUi.reason === "other-account" || syncUi.status?.phase === "notebook-gone" || syncAccount.needsSignIn || syncAccount.disabled;
   const [legacy, setLegacy] = useState(false);
   useEffect(() => {
     void hasLegacyData().then(setLegacy);

@@ -42,7 +42,8 @@ import { decideDeletions, undecidedDeletions } from "./deletionGuard";
 import { createLedgerWriteQueue, type LedgerWriteQueue } from "./ledgerWriter";
 import { PROTOCOL_VERSION } from "./contract";
 import { entryFromResult, failureEntry, recordSyncHistory } from "./history";
-import { createHashCache, readHashCache, writeHashCache, type HashCache } from "./hashCache";
+import { createHashCache, HASH_CACHE_FILE, readHashCache, writeHashCache, type HashCache } from "./hashCache";
+import { boundToOtherAccount } from "./notebookGone";
 import { resolveCursorStore } from "./cursor";
 import { createDesktopEventStream, supportsDesktopStream } from "./desktopStream";
 import type { EventStreamLike } from "./stream";
@@ -171,6 +172,29 @@ let writeUnsubscribed: (() => void) | null = null;
  */
 const LEDGER_HEARTBEAT_MS = 2000;
 
+/**
+ * 服务端核实过「不存在」的云端笔记本（`服务器|笔记本 id`）：再打开同步时不沿用这个 id。
+ * 只在内存里 —— 重启后第一轮同步会重新核实。
+ */
+const goneNotebooks = new Set<string>();
+const goneKey = (config: { baseUrl: string; notebookId: string }): string => `${config.baseUrl}|${config.notebookId}`;
+
+/**
+ * 云端笔记本不在了：停掉会话（实时流、去抖、重试），界面停在 `notebook-gone`，等用户决定。
+ * 锁留着：别的标签页接手也只会撞上同一件事。
+ */
+function haltForGoneNotebook(): void {
+  if (currentRecord) goneNotebooks.add(goneKey(normalizeSyncConfig(currentRecord.sync)));
+  activeSession = null;
+  binding.stop();
+  clearRoundSummary();
+}
+
+/** 上一个云端笔记本留下的概要、待处理冲突、待确认删除：它不再同步了，这些清单既不成立也处理不了。 */
+function clearRoundSummary(): void {
+  syncUiStore.set((prev) => ({ ...prev, last: null, pendingDeletions: [] }));
+}
+
 /** 会话（或接入过程）自己报的状态，还没叠上账本写盘失败。 */
 let sessionStatus: SyncStatus | null = null;
 /** 最近一次账本写盘失败的说明；写成功 / 换会话时清掉。 */
@@ -233,6 +257,7 @@ function onBindingStatus(status: SyncStatus): void {
   // 服务端说这台设备的登录失效了 / 账号停了：账号状态上也要标出来（设置页据此给「重新登录」）。
   if (status.phase === "signed-out") reportSessionProblem("signed-out");
   if (status.phase === "disabled") reportSessionProblem("disabled");
+  if (status.phase === "notebook-gone") haltForGoneNotebook();
 }
 
 function onBindingPhase(phase: BindingPhase): void {
@@ -256,10 +281,16 @@ function onBindingLog(line: string): void {
  * 按名字是原型定的规则：两台设备上叫同一个名字的笔记本就是同一个；同名的加密方式以云端为准
  * （云端已经有密文了，本机不能把它当明文推）。
  */
-async function resolveRemoteNotebook(record: WorkspaceRecord, config: WorkspaceSyncConfig, log: (line: string) => void): Promise<WorkspaceSyncConfig> {
+async function resolveRemoteNotebook(
+  record: WorkspaceRecord,
+  config: WorkspaceSyncConfig,
+  log: (line: string) => void,
+  /** 已经查过同名笔记本时传进来（`rebindWorkspace` 要先问用户），不再查第二次。 */
+  known?: NotebookSummary | null,
+): Promise<WorkspaceSyncConfig> {
   if (config.notebookId !== "") return config;
   const name = workspaceDisplayName(record);
-  const existing = (await remoteNotebooks()).find((notebook) => notebook.name === name && notebook.role !== "viewer");
+  const existing = known === undefined ? await findSameNameNotebook(name) : known;
   const notebook = existing ?? (await createRemoteNotebook({ name, cryptoMode: config.cryptoMode }));
   const resolved: WorkspaceSyncConfig = { ...config, notebookId: notebook.notebookId, cryptoMode: notebook.cryptoMode };
   log(`[sync] 「${name}」${existing ? "对上了云端的同名笔记本" : "在云端新建了笔记本"}（${notebook.notebookId}）`);
@@ -267,8 +298,12 @@ async function resolveRemoteNotebook(record: WorkspaceRecord, config: WorkspaceS
   return resolved;
 }
 
-/** 账本：盘上有且远端信息一致就复用；换了笔记本/地址/模式 ⇒ 新账本（旧文件会被覆盖）。 */
-async function loadLedger(backend: FileSystemBackend, record: WorkspaceRecord, log: (line: string) => void): Promise<SyncLedger> {
+async function findSameNameNotebook(name: string): Promise<NotebookSummary | null> {
+  return (await remoteNotebooks()).find((notebook) => notebook.name === name && notebook.role !== "viewer") ?? null;
+}
+
+/** 账本：盘上有且远端信息一致就复用（`reused`）；换了笔记本/地址/模式 ⇒ 新账本（旧文件会被覆盖）。 */
+async function loadLedger(backend: FileSystemBackend, record: WorkspaceRecord, log: (line: string) => void): Promise<{ ledger: SyncLedger; reused: boolean }> {
   const config = normalizeSyncConfig(record.sync);
   const existing = await readSyncLedger(backend).catch(() => null);
   /*
@@ -282,7 +317,7 @@ async function loadLedger(backend: FileSystemBackend, record: WorkspaceRecord, l
      * 所以不重建账本，原地改正即可（同步完照常落盘）。
      */
     if (existing.remote.protocolVersion !== PROTOCOL_VERSION) existing.remote.protocolVersion = PROTOCOL_VERSION;
-    return existing;
+    return { ledger: existing, reused: true };
   }
   /*
    * 丢掉账本意味着**下一轮会把整个库重推一遍**（几百篇 = 几分钟）。这件事必须留一行日志：
@@ -293,13 +328,27 @@ async function loadLedger(backend: FileSystemBackend, record: WorkspaceRecord, l
       `[sync] 账本与当前配置不一致（账本 ${existing.remote.baseUrl} / ${existing.remote.notebookId}，当前 ${config.baseUrl} / ${config.notebookId}），重建账本`,
     );
   }
-  return createSyncLedger({
+  const ledger = createSyncLedger({
     baseUrl: config.baseUrl,
     notebookId: config.notebookId,
     cryptoMode: config.cryptoMode,
     // 本客户端说的协议版本（`shared/contract.ts`，与服务端同一份常量）。以前写死成 1。
     protocolVersion: PROTOCOL_VERSION,
   });
+  return { ledger, reused: false };
+}
+
+/**
+ * 哈希缓存：读不到（第一次同步 / 文件坏了 / 换了加密模式）就新建一份空的，这一轮把每个文件读一遍。
+ *
+ * 账本是新建的（换了云端笔记本）⇒ 旧缓存也不能用，盘上那份一并清空：加密笔记本的内容标识是用
+ * **这个笔记本**的密钥算的，沿用旧值会把错的标识推上去，别的设备从此每篇都报冲突。
+ */
+async function loadHashCache(backend: FileSystemBackend, cryptoMode: "none" | "user-key", ledgerReused: boolean): Promise<HashCache> {
+  if (ledgerReused) return (await readHashCache(backend, cryptoMode)) ?? createHashCache(cryptoMode);
+  const fresh = createHashCache(cryptoMode);
+  if (await backend.exists(HASH_CACHE_FILE)) await writeHashCache(backend, fresh);
+  return fresh;
 }
 
 /**
@@ -368,6 +417,17 @@ function recordFailure(notebookId: string, status: SyncStatus): void {
   else if (status.phase === "error") recordSyncHistory(notebookId, failureEntry("error", status.error, Date.now()));
   else if (status.phase === "signed-out") recordSyncHistory(notebookId, failureEntry("error", "这台设备的同步登录已失效，需要重新登录", Date.now()));
   else if (status.phase === "disabled") recordSyncHistory(notebookId, failureEntry("error", "同步账号已被管理员停用", Date.now()));
+  else if (status.phase === "notebook-gone") recordSyncHistory(notebookId, failureEntry("error", "云端笔记本已不存在", Date.now()));
+}
+
+/** 同步成功 = 这个云端笔记本确实在、也确实是当前账号的：撤掉「不存在」的记录，给没记账号的旧配置补上账号。 */
+function confirmRemote(ledger: SyncLedger): void {
+  goneNotebooks.delete(goneKey(ledger.remote));
+  const credentials = currentCredentials();
+  if (!currentRecord || !credentials) return;
+  const config = normalizeSyncConfig(currentRecord.sync);
+  if (config.accountRef !== "" || config.notebookId !== ledger.remote.notebookId) return;
+  currentRecord = updateWorkspaceSync(currentRecord.id, { ...config, accountRef: credentials.accountId }) ?? currentRecord;
 }
 
 /** 每一轮成功同步：账本 + 哈希缓存落盘 + 记历史 + 概要进 UI（含冲突列表 —— 对话框从这里取）。 */
@@ -380,6 +440,7 @@ function handleSynced(
   ui: ReturnType<typeof forCurrentSession>,
 ): void {
   ledgerWrites.enqueue(ledger);
+  ui(confirmRemote)(ledger);
   /*
    * 哈希缓存与账本同一次落盘。少了它，下次启动的全部文件都要重算一遍哈希
    * （500 篇 ≈ 几秒的纯 CPU/IO，而且是在「打开笔记本」这个最不该慢的时刻）。
@@ -545,30 +606,34 @@ async function claimSyncLock(record: WorkspaceRecord): Promise<"ok" | "busy"> {
   return "busy";
 }
 
+/** 这次 attach 已经被后来的一次取代：结果由绑定层按代次丢掉，锁归后来那次，这里不许放。 */
+const SUPERSEDED: AttachResult = { ok: false, reason: "disabled", message: "已经换了笔记本" };
+
 /**
  * attach 的外壳：除了「另一个标签页在同步」，其余跳过（没开同步、没登录、待解锁……）
  * 都不该占着锁 —— 否则排在后面的标签页永远轮不到。
  */
 async function attachCurrent(): Promise<AttachResult> {
   const result = await attachCurrentInner();
-  if (!result.ok && result.reason !== "other-tab") releaseSyncLock();
+  if (!result.ok && result !== SUPERSEDED && result.reason !== "other-tab") releaseSyncLock();
   return result;
 }
 
 /** attach 的真身：读密钥 → 标签页互斥 → （E2EE）解锁 → 账本 → attach。可预期的跳过返回 ok:false。 */
 async function attachCurrentInner(): Promise<AttachResult> {
+  // 先领号再等落盘：反过来的话，连着两次重新接上（关掉又马上打开）时先到的那次会拿到更大的号，
+  // 两次都被当成过期的丢掉，还各在云端新建一个笔记本。
+  const token = ++attachToken;
   const previousLedgerWrites = activeLedgerWrites;
   activeLedgerWrites = null;
   if (previousLedgerWrites !== null) pendingLedgerFlush = pendingLedgerFlush.then(() => previousLedgerWrites.seal());
   // 同一个工作区重连 / 换工作区时，先把上一份账本写完；否则旧写可能晚于
   // 新一轮的写完成，把刚建立的基线覆盖回旧快照。
-  const flushing = pendingLedgerFlush;
-  pendingLedgerFlush = Promise.resolve();
-  await flushing;
+  await pendingLedgerFlush;
+  if (token !== attachToken) return SUPERSEDED;
 
   const record = currentRecord;
   const backend = currentBackend;
-  const token = ++attachToken;
   ledgerFailure = null;
   // 旧会话的 runner 已被绑定层停掉（dispose 后不再响应），别再往它身上挂写入通知。
   activeSession = null;
@@ -576,7 +641,7 @@ async function attachCurrentInner(): Promise<AttachResult> {
   const ui = forCurrentSession(token);
   const log = ui(onBindingLog);
   await takeBackRetired(record);
-  if (token !== attachToken) return { ok: false, reason: "disabled", message: "已经换了笔记本" };
+  if (token !== attachToken) return SUPERSEDED;
   // 先看这个笔记本开没开同步：没开就是一个普通笔记本，登没登录都与它无关。
   let config = normalizeSyncConfig(record.sync);
   if (!config.enabled) return { ok: false, reason: "disabled", message: "这个笔记本没有开启同步" };
@@ -585,6 +650,11 @@ async function attachCurrentInner(): Promise<AttachResult> {
   if (config.baseUrl !== credentials.server) {
     return { ok: false, reason: "other-server", message: `这个笔记本绑的是 ${config.baseUrl}，而这台设备登录的是 ${credentials.server}` };
   }
+  // 换了账号：旧 id 是别的账号的笔记本，不去访问；也不自动传到新账号下（内容可能不该出现在那里），等用户点。
+  if (boundToOtherAccount(config, credentials.accountId)) {
+    clearRoundSummary();
+    return { ok: false, reason: "other-account", message: "这个笔记本绑的是另一个同步账号" };
+  }
   /*
    * 标签页互斥（issue #3）放在**一切会动云端或账本的事之前**：按名字配对云端笔记本
    * （可能新建）、读写 `.opennote/sync.json` 都只该由持锁的那一个标签页做。
@@ -592,9 +662,9 @@ async function attachCurrentInner(): Promise<AttachResult> {
   if ((await claimSyncLock(record)) === "busy") {
     return { ok: false, reason: "other-tab", message: "这个笔记本正在另一个标签页里同步" };
   }
-  if (token !== attachToken) return { ok: false, reason: "disabled", message: "已经换了笔记本" };
+  if (token !== attachToken) return SUPERSEDED;
   config = await resolveRemoteNotebook(record, config, log);
-  if (token !== attachToken) return { ok: false, reason: "disabled", message: "已经换了笔记本" };
+  if (token !== attachToken) return SUPERSEDED;
   const boundRecord: WorkspaceRecord = { ...record, sync: config };
   currentRecord = boundRecord;
 
@@ -604,7 +674,7 @@ async function attachCurrentInner(): Promise<AttachResult> {
     return { ok: false, reason: "locked", message: "这个笔记本是端到端加密的，输入加密口令解锁后才能同步" };
   }
 
-  const ledger = await loadLedger(backend, boundRecord, log);
+  const { ledger, reused: ledgerReused } = await loadLedger(backend, boundRecord, log);
   const ledgerWrites = createLedgerWriteQueue((snapshot) => writeSyncLedger(backend, snapshot), {
     onError: (error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
@@ -620,11 +690,7 @@ async function attachCurrentInner(): Promise<AttachResult> {
       log(`[sync] 账本写盘忙，已合并为最新版（累计合并 ${stats.coalesced} 次）`);
     },
   });
-  /*
-   * 本地哈希缓存：读不到（第一次同步 / 文件坏了 / 换了加密模式）就新建一份空的。
-   * 空缓存 = 这一轮把每个文件读一遍（正确），之后就是增量的。
-   */
-  const hashCache: HashCache = (await readHashCache(backend, config.cryptoMode)) ?? createHashCache(config.cryptoMode);
+  const hashCache = await loadHashCache(backend, config.cryptoMode, ledgerReused);
   /** 上一次把账本落盘的时间（见下面 `heartbeat` 的说明：心跳式落盘）。 */
   let lastLedgerWriteAt = 0;
   /**
@@ -901,7 +967,8 @@ export function scheduleAfterLocalWrite(): void {
 /** 手动「立即同步」。返回值给对话框展示；错误已经落在 status 里。 */
 export async function manualSync(): Promise<SyncOnceResult | null> {
   // 接入失败、正等着退避重试：点「现在重试」就立刻重新接，不等定时器。
-  if (binding.phase() === "idle" && currentRecord !== null) await binding.start();
+  // 云端笔记本已不存在时没有退避在等，重试也不会好：等用户决定要不要重新上传。
+  if (binding.phase() === "idle" && currentRecord !== null && sessionStatus?.phase !== "notebook-gone") await binding.start();
   return (await binding.controller()?.syncNow()) ?? null;
 }
 
@@ -985,23 +1052,52 @@ export function setWorkspaceSyncEnabled(record: WorkspaceRecord, enabled: boolea
     updated = updateWorkspaceSync(record.id, { ...current, enabled: false });
   } else {
     if (!credentials) throw new Error("还没有登录同步账号");
-    // 换了服务器：之前对上的云端笔记本不作数了。
-    const sameServer = current.baseUrl === credentials.server;
+    // 换了服务器 / 换了账号 / 云端那个已经不在了：之前对上的云端笔记本不作数了。
+    const usable = current.baseUrl === credentials.server && !boundToOtherAccount(current, credentials.accountId) && !goneNotebooks.has(goneKey(current));
     updated = updateWorkspaceSync(record.id, {
       enabled: true,
       baseUrl: credentials.server,
-      notebookId: sameServer ? current.notebookId : "",
-      cryptoMode: sameServer && current.notebookId !== "" ? current.cryptoMode : cryptoMode,
+      notebookId: usable ? current.notebookId : "",
+      // 对上过云端的笔记本沿用它的加密方式：重新接入不能把加密的变成明文上传。
+      cryptoMode: current.notebookId !== "" && (usable || current.cryptoMode === "user-key") ? current.cryptoMode : cryptoMode,
       accountRef: credentials.accountId,
     });
   }
-  // 改的是正打开的那个：立刻按新配置重新接上（关掉就停）。
-  if (updated && currentRecord?.id === updated.id) {
-    currentRecord = updated;
-    void binding.start();
-    if (!enabled) setUnsavedEditKeeper(null);
-  }
+  if (updated) reattachIfCurrent(updated, normalizeSyncConfig(updated.sync).notebookId !== current.notebookId);
+  if (updated && currentRecord?.id === updated.id && !enabled) setUnsavedEditKeeper(null);
   return updated;
+}
+
+/** 改的是正打开的那个：立刻按新配置重新接上（关掉就停）。`rebound` = 换了云端笔记本，旧的状态与概要（含冲突清单）不再属于它。 */
+function reattachIfCurrent(updated: WorkspaceRecord, rebound: boolean): void {
+  if (currentRecord?.id !== updated.id) return;
+  currentRecord = updated;
+  if (rebound) {
+    clearStatus();
+    clearRoundSummary();
+  }
+  void binding.start();
+}
+
+/**
+ * 用户点了「重新上传为新笔记本」/「上传到当前账号」：放弃旧的云端 id，在当前账号下新建一个并接上。
+ *
+ * 云端已有同名笔记本时（多半是另一台设备先重新上传了）先由 `confirmMerge` 问用户要不要合并，
+ * 不同意就什么都不做，返回 false。旧账本、游标、待处理冲突都按云端 id 记，换了 id 就不会带过来。
+ */
+export async function rebindWorkspace(record: WorkspaceRecord, confirmMerge: (existing: NotebookSummary) => Promise<boolean>): Promise<boolean> {
+  const credentials = currentCredentials();
+  if (!credentials) throw new Error("还没有登录同步账号");
+  const existing = await findSameNameNotebook(workspaceDisplayName(record));
+  if (existing && !(await confirmMerge(existing))) return false;
+  const sync = await resolveRemoteNotebook(
+    record,
+    { enabled: true, baseUrl: credentials.server, notebookId: "", cryptoMode: normalizeSyncConfig(record.sync).cryptoMode, accountRef: credentials.accountId },
+    onBindingLog,
+    existing,
+  );
+  reattachIfCurrent({ ...record, sync }, true);
+  return true;
 }
 
 /** 把一个本机笔记本绑到指定的云端笔记本（「下载到本机」用）。 */

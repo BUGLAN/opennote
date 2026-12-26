@@ -51,6 +51,8 @@ export type SyncStatus =
   /** 密钥已被轮换 / 账号被禁用 —— **独立状态**，不是「错误」的一种（§1.5 代价 2）。 */
   | { phase: "signed-out"; lastSyncedAt: number | null }
   | { phase: "disabled"; lastSyncedAt: number | null }
+  /** 云端笔记本已不存在 —— 要用户决定要不要重新上传，重试不会好。 */
+  | { phase: "notebook-gone"; lastSyncedAt: number | null }
   | { phase: "error"; error: string; code: string; lastSyncedAt: number | null };
 
 /** 触发这次同步的原因（日志与诊断用；也便于用例断言「谁触发的」）。 */
@@ -165,6 +167,7 @@ export function statusForError(error: unknown, lastSyncedAt: number | null): Syn
     // ★ 「需要重新登录」「账号停用」不是错误，是**要用户动手**的状态。
     if (error.code === "signed-out") return { phase: "signed-out", lastSyncedAt };
     if (error.code === "disabled") return { phase: "disabled", lastSyncedAt };
+    if (error.code === "notebook-gone") return { phase: "notebook-gone", lastSyncedAt };
     // 网络类问题报「离线」——它对用户的含义与「服务端 500」不同（前者等等就好）。
     if (error.code === "network") return { phase: "offline", error: error.message, lastSyncedAt };
     return { phase: "error", error: error.message, code: error.code, lastSyncedAt };
@@ -440,6 +443,9 @@ export function describeSyncStatus(status: SyncStatus): SyncStatusText {
 
     case "disabled":
       return { label: "账号已被停用", detail: "请联系同步服务器的管理员。", tone: "error", actionable: true };
+
+    case "notebook-gone":
+      return { label: "云端笔记本已不存在", detail: "本机笔记都还在；请在「设置 → 同步」里重新上传。", tone: "error", actionable: true };
 
     case "offline":
       return { label: "离线", detail: "网络恢复后会自动重试。", tone: "warn", actionable: false };

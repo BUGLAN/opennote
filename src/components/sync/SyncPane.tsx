@@ -52,6 +52,7 @@ import { ConflictPanel } from "../ConflictPanel";
 import { PendingDeletions } from "./PendingDeletions";
 import { Icon } from "../Icons";
 import { Modal } from "../Overlays";
+import { RebindHero, describeRebind } from "./RebindHero";
 
 /** GitHub 标志（与原型同一个路径）。 */
 function GithubMark(): ReactNode {
@@ -547,6 +548,9 @@ function describeLocal(record: WorkspaceRecord, current: boolean, remote: Notebo
   if (!config.enabled) return { text: sameName ? "云端有同名笔记本 · 打开同步后会合并" : "只在这台设备", tag: <span className="sync-tag">不同步</span> };
   const when = current ? "" : " · 下次打开时同步";
   if (bound) return { text: `已对上云端笔记本${when}`, tag };
+  // 换了账号的、云端已经不在的：打开后由用户决定，不会自动新建。
+  // 列表是空的可能只是没取到（`useRemoteNotebooks` 失败时给空表），那就不下「不在」的结论。
+  if (config.notebookId !== "") return { text: remote?.length ? "绑的云端笔记本不在这个账号里 · 打开后处理" : `已绑定云端笔记本${when}`, tag };
   if (sameName) return { text: `将与云端的同名笔记本合并${when}`, tag };
   return { text: `云端没有 · 将新建并上传${when}`, tag };
 }
@@ -757,6 +761,7 @@ function currentStatusText(ui: ReturnType<typeof syncUiStore.get>): string | nul
   if (ui.reason === "locked") return "等待解锁加密口令";
   if (ui.reason === "other-server") return "绑的是另一台服务器";
   if (ui.reason === "other-tab") return "正在另一个标签页里同步";
+  if (ui.reason === "other-account" || ui.status?.phase === "notebook-gone") return describeRebind(ui);
   const status = ui.status;
   if (!status) return ui.phase === "attaching" ? "正在连接…" : null;
   if (status.phase === "syncing") return status.progress && status.progress.total > 0 ? `同步中 ${status.progress.done} / ${status.progress.total}` : "同步中…";
@@ -789,6 +794,7 @@ function Hero({ workspace }: { workspace: WorkspaceRecord | null }): ReactNode {
   if (ui.reason === "other-server") {
     return <HeroBox attn icon="info" title="这个笔记本绑的是另一台服务器" sub={`它绑的是 ${config.baseUrl}，而这台设备登录的是 ${account.account?.server}。关掉它的同步再打开，就会改绑到当前服务器（按名字合并）。`} />;
   }
+  if (ui.reason === "other-account" || ui.status?.phase === "notebook-gone") return <RebindHero workspace={workspace} ui={ui} />;
   if (ui.reason === "other-tab") {
     return <HeroBox icon="info" title="这个笔记本正在另一个标签页里同步" sub="同一时间只让一个标签页同步，免得重复上传、互相覆盖同步记录。这里照常编辑，改动会交给那边上传；关掉那个标签页后，这里会自动接手。" />;
   }

@@ -192,6 +192,11 @@ describe("§5.3 · `StatusBar` 要的那几个状态", () => {
     expect(runner.status()).toMatchObject({ phase: "offline", lastSyncedAt: 5000 });
   });
 
+  it("云端笔记本已不存在是独立状态；普通的 404 仍是错误", () => {
+    expect(statusForError(new SyncProviderError("notebook-gone", "云端笔记本已不存在", 404), 5)).toEqual({ phase: "notebook-gone", lastSyncedAt: 5 });
+    expect(statusForError(new SyncProviderError("not-found", "没有", 404), 5)).toMatchObject({ phase: "error", code: "not-found" });
+  });
+
   it("非 `SyncProviderError` 的异常也能翻成状态（不把异常漏给 UI）", () => {
     expect(statusForError(new Error("别的什么东西"), null)).toMatchObject({ phase: "error", code: "unknown" });
     expect(statusForError("字符串异常", null)).toMatchObject({ phase: "error", code: "unknown" });

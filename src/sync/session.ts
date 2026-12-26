@@ -38,6 +38,7 @@ import { createSyncRunner, type SyncProgress, type SyncRunner, type SyncStatus }
 import { trackOwnWrites } from "./ownWrites";
 import type { SyncProvider } from "./provider-types";
 import { pendingPushPaths } from "./pendingPush";
+import { withNotebookCheck } from "./notebookGone";
 import type { SyncLedger } from "./state";
 import type { WorkspaceSyncConfig } from "../data/workspaces";
 import type { HashCache } from "./hashCache";
@@ -250,7 +251,7 @@ export function createSyncSession(options: SyncSessionOptions): SyncSession {
    */
   let reportProgress: ((progress: SyncProgress) => void) | undefined;
   const runner = createSyncRunner({
-    syncOnce: async () => {
+    syncOnce: withNotebookCheck(options.provider, async () => {
       /*
        * ★ 关掉的同步不许跑（模块头 ②）。
        *
@@ -324,7 +325,7 @@ export function createSyncSession(options: SyncSessionOptions): SyncSession {
         advanceCursor(options.cursorStore, cursorKey, options.ledger, result.checkpoint);
       }
       return result;
-    },
+    }),
     ...(options.onStatus === undefined ? {} : { onStatus: options.onStatus }),
     ...(options.onApplied === undefined ? {} : { onApplied: options.onApplied }),
     ...(options.onSynced === undefined ? {} : { onSynced: options.onSynced }),

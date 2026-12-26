@@ -75,6 +75,8 @@ export type AttachSkipReason =
   | "locked"
   /** 这个笔记本绑的是另一台服务器（不是这台设备登录的那台）。 */
   | "other-server"
+  /** 这个笔记本绑的是另一个同步账号（不是这台设备登录的那个）。 */
+  | "other-account"
   /** 网页端：同一个笔记本正在另一个标签页里同步（issue #3，`tabLock.ts`）；那边关掉后自动接手。 */
   | "other-tab"
   /** 根 `.gitignore` 存在但读不出来（权限 / 目录 / IO）。 */

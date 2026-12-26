@@ -243,6 +243,12 @@ export interface SyncProvider {
   writesBetween?(from: string, to: string): number | null;
 
   /**
+   * 这个笔记本在服务端是不是已经不存在（或这个账号不是它的成员）。可选；
+   * 只在别的请求回了 404 之后调用（见 `notebookGone.ts`）。
+   */
+  notebookMissing?(): Promise<boolean>;
+
+  /**
    * 订阅变更信号（可选 —— `memory` fake 与不支持 SSE 的宿主可以不实现）。
    *
    * `onSignal` 只带一个「有变化」的提示，**不带内容**；收到之后要走一次 `changes()`。
@@ -268,6 +274,8 @@ export class SyncProviderError extends Error {
       | "disabled"
       | "forbidden"
       | "not-found"
+      /** 核实过：云端笔记本已不存在（见 `notebookGone.ts`）。 */
+      | "notebook-gone"
       | "conflict"
       | "quota"
       /** 服务端不接受这一次请求本身（400 等）：原样重试多少次都一样。 */

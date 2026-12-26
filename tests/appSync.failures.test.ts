@@ -70,7 +70,7 @@ const open = (boundTo: string) =>
       location: device.root,
       addedAt: 1,
       lastOpenedAt: 1,
-      sync: { enabled: true, baseUrl: world.baseUrl, notebookId: boundTo, cryptoMode: "none", accountRef: "x" },
+      sync: { enabled: true, baseUrl: world.baseUrl, notebookId: boundTo, cryptoMode: "none", accountRef: account.credentials!.accountId },
     },
     device.backend,
   );

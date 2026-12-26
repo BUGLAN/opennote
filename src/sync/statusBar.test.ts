@@ -102,6 +102,11 @@ describe("状态栏同步位", () => {
     expect(syncStatusBarInfo(state({ status: idle }), true, { needsSignIn: false, disabled: true })?.label).toBe("账号已被停用");
   });
 
+  it("要重新接入的两种情况都说得清是哪一种，而不是「同步失败」", () => {
+    expect(syncStatusBarInfo(state({ status: { phase: "notebook-gone", lastSyncedAt: 1 } }), true)).toMatchObject({ tone: "error", label: "云端笔记本已不存在" });
+    expect(syncStatusBarInfo(state({ reason: "other-account" }), true)).toMatchObject({ tone: "warn", label: "同步账号不一致" });
+  });
+
   it("另一个标签页在同步这个笔记本 ⇒ 说出来，并说清关掉那边后这里会接手（issue #3）", () => {
     const info = syncStatusBarInfo(state({ reason: "other-tab" }), true);
     expect(info).toMatchObject({ tone: "warn", label: "在另一个标签页同步" });
