@@ -117,8 +117,11 @@ export interface SyncRunner {
    *
    * 返回这次**实际跑到**的结果；如果合并进了正在进行的那一次，返回 `null`
    * （调用方不需要知道细节，它只要「同步过了」这个事实）。
+   *
+   * `needed`：真要跑之前再问一次还有没有必要，返回 `false` 就不跑。正在同步时等这一轮跑完才问 ——
+   * 远端信号靠它认出「那就是这一轮自己推上去的」或「这一轮已经拉到了」。
    */
-  request(trigger: SyncTrigger): Promise<SyncOnceResult | null>;
+  request(trigger: SyncTrigger, needed?: () => boolean): Promise<SyncOnceResult | null>;
   /**
    * 「核对过：你已是最新」——**没有跑同步**，但游标与服务端一致。
    *
@@ -192,6 +195,8 @@ export function createSyncRunner(deps: SyncRunnerDeps): SyncRunner {
   let progress: SyncProgress | null = null;
   /** 进行中时又来了请求 ⇒ 跑完再来一次（**只记一次**，不排队）。 */
   let pendingAgain = false;
+  /** 进行中时来的、要等这一轮跑完才知道有没有必要的请求（见 `request` 的 `needed`）。 */
+  let pendingIfNeeded: (() => boolean)[] = [];
   let debounceHandle: unknown = null;
   /** 这一串去抖里**第一次**本地写的时间（算最长等待用）；没有挂着的去抖时为 null。 */
   let debounceFirstAt: number | null = null;
@@ -305,8 +310,9 @@ export function createSyncRunner(deps: SyncRunnerDeps): SyncRunner {
       if (current?.phase === "syncing") publish({ ...current, progress });
     },
 
-    async request(trigger) {
+    async request(trigger, needed) {
       if (disposed) return null;
+      if (needed !== undefined && !inFlight && !needed()) return null;
       /*
        * 任何一次显式请求都作废「挂着的自动重试」：我们**现在**就在跑，
        * 跑完之后要么成功（清计数）要么失败（重新排）。
@@ -318,7 +324,8 @@ export function createSyncRunner(deps: SyncRunnerDeps): SyncRunner {
          * ★ **合并，不排队**：这次请求要的是「把最新状态同步出去」，
          * 而正在跑的那一次跑完之后会再跑一次 —— 那已经覆盖了它。
          */
-        pendingAgain = true;
+        if (needed === undefined) pendingAgain = true;
+        else pendingIfNeeded.push(needed);
         deps.log?.(`[sync] ${trigger} 合并进进行中的那一次`);
         return null;
       }
@@ -339,12 +346,14 @@ export function createSyncRunner(deps: SyncRunnerDeps): SyncRunner {
            */
           do {
             pendingAgain = false;
+            pendingIfNeeded = [];
             last = await inTurn(runOnce);
-          } while (pendingAgain && !disposed);
+          } while ((pendingAgain || pendingIfNeeded.some((check) => check())) && !disposed);
           return last;
         } finally {
           inFlight = null;
           pendingAgain = false;
+          pendingIfNeeded = [];
         }
       })();
       return inFlight;

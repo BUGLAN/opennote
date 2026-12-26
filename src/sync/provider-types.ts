@@ -25,6 +25,7 @@
  *
  * CouchDB 2.0 起 update sequence 可以是**任意 JSON**（§4.7 设计点 4）。契约按字符串设计，
  * **provider 之外任何人都不许解析它、比较它、或假设它单调可加**。
+ * 要知道两个游标之间隔了几次写入，问 provider 的 `writesBetween()`。
  *
  * ### ③ `put` 用内容标识做 CAS，不用 ETag
  *
@@ -224,6 +225,13 @@ export interface SyncProvider {
 
   /** 提交检查点（远端 `_local/device-<id>`）；**不是**本地基线。 */
   checkpoint(cursor: string | null): Promise<void>;
+
+  /**
+   * 从游标 `from` 到 `to`，远端一共被写了几次（可选；`to` 更早时是负数）。算不出来就返回 `null`。
+   *
+   * 只用来认出「这几次写入全是本机自己推的」（见 `ownWrites.ts`），不参与同步什么内容的判断。
+   */
+  writesBetween?(from: string, to: string): number | null;
 
   /**
    * 订阅变更信号（可选 —— `memory` fake 与不支持 SSE 的宿主可以不实现）。

@@ -198,6 +198,12 @@ export function createMemoryProvider(options: MemoryProviderOptions = {}): Memor
       return { rev };
     },
 
+    writesBetween(from, to) {
+      const start = cursorToSeq(from);
+      const end = cursorToSeq(to);
+      return start === null || end === null ? null : end - start;
+    },
+
     async checkpoint(cursor: string | null): Promise<void> {
       if (offline) fail();
       checkpointCalls.push(cursor);

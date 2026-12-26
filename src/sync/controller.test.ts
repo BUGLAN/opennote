@@ -15,7 +15,8 @@ function fakeRunner() {
   const triggers: string[] = [];
   const runner = {
     status: (): SyncStatus => ({ phase: "idle", lastSyncedAt: null, conflicts: 0 }),
-    request: async (trigger: string) => {
+    request: async (trigger: string, needed?: () => boolean) => {
+      if (needed?.() === false) return null;
       triggers.push(trigger);
       return null;
     },
@@ -54,6 +55,7 @@ function make(
     reconciles?: boolean;
     phase?: StreamPhase;
     checked?: boolean;
+    coversCursor?: (cursor: string) => boolean;
   } = {},
 ) {
   /** 手动定时器：用例自己决定「兜底超时」什么时候到点。 */
@@ -77,6 +79,7 @@ function make(
       created.push(made);
       return made.stream;
     },
+    ...(overrides.coversCursor === undefined ? {} : { coversCursor: overrides.coversCursor }),
     ...(overrides.syncOnStart === undefined ? {} : { syncOnStart: overrides.syncOnStart }),
     setTimeoutFn: (fn: () => void, ms: number) => {
       timers.push({ fn, ms });
@@ -105,6 +108,18 @@ function make(
 /* ============================================================================
    启动
    ============================================================================ */
+
+describe("远端信号值不值得同步", () => {
+  it("本机都有了 ⇒ 不同步；没有、或信号没带游标 ⇒ 同步", () => {
+    const world = make({ reconciles: true, coversCursor: (cursor) => cursor === "42" });
+    world.controller.start();
+    world.signal("42");
+    expect(world.triggers).toEqual([]);
+    world.signal("43");
+    world.signal(null);
+    expect(world.triggers).toEqual(["signal", "signal"]);
+  });
+});
 
 describe("§5.3 · 启动：流能比对游标时不先拉，不能比时才无条件拉", () => {
   it("★ 流会在连上时比对游标 ⇒ **一个请求都不发**（没变化就什么都不该跑）", () => {

@@ -251,6 +251,9 @@ export async function attachWorkspaceSync(options: AttachWorkspaceSyncOptions): 
     ...(options.log === undefined ? {} : { log: options.log }),
   });
 
+  // 账本为空时 `knownCursor` 不认已存的游标，这里也一样：空工作区必须老老实实同步一轮。
+  const coversCursor = (cursor: string): boolean => knownCursor?.() != null && session.coversCursor(cursor);
+
   const realtime = options.realtime !== false;
   const controller = createSyncController({
     runner: session.runner,
@@ -266,12 +269,14 @@ export async function attachWorkspaceSync(options: AttachWorkspaceSyncOptions): 
         onUpToDate,
         open: options.openEventStream,
         ...(knownCursor === undefined ? {} : { knownCursor }),
+        coversCursor,
         ...(options.log === undefined ? {} : { log: options.log }),
       });
       stream.start();
       return stream;
     },
     hasLocalChanges: () => session.hasLocalChanges(),
+    coversCursor,
     ...(options.log === undefined ? {} : { log: options.log }),
   });
 

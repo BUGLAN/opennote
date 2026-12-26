@@ -15,8 +15,9 @@
  *
  * - **流只负责说「脏了」**（不带内容、不带顺序）；
  * - **调度器负责合并**（进行中的请求不会并发第二次）；
- * - **控制器不判断「这次信号值不值得同步」** —— 那是调度器单飞的职责。
- *   在这里再加一层「去重」会变成第二份合并逻辑，而两份迟早不一致。
+ * - **控制器不自己判断「这次信号值不值得同步」**：它只把「远端走到这里，本机是不是都有了」
+ *   （`coversCursor`）交给调度器，由调度器在真要跑之前问 —— 正在同步时要等这一轮跑完才答得准。
+ *   在这里先判一次会变成第二份合并逻辑，而两份迟早不一致。
  */
 
 import type { SyncOnceResult } from "./engine";
@@ -50,6 +51,11 @@ export interface SyncControllerOptions {
    * 直到下一次碰巧有别的触发。给了它，游标一致时先问一句：本地干净才真跳过。
    */
   hasLocalChanges?: () => Promise<boolean>;
+  /**
+   * 远端走到这个游标为止的改动，本机是不是都有了（自己推上去的也算）。
+   * 不给就每个信号都同步一轮。
+   */
+  coversCursor?: (cursor: string) => boolean;
   /**
    * 流多久还没连上，就退回「启动先同步一轮」。默认 5000ms。
    *
@@ -103,8 +109,11 @@ export function createSyncController(options: SyncControllerOptions): SyncContro
           // 前 12 个字符足够定位（前面那段是序号）。
           const short = cursor === null ? "未知" : cursor.length > 16 ? `${cursor.slice(0, 12)}…` : cursor;
           options.log?.(`[sync] 收到远端信号（游标 ${short}）`);
-          // 不在这一层判「值不值得」—— 单飞会合并掉重复的触发。
-          void options.runner.request("signal");
+          void options.runner.request("signal", () => {
+            const needed = cursor === null || options.coversCursor?.(cursor) !== true;
+            if (!needed) options.log?.(`[sync] 远端信号（游标 ${short}）是本机自己推的或已经拉过，不再同步`);
+            return needed;
+          });
         },
         () => {
           const check = options.hasLocalChanges;

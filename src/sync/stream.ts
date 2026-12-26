@@ -73,6 +73,11 @@ export interface SyncStreamOptions {
    */
   knownCursor?: () => string | null;
   /**
+   * 远端走到这个游标为止的改动，本机是不是都有了（自己推上去的也算，见 `ownWrites.ts`）。
+   * 重连时用它认出「远端比检查点新，但新的全是自己推的」。不给就只看游标相不相等。
+   */
+  coversCursor?: (cursor: string) => boolean;
+  /**
    * 连上之后**核对为最新**（游标一致，没有触发同步）。
    *
    * 上层据此把「上次同步时间」推到现在 —— 否则状态栏会停在「尚未同步」，
@@ -227,7 +232,7 @@ export function createSyncStream(options: SyncStreamOptions): SyncStream {
            */
           options.log?.("[stream] ready 没带游标，保守补一轮");
           options.onSignal(null);
-        } else if (remote !== local) {
+        } else if (remote !== local && (local === null || options.coversCursor?.(remote) !== true)) {
           options.log?.(`[stream] 连上后发现落后（本地 ${local ?? "无"}，远端 ${remote}），补一轮`);
           options.onSignal(remote);
         } else {

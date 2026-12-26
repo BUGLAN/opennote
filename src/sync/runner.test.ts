@@ -220,6 +220,49 @@ describe("§5.4 第 2 条 · 拉取落地之后**按路径**刷新", () => {
   });
 });
 
+describe("带条件的请求（远端信号）", () => {
+  it("空闲时先问一次：没必要就不跑", async () => {
+    let calls = 0;
+    const runner = createSyncRunner({ syncOnce: async () => ((calls += 1), result()) });
+    await runner.request("signal", () => false);
+    expect(calls).toBe(0);
+    await runner.request("signal", () => true);
+    expect(calls).toBe(1);
+  });
+
+  it.each([
+    { needed: false, rounds: 1 },
+    { needed: true, rounds: 2 },
+  ])("正在同步时来的，等这一轮跑完才问（needed: $needed ⇒ 共 $rounds 轮）", async ({ needed, rounds }) => {
+    const stub = controllable();
+    const runner = createSyncRunner({ syncOnce: stub.syncOnce });
+    const first = runner.request("local-write");
+    let asked = 0;
+    await runner.request("signal", () => ((asked += 1), needed));
+    expect(asked).toBe(0);
+
+    stub.open();
+    await settle();
+    expect(asked).toBe(1);
+    stub.open();
+    await first;
+    expect(stub.calls).toBe(rounds);
+  });
+
+  it("同一轮里还有别的请求（用户又保存了）⇒ 照样补跑", async () => {
+    const stub = controllable();
+    const runner = createSyncRunner({ syncOnce: stub.syncOnce });
+    const first = runner.request("local-write");
+    await runner.request("signal", () => false);
+    await runner.request("local-write");
+    stub.open();
+    await settle();
+    stub.open();
+    await first;
+    expect(stub.calls).toBe(2);
+  });
+});
+
 describe("检查点提交失败", () => {
   it("先刷新界面、写账本，再显示同步出错；可重试的照常排重试", async () => {
     const events: string[] = [];

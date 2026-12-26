@@ -290,6 +290,20 @@ export class OpenNoteProvider implements SyncProvider {
     return { rev: "" };
   }
 
+  /**
+   * CouchDB 的游标形如 `42-g1AAAA…`：前面的数字是这个库（各分片合计）的更新序号，每写一次文档加一，
+   * `_local/` 文档不算；后面那段才是不透明的。认不出这个形状就说算不出来。
+   */
+  writesBetween(from: string, to: string): number | null {
+    const sequenceOf = (cursor: string): number | null => {
+      const match = /^(\d+)(?:-|$)/.exec(cursor);
+      return match === null ? null : Number(match[1]);
+    };
+    const start = sequenceOf(from);
+    const end = sequenceOf(to);
+    return start === null || end === null ? null : end - start;
+  }
+
   async checkpoint(cursor: string | null): Promise<void> {
     if (!this.deviceId) return; // 见构造函数：没有 deviceId 就不写检查点（可选功能）。
     const body = JSON.stringify({ deviceId: this.deviceId, cursor });

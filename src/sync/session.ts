@@ -35,6 +35,7 @@ import { hasPendingLocalChanges, syncOnce, syncOnceIncremental, type RejectedPus
 import { createPathMapSync, type PathMapSync } from "./pathMap";
 import { createIgnoreRules, type IgnoreRuleError, type IgnoreRules } from "./ignore";
 import { createSyncRunner, type SyncProgress, type SyncRunner, type SyncStatus } from "./runner";
+import { trackOwnWrites } from "./ownWrites";
 import type { SyncProvider } from "./provider-types";
 import { pendingPushPaths } from "./pendingPush";
 import type { SyncLedger } from "./state";
@@ -120,6 +121,11 @@ export interface SyncSession {
    * 「保留本地」要 `put`。拿它做别的（绕过引擎直接搬数据）等于把三方 diff 甩开。
    */
   readonly provider: SyncProvider;
+  /**
+   * 远端走到 `cursor` 为止，除了本机自己推的，有没有本机还没拉过的写入。
+   * `true` = 没有，不用为它再同步一轮；`false` 也包括「说不准」（见 `ownWrites.ts`）。
+   */
+  coversCursor(cursor: string): boolean;
   /** 账本（引擎原地更新同一对象；裁决动作也要更新它，所以一并交出）。 */
   readonly ledger: SyncLedger;
   /** 手动同步一次（`enabled: false` 时直接返回 `null`）。 */
@@ -145,6 +151,9 @@ export function knownPathsOf(ledger: SyncLedger): string[] {
 }
 
 export function createSyncSession(options: SyncSessionOptions): SyncSession {
+  /** 这个会话对远端的读写都走它：写了几次要数得准（冲突裁决用的 `session.provider` 也是它）。 */
+  const tracked = trackOwnWrites(options.provider);
+  const cursorKey = options.cursorKey ?? options.notebookId;
   const rules: IgnoreRules = options.rules ?? createIgnoreRules(options.gitignoreText ?? "");
   /** 加密笔记本的文件名对照表（明文笔记本 / 没给密钥时为 null）。在 `deps` 之后才建，因为它要用 `deps.didOf`。 */
   let pathMap: PathMapSync | null = null;
@@ -187,7 +196,7 @@ export function createSyncSession(options: SyncSessionOptions): SyncSession {
 
   if (options.config.cryptoMode === "user-key" && options.pathMapKey !== undefined) {
     pathMap = createPathMapSync({
-      provider: options.provider,
+      provider: tracked.provider,
       pathMapKey: options.pathMapKey,
       notebookId: options.notebookId,
       didOf: deps.didOf,
@@ -268,10 +277,9 @@ export function createSyncSession(options: SyncSessionOptions): SyncSession {
        * 游标来自站点存储（`cursor.ts`：它是设备属性，不能跟着笔记本目录走）。
        * 没有游标，或账本被还原成了旧备份（版本号对不上）⇒ `since = null` ⇒ 引擎自动退化成全树比对（正确性优先）。
        */
-      const cursorKey = options.cursorKey ?? options.notebookId;
       const since = options.cursorStore === undefined ? null : cursorForLedger(options.cursorStore, cursorKey, options.ledger);
       const base: SyncOnceInput = {
-        provider: options.provider,
+        provider: tracked.provider,
         ledger: options.ledger,
         deps,
         onProgress: (progress) => {
@@ -327,8 +335,12 @@ export function createSyncSession(options: SyncSessionOptions): SyncSession {
   return {
     deps,
     runner,
-    provider: options.provider,
+    provider: tracked.provider,
     ledger: options.ledger,
+    coversCursor(cursor) {
+      const saved = options.cursorStore === undefined ? null : cursorForLedger(options.cursorStore, cursorKey, options.ledger);
+      return saved !== null && tracked.covers(saved, cursor);
+    },
     async syncNow() {
       if (!options.config.enabled) return null;
       return runner.request("manual");

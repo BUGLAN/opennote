@@ -66,7 +66,7 @@ function fakeTimers() {
 
 const HEARTBEAT_TIMEOUT = 55_000; // 默认 = 2×25s + 5s
 
-function make(overrides: { heartbeatTimeoutMs?: number; knownCursor?: () => string | null } = {}) {
+function make(overrides: { heartbeatTimeoutMs?: number; knownCursor?: () => string | null; coversCursor?: (cursor: string) => boolean } = {}) {
   const timers = fakeTimers();
   const opened: ReturnType<typeof fakeStream>[] = [];
   const signals: (string | null)[] = [];
@@ -84,6 +84,7 @@ function make(overrides: { heartbeatTimeoutMs?: number; knownCursor?: () => stri
     reconnectDelayMs: 1000,
     maxReconnectDelayMs: 8000,
     ...(overrides.knownCursor === undefined ? {} : { knownCursor: overrides.knownCursor }),
+    ...(overrides.coversCursor === undefined ? {} : { coversCursor: overrides.coversCursor }),
     ...timers,
   });
   return { stream, timers, opened, signals, phases };
@@ -259,6 +260,15 @@ describe("连上时比对游标：落后才补，一样就什么都不做", () =
     expect(signals).toEqual([]);
     // ★ controller 靠这个值决定「还要不要无条件拉一轮」。
     expect(stream.reconcilesCursor()).toBe(false);
+  });
+
+  it("远端更新、但新的全是本机自己推的 ⇒ 不发信号；本机没有游标时照样发", () => {
+    for (const [known, expected] of [["40", []], [null, ["42"]]] as const) {
+      const { stream, opened, signals } = make({ knownCursor: () => known, coversCursor: (cursor) => cursor === "42" });
+      stream.start();
+      opened[0]!.emit("ready", JSON.stringify({ cursor: "42" }));
+      expect(signals).toEqual(expected);
+    }
   });
 
   it("重连之后**再比一次**（睡觉/断网醒来靠这条路补缺口）", () => {

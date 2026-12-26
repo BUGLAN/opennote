@@ -41,6 +41,7 @@ import type { EventStreamLike } from "../src/sync/stream";
 /** 在某次读写盘 / 某个请求的前后插进来的动作；抛错就等于那一次操作失败。 */
 export interface DeviceHooks {
   onList?(path: string): unknown;
+  /** 每读一次文件信息调一次；`list` 会给目录里的每一项都读一次。 */
   onStat?(path: string): unknown;
   onRead?(path: string): unknown;
   onWrite?(path: string): unknown;
@@ -60,6 +61,7 @@ function diskBackend(root: string, hooks: DeviceHooks): FileSystemBackend {
       await hooks.onList?.(path);
       const out = [];
       for (const entry of await fs.readdir(full(path), { withFileTypes: true })) {
+        await hooks.onStat?.(path === "" ? entry.name : `${path}/${entry.name}`);
         const stat = await fs.stat(join(full(path), entry.name));
         out.push({ name: entry.name, kind: entry.isDirectory() ? ("directory" as const) : ("file" as const), size: stat.size, mtimeMs: stat.mtimeMs });
       }
