@@ -52,6 +52,7 @@ import {
   type CaseRenameView,
 } from "./caseRename";
 import type { ConflictKind } from "./conflicts";
+import { recheckConflict } from "./conflictRecheck";
 import { isSameUpToFormatting } from "./textDiff";
 import { isItemError, itemFailure, SyncRoundError, type ItemFailure } from "./itemFailures";
 import {
@@ -704,16 +705,15 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
    * ★★ **还没裁决的冲突**（N1）：它们只该被"列出来"，绝不能被推/拉/删。
    *
    * 账本里的 `pendingConflict` 是上一轮（或更早）判出来的冲突。这里做两件事：
-   * 1. 若**两边都没变**（本地 hash 与远端 hash 都还等于记录里的标识）⇒ 仍然挂着，挡在推送之外；
-   * 2. 若任一侧变了（用户又改了 / 远端又改了）⇒ 标记过期，删掉，交回这一轮的 diff 重新判定
-   *    （它会重新判出冲突并写下新的标记，或者自然收敛）。
+   * 1. 两边已经是同一份、或只剩一边有改动 ⇒ 去掉标记（判断见 `conflictRecheck.ts`）；
+   * 2. 其余的仍然挂着，挡在推送之外。
    *
-   * ⚠️ 「远端这轮不完整」时**不做**过期判断：`remoteUnchanged` / `partialRemote` 都没有权威的
-   * 远端视图，拿它比会把有效的标记误删。
+   * 日常几乎都是增量轮：只在全树轮判断的话，用户把两边改成一样之后冲突会一直挂着。
    */
+  const remoteChanges = new Map((partial === null ? [] : input.partialRemote ?? []).map((item) => [item.path, item.hash]));
   const blockedPaths = new Set<string>();
-  /** 本轮因改名/删除而解除的折叠冲突里，仍然存在于远端的路径。 */
-  const resolvedCaseFoldRemote = new Map<string, string>(followedRemoteIds);
+  /** 这一轮解除的冲突里，远端还有的那些 → 远端那一版。 */
+  const resolvedConflictRemote = new Map<string, string>(followedRemoteIds);
   for (const [path, file] of Object.entries(ledger.files)) {
     const pending = file.pendingConflict;
     if (pending === undefined) continue;
@@ -728,29 +728,32 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
       delete file.pendingConflict;
       // 冲突时新建的空占位不是真实基线；留着会让远端现存文件被误判成“本地删了”。
       if (placeholder) delete ledger.files[path];
-      if (pending.remoteId !== null) resolvedCaseFoldRemote.set(path, pending.remoteId);
+      if (pending.remoteId !== null) resolvedConflictRemote.set(path, pending.remoteId);
       continue;
     }
     // 本机那份读不出来：不知道它现在是哪一版，冲突原样挂着。
-    if (remoteFullyKnown && !unreadableFiles.has(path)) {
-      const currentLocal = localByPath.get(path)?.hash ?? null;
-      const currentRemote = treeEntryByPath.get(path)?.hash ?? null;
-      /*
-       * 两边**已经一样了**（用户手工把文件改回远端那一版 / 远端回滚了）⇒ 这不是冲突，
-       * 顺手把基线对齐、撤销标记。少了这一条，用户"自己把它改回去"之后仍然会被
-       * 一条内容相同的冲突挡着（推也推不动、拉也不拉）。
-       */
-      if (currentLocal !== null && currentRemote !== null && currentLocal === currentRemote) {
-        file.localHash = currentLocal;
-        file.remoteHash = currentRemote;
+    if (!unreadableFiles.has(path)) {
+      const local = localByPath.get(path)?.hash ?? null;
+      const entry = treeEntryByPath.get(path);
+      const remote = remoteFullyKnown ? entry?.hash ?? null : remoteChanges.has(path) ? remoteChanges.get(path)! : pending.remoteId;
+      const verdict = recheckConflict(file, { local, remote, fullTree: remoteFullyKnown });
+      // 增量拼出来的树里，没变过的路径填的是账本基线，比远端旧：换成真正的那一版再往下算。
+      if (verdict !== "pending" && entry !== undefined && remote !== null) entry.hash = remote;
+      if (verdict === "identical") {
+        file.localHash = local;
+        file.remoteHash = remote;
         file.syncedAt = now();
         delete file.pendingConflict;
         continue;
       }
-      if (currentLocal !== pending.localId || currentRemote !== pending.remoteId) {
+      if (verdict === "expired") {
         delete file.pendingConflict;
+        // 没列树的那一轮不跑 `planPull`：远端那一版要靠这份子计划拉下来。
+        if (!remoteFullyKnown && remote !== null) resolvedConflictRemote.set(path, remote);
         continue;
       }
+      // 远端又变了、但仍是冲突：记新的那一版，否则下一轮会拿旧标识判断「两边一样了」。
+      pending.remoteId = remote;
     }
     blockedPaths.add(path);
   }
@@ -803,14 +806,14 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
 
   /*
    * `remoteUnchanged` / `partialRemote` 本来不会重新比较没变的远端路径；
-   * 但折叠冲突刚解除时，远端那一份可能正是被冲突挡下、从未落盘的。只对这批路径
+   * 但冲突刚解除时，远端那一份可能正是被冲突挡下、从未落盘的。只对这批路径
    * 做一份小子计划：远端自上次同步未变时用冲突里记下的 `remoteId`，其余以当前树为准。
    */
-  const resolvedCaseFoldPlan = resolvedCaseFoldRemote.size === 0 || (!remoteUnchanged && partial === null)
+  const resolvedConflictPlan = resolvedConflictRemote.size === 0 || (!remoteUnchanged && partial === null)
     ? null
     : (() => {
-        const paths = new Set(resolvedCaseFoldRemote.keys());
-        const entries = [...resolvedCaseFoldRemote].map(([path, pendingRemote]) => ({
+        const paths = new Set(resolvedConflictRemote.keys());
+        const entries = [...resolvedConflictRemote].map(([path, pendingRemote]) => ({
           path,
           hash: treeEntryByPath.get(path)?.hash ?? pendingRemote,
         }));
@@ -825,7 +828,7 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
           { pullable: () => true },
         );
       })();
-  const plannedPullPlan = resolvedCaseFoldPlan === null ? rawPullPlan : mergePullPlans(rawPullPlan, resolvedCaseFoldPlan);
+  const plannedPullPlan = resolvedConflictPlan === null ? rawPullPlan : mergePullPlans(rawPullPlan, resolvedConflictPlan);
 
   /*
    * 计划本身按路径独立计算；碰撞组必须**在计划与执行之间**统一剔除，不能只拦下载：

@@ -17,7 +17,7 @@
  * 而不是 `library.ts` 与后端之间的接线 —— 后者另有 `library.*.test.ts` 负责。
  * 这也正是引擎不 import `library.ts` 的价值（见 `engine.ts` 模块头）。
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { idForPath } from "../../shared/paths";
 import { PULL_BATCH_BYTES, PULL_SINGLE_BYTES, fetchWholeTree, hasPendingLocalChanges, runBounded, syncOnce, syncOnceIncremental, type EngineLocalFile, type SyncEngineDeps } from "./engine";
 import { SyncProviderError, type SyncProvider } from "./provider-types";
@@ -1230,6 +1230,92 @@ describe("★ N1 · 用户手工把本地改回远端那一版 ⇒ 冲突自动�
     const idle = await syncOnce({ provider, ledger: harness.ledger, deps: harness.deps });
     expect(idle.pushed).toBe(0);
     expect(idle.pulled).toBe(0);
+  });
+
+  /** 基线 v1，之后本机改成「本地 v2」、远端改成「远端 v2」，已经列为冲突。 */
+  async function conflicted() {
+    const harness = await makeHarness({ seedLocal: { "a.md": "v1", "b.md": "b1" } });
+    const { provider, ledger, deps } = harness;
+    const id = (text: string): Promise<string> => hashOf(enc(text));
+    const setRemote = async (path: string, text: string): Promise<void> => provider.seed(idForPath(path), await id(text), enc(text));
+    await syncOnce({ provider, ledger, deps });
+    await harness.writeLocalFile("a.md", "本地 v2");
+    await setRemote("a.md", "远端 v2");
+    expect((await syncOnce({ provider, ledger, deps })).conflicts).toHaveLength(1);
+    const local = (): string => new TextDecoder().decode(harness.local.get("a.md")!);
+    /** 增量轮：远端没变（不给参数），或只有这几条变了。 */
+    const incremental = async (changed?: Record<string, string>) =>
+      syncOnce({
+        provider,
+        ledger,
+        deps,
+        ...(changed === undefined
+          ? { remoteUnchanged: true }
+          : { partialRemote: await Promise.all(Object.entries(changed).map(async ([path, text]) => ({ path, hash: await id(text) }))) }),
+      });
+    return { harness, provider, ledger, id, setRemote, incremental, local };
+  }
+
+  it("★ 远端没变的增量轮也认得出：冲突去掉，之后的修改照常推上去", async () => {
+    const { harness, provider, ledger, id, incremental } = await conflicted();
+    await harness.writeLocalFile("a.md", "远端 v2");
+    const result = await incremental();
+    expect([...result.conflicts, ...result.pushConflicts]).toEqual([]);
+    expect(result.pushed + result.pulled).toBe(0);
+    expect(ledger.files["a.md"]).toMatchObject({ localHash: await id("远端 v2"), remoteHash: await id("远端 v2") });
+    expect(ledger.files["a.md"]?.pendingConflict).toBeUndefined();
+
+    await harness.writeLocalFile("a.md", "v3");
+    expect((await incremental()).pushedPaths).toEqual(["a.md"]);
+    expect(await harnessText(provider, "a.md")).toBe("v3");
+  });
+
+  it("★ 只有别的文件变了的增量轮：同样去掉，不会拿旧基线再拉一遍", async () => {
+    const { harness, ledger, id, setRemote, incremental } = await conflicted();
+    await harness.writeLocalFile("a.md", "远端 v2");
+    await setRemote("b.md", "b2");
+    const result = await incremental({ "b.md": "b2" });
+    expect(result.conflicts).toEqual([]);
+    expect(result.pulledPaths).toEqual(["b.md"]);
+    expect(ledger.files["a.md"]?.remoteHash).toBe(await id("远端 v2"));
+  });
+
+  it("★ 另一台把远端改成和本机一样 ⇒ 增量轮去掉冲突", async () => {
+    const { ledger, setRemote, incremental } = await conflicted();
+    await setRemote("a.md", "本地 v2");
+    const result = await incremental({ "a.md": "本地 v2" });
+    expect([...result.conflicts, ...result.pushConflicts]).toEqual([]);
+    expect(ledger.files["a.md"]?.pendingConflict).toBeUndefined();
+  });
+
+  it("★ 内容仍不同 ⇒ 不管本机还是远端又改了，冲突都留着，谁也不覆盖谁", async () => {
+    const { harness, provider, id, setRemote, incremental, local } = await conflicted();
+    const puts = vi.spyOn(provider, "put");
+    await harness.writeLocalFile("a.md", "本地 v3");
+    expect((await incremental()).conflicts).toEqual([{ path: "a.md", kind: "both-modified", localId: await id("本地 v3"), remoteId: await id("远端 v2") }]);
+    await setRemote("a.md", "远端 v3");
+    expect((await incremental({ "a.md": "远端 v3" })).conflicts).toEqual([{ path: "a.md", kind: "both-modified", localId: await id("本地 v3"), remoteId: await id("远端 v3") }]);
+    expect(puts).not.toHaveBeenCalled();
+    expect(local()).toBe("本地 v3");
+    expect(await harnessText(provider, "a.md")).toBe("远端 v3");
+  });
+
+  it("本机改回了冲突前的那一版 ⇒ 只剩远端有改动，拉下来", async () => {
+    const { harness, incremental, local } = await conflicted();
+    await harness.writeLocalFile("a.md", "v1");
+    const result = await incremental();
+    expect(result.conflicts).toEqual([]);
+    expect(result.pulledPaths).toEqual(["a.md"]);
+    expect(local()).toBe("远端 v2");
+  });
+
+  it("远端改回了冲突前的那一版 ⇒ 只剩本机有改动，推上去；不会记着旧的远端标识误判成「一样」", async () => {
+    const { provider, setRemote, incremental } = await conflicted();
+    await setRemote("a.md", "v1");
+    const result = await incremental({ "a.md": "v1" });
+    expect([...result.conflicts, ...result.pushConflicts]).toEqual([]);
+    expect(result.pushedPaths).toEqual(["a.md"]);
+    expect(await harnessText(provider, "a.md")).toBe("本地 v2");
   });
 });
 
