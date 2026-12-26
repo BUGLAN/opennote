@@ -68,15 +68,6 @@ function isBaseline(file: SyncLedgerFile | undefined): file is SyncLedgerFile {
   return file.pendingConflict === undefined || file.pendingConflict.kind === "case-fold-collision";
 }
 
-/**
- * 没列树的那一轮（远端自上次以来没变），远端有什么只能从账本推：
- * 冲突里记下的远端标识比基线新，没有才用基线。
- */
-export function remoteIdFromLedger(file: SyncLedgerFile | undefined): string | null {
-  if (file === undefined) return null;
-  return file.pendingConflict?.remoteId ?? file.remoteHash;
-}
-
 export function findCaseRenames(ledger: SyncLedger, view: CaseRenameView): CaseRenames {
   const out: CaseRenames = { local: [], remote: [], settled: [], stale: [] };
   if (!view.remoteComplete) return out;

@@ -30,6 +30,7 @@
  */
 
 import type { SyncSession } from "./session";
+import { alignBaseline, dropBaseline } from "./state";
 import { decodeText, isSameUpToFormatting } from "./textDiff";
 
 export interface ResolutionOutcome {
@@ -37,15 +38,6 @@ export interface ResolutionOutcome {
   ok: boolean;
   /** 失败时的可读原因（对话框直接显示）。 */
   error?: string;
-}
-
-function allocateBid(session: SyncSession, path: string): number {
-  const existing = session.ledger.bids[path];
-  if (typeof existing === "number") return existing;
-  const bid = session.ledger.nextBid;
-  session.ledger.nextBid += 1;
-  session.ledger.bids[path] = bid;
-  return bid;
 }
 
 /** 折叠碰撞没有“哪一边赢”的答案：两条路径在同一块磁盘上是同一个文件。 */
@@ -152,20 +144,13 @@ export async function resolveConflictWithRemote(session: SyncSession, path: stri
      */
     const removed = await session.deps.removeLocal(path, expected);
     if (!removed.applied) return changedMeanwhile(path);
-    delete session.ledger.files[path];
+    dropBaseline(session.ledger, path);
     return { path, ok: true };
   }
   // 与引擎拉取同一约定：writeLocal 负责核对本机、E2EE 解密，并返回该记的基线。
   const written = await session.deps.writeLocal(path, remote.bytes, expected);
   if (!written.applied) return changedMeanwhile(path);
-  session.ledger.files[path] = {
-    bid: allocateBid(session, path),
-    localHash: written.hash,
-    remoteHash: remote.hash,
-    rev: remote.rev,
-    imported: true,
-    syncedAt: Date.now(),
-  };
+  alignBaseline(session.ledger, path, { localHash: written.hash, remote }, Date.now());
   return { path, ok: true };
 }
 
@@ -193,14 +178,7 @@ export async function resolveConflictWithLocal(session: SyncSession, path: strin
   if ("conflict" in result) {
     return { path, ok: false, error: "远端在我们读取之后又变了。请「立即同步」一次拿到最新状态再试。" };
   }
-  session.ledger.files[path] = {
-    bid: allocateBid(session, path),
-    localHash: file.hash,
-    remoteHash: result.hash,
-    rev: result.rev,
-    imported: true,
-    syncedAt: Date.now(),
-  };
+  alignBaseline(session.ledger, path, { localHash: file.hash, remote: result }, Date.now());
   return { path, ok: true };
 }
 
@@ -222,6 +200,6 @@ async function resolveDeletedLocally(session: SyncSession, path: string, did: st
     return { path, ok: false, error: "远端在我们读取之后又变了。请「立即同步」一次拿到最新状态再试。" };
   }
   // 两边都没有了（`gone` 也算：别人已经删过）⇒ 账本去掉这一条，下一轮空转。
-  delete session.ledger.files[path];
+  dropBaseline(session.ledger, path);
   return { path, ok: true };
 }

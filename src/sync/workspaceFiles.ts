@@ -34,7 +34,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { assertSafeRelative } from "../fs/paths";
 import type { CryptoMode } from "../../shared/contract";
 import { normalizeNfc, normalizePath } from "../../shared/paths";
-import { decryptContent, didForPath, didForPlainPath, ehashOf, encryptContent, notebookKeysFrom, openContent, type NotebookKeys } from "./crypto";
+import { decryptContent, didForPath, didForPlainPath, ehashOf, encryptContent, notebookKeysFrom, type NotebookKeys } from "./crypto";
 import type { EngineLocalFile, LocalChanged, SyncEngineDeps } from "./engine";
 import { itemFailure, UndecryptableError, type ItemFailure } from "./itemFailures";
 import type { HashCache } from "./hashCache";
@@ -325,7 +325,7 @@ export function createWorkspaceEngineDeps(options: WorkspaceEngineOptions): Sync
      * 界面显示「本机这一份读不出来」。
      */
     readLocalPlain: async (path) => options.backend.read(normalizeNfc(normalizePath(path))),
-    /** 把**远端**字节解成明文（E2EE 时解密；明文模式直通）。与 `openRemoteBytes` 同一套逻辑。 */
+    /** 把**远端**字节解成明文（E2EE 时解密；明文模式直通）。 */
     decodeRemote: (did, bytes) => (keys ? decryptContent(keys, did, options.notebookId, bytes) : bytes),
     readLocal: async (path) => {
       const normalized = normalizeNfc(normalizePath(path));
@@ -391,15 +391,4 @@ export function createWorkspaceEngineDeps(options: WorkspaceEngineOptions): Sync
       : { alignLocalFolderCase: (dir: string) => options.backend.alignFolderCase!(normalizeNfc(normalizePath(dir))) }),
     ...(options.log === undefined ? {} : { log: options.log }),
   };
-}
-
-/**
- * 解密一条远端内容（E2EE 时用；明文模式下远端来的就是原文）。
- *
- * 放在这里而不是引擎里：引擎**不知道**模式，也不该知道。
- */
-export function openRemoteBytes(options: { cryptoMode: CryptoMode; notebookKey?: Uint8Array; notebookId: string; did: string; path: string; bytes: Uint8Array }): Uint8Array {
-  if (options.cryptoMode !== "user-key") return options.bytes;
-  if (!options.notebookKey) throw new Error("E2EE 模式必须提供 notebookKey");
-  return openContent(notebookKeysFrom(options.notebookKey), options.notebookId, options.did, options.path, options.bytes);
 }

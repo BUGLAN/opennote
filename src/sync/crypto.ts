@@ -177,9 +177,6 @@ export function didForPlainPath(path: string): string {
   return idForPath(path);
 }
 
-/** 模式 A 的 `did` 是不是形状合法（服务端也用同一个判定）。 */
-export { isValidPathDocId as isValidPlainDid } from "../../shared/paths";
-
 /* ============================================================================
    组合：一条内容的一次完整处理
    ============================================================================ */

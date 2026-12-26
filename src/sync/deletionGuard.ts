@@ -17,7 +17,7 @@
  * 所以删掉一堆内容相同的文件（空白笔记）照样会被拦。
  */
 
-import { assertDeletionBudget, planPull, type LocalFile, type PullPlan } from "./diff";
+import { assertDeletionBudget, type LocalFile } from "./diff";
 import type { DeletionDecision, DeletionSide, PendingDeletion, SyncLedger } from "./state";
 
 /** 账本里挂着的删除（可按方向取）。 */
@@ -37,34 +37,15 @@ export function decideDeletions(ledger: SyncLedger, side: DeletionSide, paths: r
   ledger.pendingDeletions = pendingOf(ledger).map((item) => (item.side === side && chosen.has(item.path) ? { ...item, decision } : item));
 }
 
-/** 有「恢复」等着执行 ⇒ 这一轮必须看整棵远端树（增量里看不到没变的路径）。 */
-export function needsFullTreeForRestore(ledger: SyncLedger): boolean {
-  return pendingOf(ledger).some((item) => item.decision === "restore");
-}
-
-/** 远端已经删掉、本机还留着的那些路径：拼增量树时不能再当成「远端还在」。 */
+/** 远端已经删掉、本机还留着、等着用户决定的那些路径。 */
 export function pendingPullPaths(ledger: SyncLedger): Set<string> {
   return new Set(pendingOf(ledger, "pull").map((item) => item.path));
 }
 
 /**
- * 远端没变的那一轮不跑整份 `planPull`，挂着的拉取删除要单独重算一次：
- * 本机没动过 ⇒ 还是待删；改过 ⇒ 变成「远端已删 · 本地改过」的冲突。
- */
-export function planPendingPulls(ledger: SyncLedger, local: LocalFile[], ignored: (path: string) => boolean): PullPlan {
-  const paths = pendingPullPaths(ledger);
-  return planPull(
-    { files: Object.fromEntries(Object.entries(ledger.files).filter(([path]) => paths.has(path) && !ignored(path))) },
-    { truncated: false, entries: [] },
-    local.filter((file) => paths.has(file.path)),
-    { pullable: () => true },
-  );
-}
-
-/**
  * 执行「恢复」：把这些路径的基线去掉，让这一轮的比对当成没同步过的。
  * 本机删了的 ⇒ 远端那份重新拉下来；远端删了的 ⇒ 本机这份重新传上去。
- * 只能在拿到完整远端树、本地也扫全了的一轮里做。返回这些路径。
+ * 只能在远端树列全了、本地也扫全了的一轮里做。返回这些路径。
  */
 export function applyRestores(ledger: SyncLedger): string[] {
   const paths = pendingOf(ledger).filter((item) => item.decision === "restore").map((item) => item.path);

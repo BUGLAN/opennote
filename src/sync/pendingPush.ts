@@ -17,8 +17,7 @@
  * 带着 `base` 就不必要求每一处改账本的代码都记得来清它：对不上即作废。
  */
 
-import type { ProviderTreeEntry } from "./provider-types";
-import type { SyncLedger } from "./state";
+import { alignBaseline, type RemoteEntry, type SyncLedger } from "./state";
 
 /** 一条路径上还没确认的推送。 */
 export interface PendingPush {
@@ -75,16 +74,9 @@ export function confirmPendingPush(
   ledger: SyncLedger,
   path: string,
   remote: { hash: string; rev: string | null },
-  context: { now: number; allocateBid: (path: string) => number },
+  now: number,
 ): void {
-  ledger.files[path] = {
-    bid: ledger.files[path]?.bid ?? ledger.bids[path] ?? context.allocateBid(path),
-    localHash: remote.hash,
-    remoteHash: remote.hash,
-    rev: remote.rev,
-    imported: true,
-    syncedAt: context.now,
-  };
+  alignBaseline(ledger, path, { localHash: remote.hash, remote }, now);
   clearPendingPush(ledger, path);
 }
 
@@ -96,8 +88,8 @@ export function confirmPendingPush(
  */
 export function settlePendingPushes(
   ledger: SyncLedger,
-  remote: ReadonlyMap<string, Pick<ProviderTreeEntry, "hash" | "rev">>,
-  context: { now: number; allocateBid: (path: string) => number; ignored: (path: string) => boolean },
+  remote: ReadonlyMap<string, RemoteEntry>,
+  context: { now: number; ignored: (path: string) => boolean },
 ): string[] {
   const confirmed: string[] = [];
   for (const [path, pending] of Object.entries(ledger.pendingPushes ?? {})) {
@@ -108,8 +100,7 @@ export function settlePendingPushes(
     if (context.ignored(path) || ledger.files[path]?.pendingConflict !== undefined) continue;
     const entry = remote.get(path);
     if (entry === undefined || !pending.hashes.includes(entry.hash)) continue;
-    // 增量拼出来的树没有 rev（空串）。
-    confirmPendingPush(ledger, path, { hash: entry.hash, rev: entry.rev === "" ? null : entry.rev }, context);
+    confirmPendingPush(ledger, path, entry, context.now);
     confirmed.push(path);
   }
   return confirmed;

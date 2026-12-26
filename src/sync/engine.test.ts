@@ -19,7 +19,10 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import { idForPath } from "../../shared/paths";
-import { PULL_BATCH_BYTES, PULL_SINGLE_BYTES, fetchWholeTree, hasPendingLocalChanges, runBounded, syncOnce, syncOnceIncremental, type EngineLocalFile, type SyncEngineDeps } from "./engine";
+import { PULL_BATCH_BYTES, PULL_SINGLE_BYTES, runBounded } from "./batching";
+import { syncOnce, syncOnceIncremental, type EngineLocalFile, type SyncEngineDeps, type SyncOnceResult } from "./engine";
+import { hasPendingLocalChanges } from "./localScan";
+import { fetchWholeTree } from "./remoteView";
 import { SyncProviderError, type SyncProvider } from "./provider-types";
 import { createSyncLedger, type SyncLedger } from "./state";
 import { createMemoryProvider, type MemoryProvider } from "./providers/memory";
@@ -154,6 +157,25 @@ async function makeHarness(
       local.delete(physicalPath(path));
     },
   };
+}
+
+/**
+ * 增量轮：远端说从上一轮到现在只变了 `changed` 这几条（不给 = 一条都没变），不列树。
+ * 只听它说的，不看内存 provider 里实际是什么 —— 用来造「B 还不知道 A 刚推了」的窗口。
+ */
+async function incrementalRound(
+  target: { provider: MemoryProvider; ledger: SyncLedger; deps: SyncEngineDeps },
+  changed: Record<string, string> = {},
+): Promise<SyncOnceResult> {
+  const changes = await Promise.all(
+    Object.entries(changed).map(async ([path, text]) => ({ did: idForPath(path), op: "update" as const, path, hash: await hashOf(enc(text)) })),
+  );
+  const trees = vi.spyOn(target.provider, "tree");
+  const provider: SyncProvider = { ...target.provider, changes: async () => ({ cursor: "9", changes }) };
+  const result = await syncOnceIncremental({ provider, ledger: target.ledger, deps: target.deps, since: "1" });
+  expect(trees).not.toHaveBeenCalled();
+  trees.mockRestore();
+  return result;
 }
 
 describe("§10.2 · A 改 → B 打开（不弹冲突）", () => {
@@ -562,7 +584,7 @@ describe("同时同步 · 推的那一侧撞上 CAS", () => {
    * 造一个「B 带着过期基线去推」的场景 —— 也就是真实竞态的那个窗口：
    * B 列树/查变更时远端还是 v1，等它要推的时候 A 已经把 v2 写上去了。
    *
-   * `remoteUnchanged: true` 正好等价于那一刻的 B：它**没有**列树（以为远端没动），
+   * 「远端没有变更」的增量轮正好等价于那一刻的 B：它以为远端没动，
    * 于是只带着账本里的 v1 当 CAS 依据去推。
    */
   async function raceWindow(contentA: string, contentB: string) {
@@ -579,7 +601,7 @@ describe("同时同步 · 推的那一侧撞上 CAS", () => {
     // A 先推上去（B 还不知道）。
     await syncOnce({ provider: a.provider, ledger: a.ledger, deps: a.deps });
     // B 带着过期的 CAS 依据去推。
-    return syncOnce({ provider: b.provider, ledger: b.ledger, deps: b.deps, remoteUnchanged: true });
+    return incrementalRound(b);
   }
 
   it("★ 两边改成**同一份内容** ⇒ 不算冲突（伪冲突）", async () => {
@@ -709,7 +731,7 @@ describe("仅格式不同的冲突", () => {
       return originalPut(input);
     };
     // 远端没变的增量轮：冲突仍列着，但不推。
-    const quiet = await syncOnce({ provider: b.provider, ledger: b.ledger, deps: b.deps, remoteUnchanged: true });
+    const quiet = await incrementalRound(b);
     expect(quiet.conflicts.map((item) => item.path)).toEqual(["x.py"]);
     expect(puts).toBe(0);
     expect(new TextDecoder().decode(b.local.get("x.py")!)).toBe("b = 2\n");
@@ -1131,7 +1153,7 @@ describe("★ M8 · E2EE 下「仅格式不同」仍然能收敛", () => {
 });
 
 describe("★ N1 · 冲突要跨轮次活着（不能因为「这轮没变化」就蒸发）", () => {
-  it("远端没变化（remoteUnchanged）时，已存在的冲突仍然报出来，且不推不删", async () => {
+  it("远端没变化时，已存在的冲突仍然报出来，且不推不删", async () => {
     const harness = await makeHarness({ seedLocal: { "notes/a.md": "# v1" } });
     const provider = harness.provider;
     await syncOnce({ provider, ledger: harness.ledger, deps: harness.deps });
@@ -1144,8 +1166,8 @@ describe("★ N1 · 冲突要跨轮次活着（不能因为「这轮没变化」
     expect(first.conflicts.length + first.pushConflicts.length).toBe(1);
     expect(harness.ledger.files["notes/a.md"]?.pendingConflict).toBeDefined();
 
-    // 下一轮：远端**没有任何变化** ⇒ 引擎不列树、不跑 planPull（以前冲突就在这里消失）。
-    const second = await syncOnce({ provider, ledger: harness.ledger, deps: harness.deps, remoteUnchanged: true });
+    // 下一轮：远端**没有任何变化** ⇒ 引擎不列树（以前冲突就在这里消失）。
+    const second = await incrementalRound(harness);
 
     expect(second.conflicts.length + second.pushConflicts.length).toBe(1);
     expect(second.pushed).toBe(0);
@@ -1244,15 +1266,7 @@ describe("★ N1 · 用户手工把本地改回远端那一版 ⇒ 冲突自动�
     expect((await syncOnce({ provider, ledger, deps })).conflicts).toHaveLength(1);
     const local = (): string => new TextDecoder().decode(harness.local.get("a.md")!);
     /** 增量轮：远端没变（不给参数），或只有这几条变了。 */
-    const incremental = async (changed?: Record<string, string>) =>
-      syncOnce({
-        provider,
-        ledger,
-        deps,
-        ...(changed === undefined
-          ? { remoteUnchanged: true }
-          : { partialRemote: await Promise.all(Object.entries(changed).map(async ([path, text]) => ({ path, hash: await id(text) }))) }),
-      });
+    const incremental = (changed?: Record<string, string>) => incrementalRound(harness, changed);
     return { harness, provider, ledger, id, setRemote, incremental, local };
   }
 
@@ -1538,8 +1552,8 @@ describe("★ 大小写折叠冲突", () => {
     expect(harness.ledger.files["README.md"]?.pendingConflict?.kind).toBe("case-fold-collision");
     expect(harness.ledger.files["readme.md"]?.pendingConflict?.kind).toBe("case-fold-collision");
 
-    // 远端没变的那一轮也必须继续列出冲突（N1），不能因为不跑 planPull 就消失。
-    const again = await syncOnce({ provider: harness.provider, ledger: harness.ledger, deps: harness.deps, remoteUnchanged: true });
+    // 远端没变的那一轮也必须继续列出冲突（N1）。
+    const again = await incrementalRound(harness);
     expect(again.conflicts.map((item) => item.path)).toEqual(["README.md", "readme.md"]);
     expect(harness.writes).toEqual([]);
   });
@@ -1562,7 +1576,7 @@ describe("★ 大小写折叠冲突", () => {
     // 用户只改了本地的名字：远端没有变化时，下一轮也要立刻拉下被挡住的远端那一份。
     harness.deleteLocalFile("readme.md");
     await harness.writeLocalFile("renamed.md", "# 本地版本");
-    const resolved = await syncOnce({ provider: harness.provider, ledger: harness.ledger, deps: harness.deps, remoteUnchanged: true });
+    const resolved = await incrementalRound(harness);
     expect(resolved.conflicts).toEqual([]);
     expect(resolved.pushed).toBe(1);
     expect(resolved.pulled).toBe(1);

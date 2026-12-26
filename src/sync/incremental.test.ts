@@ -9,7 +9,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { idForPath, pathFromLegacyId } from "../../shared/paths";
-import { buildPartialTree, PARTIAL_CHANGE_LIMIT, syncOnce, syncOnceIncremental, type EngineLocalFile, type SyncEngineDeps } from "./engine";
+import { syncOnce, syncOnceIncremental, type EngineLocalFile, type SyncEngineDeps } from "./engine";
+import { applyChanges, PARTIAL_CHANGE_LIMIT } from "./remoteView";
 import { createSyncLedger, type SyncLedger } from "./state";
 import { createMemoryProvider } from "./providers/memory";
 import { createWorkspaceEngineDeps, type LocalEntry } from "./workspaceFiles";
@@ -280,7 +281,9 @@ describe("changes 快路径：远端没变就不列树，本地改动照样推�
     });
     const local = new Map<string, Uint8Array>();
 
-    // 先把游标对齐到「现在」（模拟上一轮同步结束后记为 0 变更）。
+    // 上一轮（首次同步）列过树，账本里有了远端视图；游标对齐到「现在」。
+    await syncOnce({ provider, ledger, deps: makeDeps(local) });
+    const treesBefore = provider.treeCalls();
     const cursor = remote.currentCursor();
     const result = await syncOnceIncremental({
       provider,
@@ -289,7 +292,7 @@ describe("changes 快路径：远端没变就不列树，本地改动照样推�
       since: cursor,
     });
 
-    expect(provider.treeCalls()).toBe(0); // ★ 关键：没有列树
+    expect(provider.treeCalls()).toBe(treesBefore); // ★ 关键：没有列树
     expect(result.pushed).toBe(0);
 
     // 本地新增一篇：远端仍然没变，但这一篇必须上去。
@@ -808,59 +811,35 @@ describe("变更驱动：只按 changes 干活，不列整树", () => {
   });
 });
 
-describe("buildPartialTree：什么时候**不能**拼树", () => {
-  it("账本里有「物化过但没有远端标识」的条目 ⇒ 返回 null（否则会把本地文件当成远端删了）", () => {
-    const ledger = createSyncLedger({
-      baseUrl: "https://example.com",
-      notebookId: "nb",
-      cryptoMode: "none",
-      protocolVersion: 1,
-    });
-    ledger.files["notes/a.md"] = {
-      bid: 1,
-      localHash: "x",
-      remoteHash: null, // ← 正是这个状态让「拼树」不成立
-      rev: null,
-      imported: true,
-      syncedAt: 0,
-    };
-    const tree = buildPartialTree([{ path: "notes/b.md", hash: "b".repeat(64) }], ledger, idForPath);
-    expect(tree).toBeNull();
+describe("applyChanges：把变更盖到远端视图上", () => {
+  const view = { "notes/keep.md": { hash: "r1", rev: "1-a", size: 3 }, "notes/gone.md": { hash: "r2", rev: "1-b" } };
+  const pathOf = ({ path }: { path?: string }) => (path === undefined ? null : path.startsWith("..") ? ("unsafe" as const) : { path });
+
+  it("没变的条目原样留着；变了的换成新的；只有明说删了的才去掉", () => {
+    const next = applyChanges(
+      view,
+      [
+        { did: "1", op: "update", path: "notes/changed.md", hash: "r3" },
+        { did: "2", op: "delete", path: "notes/gone.md" },
+        // 自己推上去的那一条会再看见一次：同一版，修订号和大小不丢。
+        { did: "3", op: "update", path: "notes/keep.md", hash: "r1" },
+      ],
+      pathOf,
+    );
+    expect(next).toEqual({ "notes/keep.md": { hash: "r1", rev: "1-a", size: 3 }, "notes/changed.md": { hash: "r3", rev: null } });
+    expect(Object.keys(view)).toEqual(["notes/keep.md", "notes/gone.md"]);
   });
 
-  it("变更太多 ⇒ 返回 null（整树反而更便宜）", () => {
-    const ledger = createSyncLedger({
-      baseUrl: "https://example.com",
-      notebookId: "nb",
-      cryptoMode: "none",
-      protocolVersion: 1,
-    });
-    const changed = Array.from({ length: PARTIAL_CHANGE_LIMIT + 1 }, (_, index) => ({
-      path: "notes/n" + index + ".md",
-      hash: "a".repeat(64),
-    }));
-    expect(buildPartialTree(changed, ledger, idForPath)).toBeNull();
+  it("认不出 did / 更新没带内容标识 / 同一条两个结论 / 变更太多 ⇒ 返回 null，改列整棵树", () => {
+    expect(applyChanges(view, [{ did: "h:x", op: "update", hash: "r" }], pathOf)).toBeNull();
+    expect(applyChanges(view, [{ did: "1", op: "update", path: "a.md" }], pathOf)).toBeNull();
+    expect(applyChanges(view, [{ did: "1", op: "update", path: "a.md", hash: "r" }, { did: "1", op: "delete", path: "a.md" }], pathOf)).toBeNull();
+    const many = Array.from({ length: PARTIAL_CHANGE_LIMIT + 1 }, (_, index) => ({ did: `${index}`, op: "update" as const, path: `n${index}.md`, hash: "r" }));
+    expect(applyChanges(view, many, pathOf)).toBeNull();
+    expect(applyChanges(view, many.slice(1), pathOf)).not.toBeNull();
   });
 
-  it("拼出来的树里，没变的条目沿用账本的远端标识（这样 planPull 才不会误判删除）", () => {
-    const ledger = createSyncLedger({
-      baseUrl: "https://example.com",
-      notebookId: "nb",
-      cryptoMode: "none",
-      protocolVersion: 1,
-    });
-    ledger.files["notes/keep.md"] = {
-      bid: 1,
-      localHash: "l1",
-      remoteHash: "r1",
-      rev: "1-a",
-      imported: true,
-      syncedAt: 0,
-    };
-    const tree = buildPartialTree([{ path: "notes/changed.md", hash: "r2" }], ledger, idForPath);
-    expect(tree).not.toBeNull();
-    const byPath = new Map(tree!.entries.map((entry) => [entry.did, entry.hash]));
-    expect(byPath.get(idForPath("notes/keep.md"))).toBe("r1");
-    expect(byPath.get(idForPath("notes/changed.md"))).toBe("r2");
+  it("服务端给的路径不能用 ⇒ 跳过它，不写进视图", () => {
+    expect(applyChanges(view, [{ did: "1", op: "update", path: "../x.md", hash: "r" }], pathOf)).toEqual(view);
   });
 });

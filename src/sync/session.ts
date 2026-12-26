@@ -9,7 +9,7 @@
  * | --- | --- | --- |
  * | `workspaceFiles.ts` | 忽略过滤 + 哈希 + did | 不知道远端 |
  * | `opennote.ts` | `/v1/*` 的读写 | 不知道本地文件 |
- * | `engine.ts` | 三方 diff 与计划 | 不 import 文件系统 |
+ * | `engine.ts` | 取远端视图、算计划、执行、记账 | 不 import 文件系统 |
  * | `runner.ts` | 单飞 / 状态 / 去抖 | 不知道同步的内容 |
  *
  * 所以这个文件里**不该有判断逻辑** —— 一旦它开始「顺手处理一下」某种情况，
@@ -30,8 +30,9 @@
  * §5.1 把同步定成**旁路**；一个「配置说关、实际在跑」的实现会往用户没同意的地址发数据。
  */
 
-import type { CryptoMode } from "../../shared/contract";
-import { hasPendingLocalChanges, syncOnce, syncOnceIncremental, type RejectedPush, type SyncEngineDeps, type SyncOnceInput, type SyncOnceResult } from "./engine";
+import { commitRound } from "./commit";
+import { runRound, type RejectedPush, type SyncEngineDeps, type SyncOnceInput, type SyncOnceResult } from "./engine";
+import { hasPendingLocalChanges } from "./localScan";
 import { createPathMapSync, type PathMapSync } from "./pathMap";
 import { createIgnoreRules, type IgnoreRuleError, type IgnoreRules } from "./ignore";
 import { createSyncRunner, type SyncProgress, type SyncRunner, type SyncStatus } from "./runner";
@@ -42,9 +43,8 @@ import { withNotebookCheck } from "./notebookGone";
 import type { SyncLedger } from "./state";
 import type { WorkspaceSyncConfig } from "../data/workspaces";
 import type { HashCache } from "./hashCache";
-import { advanceCursor, cursorForLedger, type CursorStore } from "./cursor";
-import { createWorkspaceEngineDeps, openRemoteBytes, type SyncFileBackend } from "./workspaceFiles";
-import type { EngineLocalFile } from "./engine";
+import { cursorForLedger, type CursorStore } from "./cursor";
+import { createWorkspaceEngineDeps, type SyncFileBackend } from "./workspaceFiles";
 
 export interface SyncSessionOptions {
   config: WorkspaceSyncConfig;
@@ -281,10 +281,10 @@ export function createSyncSession(options: SyncSessionOptions): SyncSession {
         }
       }
       /*
-       * ★ 走**增量**：先问远端「自上轮以来变了吗」。
+       * ★ 先问远端「自上轮以来变了吗」，用变更更新账本里的远端视图。
        *
        * 游标来自站点存储（`cursor.ts`：它是设备属性，不能跟着笔记本目录走）。
-       * 没有游标，或账本被还原成了旧备份（版本号对不上）⇒ `since = null` ⇒ 引擎自动退化成全树比对（正确性优先）。
+       * 没有游标，或账本被还原成了旧备份（版本号对不上）⇒ `since = null` ⇒ 引擎列一次整棵树，换掉视图。
        */
       const since = options.cursorStore === undefined ? null : cursorForLedger(options.cursorStore, cursorKey, options.ledger);
       const base: SyncOnceInput = {
@@ -312,11 +312,11 @@ export function createSyncSession(options: SyncSessionOptions): SyncSession {
       if (pathMap !== null && (!pathMap.loaded || pendingUnknown.size > 0)) {
         forceFull = resolvesAny(await pathMap.refresh(), pendingUnknown);
       }
-      let result = forceFull ? await syncOnce(base) : await syncOnceIncremental({ ...base, since });
+      let result = await runRound({ ...base, since: forceFull ? null : since });
       rememberRejected(result);
       if (pathMap !== null && result.unknownDids.length > 0) {
         if (resolvesAny(await pathMap.refresh(), new Set(result.unknownDids))) {
-          const second = await syncOnce(base);
+          const second = await runRound(base);
           rememberRejected(second);
           result = mergeRounds(result, second);
         }
@@ -325,11 +325,13 @@ export function createSyncSession(options: SyncSessionOptions): SyncSession {
       if (pathMap !== null) {
         await pathMap.publish(Object.keys(options.ledger.files), [...(result.deletedPaths ?? []), ...(result.remoteDeletedPaths ?? [])]);
       }
-      // 只有真的拿到了游标才推进；拿不到就保持旧值 —— 下一轮会再问一次（安全方向）。
-      if (result.checkpoint !== null && options.cursorStore !== undefined) {
-        advanceCursor(options.cursorStore, cursorKey, options.ledger, result.checkpoint);
-      }
-      return result;
+      // 两遍都做完才提交一次：中途抛错的话游标停在原地，下一轮从同一批变更接着来。
+      return commitRound(result, {
+        provider: tracked.provider,
+        ledger: options.ledger,
+        log: deps.log,
+        ...(options.cursorStore === undefined ? {} : { cursor: { store: options.cursorStore, key: cursorKey } }),
+      });
     }),
     ...(options.onStatus === undefined ? {} : { onStatus: options.onStatus }),
     ...(options.onApplied === undefined ? {} : { onApplied: options.onApplied }),
@@ -396,27 +398,3 @@ export function mergeRounds(first: SyncOnceResult, second: SyncOnceResult): Sync
     ],
   };
 }
-
-/**
- * 拉取落地时要写进本地的字节。
- *
- * E2EE 下远端给的是密文，必须先解开再写盘 —— 而**解开这一步只有客户端能做**
- * （红线 3：`server/` 里没有任何解密函数）。明文模式下远端给的就是原文。
- *
- * 这个函数是给上层「拉取 → 写盘」那段用的；引擎本身拿到的是**已解开**的字节，
- * 因为它不该知道加密模式（`workspaceFiles.ts` 的模块头）。
- */
-export function bytesToWrite(options: {
-  cryptoMode: CryptoMode;
-  notebookKey?: Uint8Array;
-  notebookId: string;
-  did: string;
-  path: string;
-  remoteBytes: Uint8Array;
-}): Uint8Array {
-  const { remoteBytes, ...rest } = options;
-  return openRemoteBytes({ ...rest, bytes: remoteBytes });
-}
-
-/** 一个空的本地条目（`listLocal` 的返回形状），给上层做类型对齐用。 */
-export type { EngineLocalFile };

@@ -88,9 +88,6 @@ const LOCAL_ONLY_KEYS: readonly string[] = [
   "device_id",
 ];
 
-/** 全部受管字段名（诊断用）。 */
-const FORBIDDEN_PAYLOAD_KEYS: readonly string[] = [...FORBIDDEN_CREDENTIAL_KEYS, ...LOCAL_ONLY_KEYS];
-
 /** 这条元数据路径会不会参与同步？（`false` = 永不跨端。） */
 export function isSyncableMetaPath(path: string): boolean {
   const normalized = normalizePath(path);
@@ -168,9 +165,4 @@ export function assertSafeLocalMetaPayload(value: unknown, context: string): voi
     .map((item) => `${item.at}（字段 ${item.key}，${item.kind === "credential" ? "凭据材料" : "本机专属"}）`)
     .join("、");
   throw new Error(`${context} 里出现了不许落进笔记本目录的字段：${detail}`);
-}
-
-/** 诊断/文档用只读快照。 */
-export function forbiddenPayloadKeys(): readonly string[] {
-  return FORBIDDEN_PAYLOAD_KEYS;
 }

@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { idForPath, pathFromLegacyId } from "../../shared/paths";
 import { sha256HexForTests as sha256Hex } from "./crypto";
-import { PULL_BATCH_SIZE, PULL_SINGLE_BYTES, PUSH_BATCH_MIN } from "./engine";
+import { PULL_BATCH_SIZE, PULL_SINGLE_BYTES, PUSH_BATCH_MIN } from "./batching";
 import { enc, memoryDisk, openApp } from "./memoryDevice.test-helper";
 import { SyncProviderError, type ProviderPutInput, type ProviderPutOutcome, type SyncProvider } from "./provider-types";
 import { createMemoryProvider, type MemoryProvider } from "./providers/memory";

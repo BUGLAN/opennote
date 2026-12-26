@@ -15,13 +15,10 @@ import {
   SYNC_LEDGER_VERSION,
   SYNC_META_FILE,
   bidForPath,
-  buildDidIndex,
   createSyncLedger,
-  forgetPath,
   isSameRemote,
   readSyncLedger,
   renamePath,
-  renamePrefix,
   stripBaseUrlSlashes,
   writeSyncLedger,
   type SyncLedger,
@@ -274,60 +271,16 @@ describe("bid：改名不换身份", () => {
     expect(ledger.files["notes/old.md"]).toBeUndefined();
   });
 
-  it("renamePrefix 把整棵子树挪过去，各自的 bid 都保留", () => {
-    const ledger = newLedger();
-    const a = bidForPath(ledger, "old/a.md");
-    const b = bidForPath(ledger, "old/sub/b.md");
-    bidForPath(ledger, "other/c.md");
-
-    renamePrefix(ledger, "old", "new");
-
-    expect(ledger.bids["new/a.md"]).toBe(a);
-    expect(ledger.bids["new/sub/b.md"]).toBe(b);
-    expect(ledger.bids["other/c.md"]).toBeDefined();
-    expect(ledger.bids["old/a.md"]).toBeUndefined();
-  });
-
-  it("forgetPath 把 bid 与事实一起清掉（真正删干净时用）", () => {
-    const ledger = newLedger();
-    bidForPath(ledger, "notes/a.md");
-    ledger.files["notes/a.md"] = { bid: 1, localHash: null, remoteHash: null, rev: null, imported: true, syncedAt: 0 };
-    forgetPath(ledger, "notes/a.md");
-    expect(ledger.bids["notes/a.md"]).toBeUndefined();
-    expect(ledger.files["notes/a.md"]).toBeUndefined();
-  });
-
   it("nextBid 只增不减 —— 删掉再新建不会拿到同一个编号", () => {
     const ledger = newLedger();
     const first = bidForPath(ledger, "a.md");
-    forgetPath(ledger, "a.md");
+    delete ledger.bids["a.md"];
     const second = bidForPath(ledger, "a.md");
     expect(second).not.toBe(first);
     expect(second).toBeGreaterThan(first);
   });
 });
 
-describe("did ↔ path 反查（本机解密结果，不进持久化）", () => {
-  it("按已知路径现算 did，并给出反查表", () => {
-    const ledger = newLedger();
-    bidForPath(ledger, "notes/a.md");
-    bidForPath(ledger, "notes/b.md");
-    const { byPath, byDid } = buildDidIndex(ledger, (path) => `f:${path}`);
-    expect(byPath.get("notes/a.md")).toBe("f:notes/a.md");
-    expect(byDid.get("f:notes/a.md")).toBe("notes/a.md");
-  });
-
-  it("did 碰撞时保留先来的并**告警**，不静默覆盖", () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const ledger = newLedger();
-    bidForPath(ledger, "notes/a.md");
-    bidForPath(ledger, "notes/b.md");
-    // 故意让两个路径算出同一个 did（真实世界里只有 HMAC 撞了才会这样）。
-    const { byDid } = buildDidIndex(ledger, () => "f:same");
-    expect(byDid.size).toBe(1);
-    expect(warn).toHaveBeenCalled();
-  });
-});
 /* ============================================================================
    远端身份的判定（2026-10-22 的真机事故）
    ============================================================================ */
@@ -358,4 +311,3 @@ describe("★ 远端身份：尾部斜杠**不是**另一台服务器", () => {
     expect(isSameRemote({ ...remote, baseUrl: "https://a.com/opennote" }, { ...remote, baseUrl: "https://a.com/other" })).toBe(false);
   });
 });
-

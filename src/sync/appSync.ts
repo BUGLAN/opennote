@@ -1293,11 +1293,6 @@ export function bindWorkspaceToRemote(record: WorkspaceRecord, notebook: Noteboo
   });
 }
 
-/** 当前打开的笔记本的记录（设置页要知道「哪个是这台正在用的」）。 */
-export function currentWorkspaceRecord(): WorkspaceRecord | null {
-  return currentRecord;
-}
-
 /*
  * ★ 开发时这个模块**不许热替换**，改了就整页刷新。
  *

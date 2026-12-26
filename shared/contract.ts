@@ -65,12 +65,11 @@ export type CryptoMode = z.infer<typeof cryptoModeSchema>;
 export const DEFAULT_CRYPTO_MODE: CryptoMode = "none";
 
 /** 成员角色（§4.3 `memberships.role`）。 */
-export const roleSchema = z.enum(["owner", "editor", "viewer"]);
+const roleSchema = z.enum(["owner", "editor", "viewer"]);
 export type Role = z.infer<typeof roleSchema>;
 
 /** 设备平台（§4.3 `devices.platform`）。 */
-export const platformSchema = z.enum(["desktop", "android", "web"]);
-export type Platform = z.infer<typeof platformSchema>;
+const platformSchema = z.enum(["desktop", "android", "web"]);
 
 /**
  * 文档标识 `did` 的形状。
@@ -120,7 +119,7 @@ export const accountIdSchema = z.string().regex(/^[0-9a-f]{32}$/, "accountId 必
 export const notebookIdSchema = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, "notebookId 必须是 uuid");
 
 /** `deviceId`：客户端生成的 32 位十六进制（与 `src/sync/device.ts` 同一形状）。 */
-export const deviceIdSchema = z.string().regex(/^[0-9a-f]{32}$/, "deviceId 必须是 32 位小写十六进制");
+const deviceIdSchema = z.string().regex(/^[0-9a-f]{32}$/, "deviceId 必须是 32 位小写十六进制");
 
 /**
  * 检查点游标：**不透明字符串**，不是数字（§4.7 设计点 4）。
@@ -128,7 +127,7 @@ export const deviceIdSchema = z.string().regex(/^[0-9a-f]{32}$/, "deviceId 必�
  * CouchDB 2.0 起 update sequence 可以是任意 JSON，所以契约按字符串设计，
  * 客户端**不许**解析它、比较它、或假设它单调可加。
  */
-export const cursorSchema = z.string().min(1).max(1024);
+const cursorSchema = z.string().min(1).max(1024);
 
 /**
  * `PUT /v1/checkpoint` 的请求体。
@@ -145,14 +144,13 @@ export const checkpointRequestSchema = z
     platform: platformSchema.optional(),
   })
   .strict();
-export type CheckpointRequest = z.infer<typeof checkpointRequestSchema>;
 
 /** `sha256(...)` 或 `ehash` 的十六进制形态。 */
 export const contentIdSchema = z.string().regex(/^[0-9a-f]{64}$/, "内容标识必须是 64 位小写十六进制");
 
 /* ------------------------------------------------------------------ 账号 */
 
-export const quotaSchema = z.object({
+const quotaSchema = z.object({
   bytesUsed: z.number().int().nonnegative(),
   bytesLimit: z.number().int().nonnegative(),
   notebooks: z.number().int().nonnegative(),
@@ -161,15 +159,14 @@ export const quotaSchema = z.object({
 export type Quota = z.infer<typeof quotaSchema>;
 
 export const emailSchema = z.string().trim().min(3).max(254);
-export const passwordSchema = z.string().min(1).max(256);
-export const displayNameSchema = z.string().trim().max(80);
+const passwordSchema = z.string().min(1).max(256);
+const displayNameSchema = z.string().trim().max(80);
 
 /** 设备的操作系统（设备列表显示「macOS · 桌面端」用）。 */
-export const deviceOsSchema = z.enum(["macos", "windows", "linux", "android", "ios", "other"]);
-export type DeviceOs = z.infer<typeof deviceOsSchema>;
+const deviceOsSchema = z.enum(["macos", "windows", "linux", "android", "ios", "other"]);
 
 /** 登录时一并登记的设备信息。设备名在登录表单里就填好，不再出现「未命名设备」。 */
-export const deviceDescriptorSchema = z.object({
+const deviceDescriptorSchema = z.object({
   deviceId: deviceIdSchema,
   name: z.string().trim().min(1).max(120),
   platform: platformSchema,
@@ -184,7 +181,6 @@ export const loginRequestSchema = z.object({
   password: passwordSchema,
   device: deviceDescriptorSchema,
 });
-export type LoginRequest = z.infer<typeof loginRequestSchema>;
 
 /** `POST /v1/auth/setup`：零账号时建第一个管理员（网页初始化页用）。 */
 /** `POST /v1/auth/github/exchange`：GitHub 回调发的一次性码 + 客户端的 PKCE verifier。 */
@@ -209,7 +205,7 @@ export const kdfParamsSchema = z.object({
 export type KdfParams = z.infer<typeof kdfParamsSchema>;
 
 /** `GET /v1/me/encryption` */
-export const encryptionStateSchema = z.union([
+const encryptionStateSchema = z.union([
   z.object({ configured: z.literal(false) }),
   z.object({ configured: z.literal(true), wrappedEncRoot: z.string().min(1), kdf: kdfParamsSchema }),
 ]);
@@ -223,7 +219,7 @@ export const encryptionUpdateRequestSchema = z.object({
 });
 
 /** X25519 公钥：原始 32 字节的 base64url。 */
-export const pairingPublicKeySchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/, "公钥形状不对");
+const pairingPublicKeySchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/, "公钥形状不对");
 
 export const pairingCreateRequestSchema = z.object({ publicKey: pairingPublicKeySchema });
 export const pairingClaimRequestSchema = z.object({
@@ -239,12 +235,10 @@ export const setupRequestSchema = z.object({
   password: passwordSchema,
   displayName: displayNameSchema.optional(),
 });
-export type SetupRequest = z.infer<typeof setupRequestSchema>;
 
 /** `GET /v1/me`：当前登录的账号。 */
 /** 账号能用哪些方式登录：有没有密码，绑了哪个 GitHub（login，没绑是 null）。 */
-export const loginMethodsSchema = z.object({ password: z.boolean(), github: z.string().nullable() });
-export type LoginMethods = z.infer<typeof loginMethodsSchema>;
+const loginMethodsSchema = z.object({ password: z.boolean(), github: z.string().nullable() });
 
 export const meSchema = z.object({
   accountId: accountIdSchema,
@@ -258,21 +252,12 @@ export const meSchema = z.object({
 });
 export type Me = z.infer<typeof meSchema>;
 
-/** 登录 / 接受邀请成功：不透明令牌（明文只出现这一次）+ 账号。 */
-export const sessionResponseSchema = z.object({
-  token: z.string().min(16),
-  me: meSchema,
-});
-export type SessionResponse = z.infer<typeof sessionResponseSchema>;
-
 export const meUpdateRequestSchema = z.object({ displayName: displayNameSchema.nullable() });
-export type MeUpdateRequest = z.infer<typeof meUpdateRequestSchema>;
 
 export const passwordChangeRequestSchema = z.object({
   currentPassword: z.string().max(256),
   newPassword: passwordSchema,
 });
-export type PasswordChangeRequest = z.infer<typeof passwordChangeRequestSchema>;
 
 /** `GET /v1/auth/invites/:code`：`/join` 页显示的邀请内容。 */
 export const inviteInfoSchema = z.object({
@@ -283,30 +268,19 @@ export const inviteInfoSchema = z.object({
   /** 发邀请的人（显示名或邮箱）；CLI 发的是 null。 */
   invitedBy: z.string().nullable(),
 });
-export type InviteInfo = z.infer<typeof inviteInfoSchema>;
 
 export const inviteAcceptRequestSchema = z.object({
   email: emailSchema,
   password: passwordSchema,
   displayName: displayNameSchema.optional(),
 });
-export type InviteAcceptRequest = z.infer<typeof inviteAcceptRequestSchema>;
 
-export const passwordResetInfoSchema = z.object({ email: z.string().nullable() });
 export const passwordResetRequestSchema = z.object({ password: passwordSchema });
 
 /* ------------------------------------------------------------------ 设备 */
 
-/** 旧的设备登记接口（`POST /v1/devices`）。v2 起设备在登录时登记，这个接口只刷新信息。 */
-export const deviceRegisterRequestSchema = z.object({
-  deviceId: deviceIdSchema,
-  name: z.string().max(120).optional(),
-  platform: platformSchema,
-});
-export type DeviceRegisterRequest = z.infer<typeof deviceRegisterRequestSchema>;
-
 /** `GET /v1/me/devices` 的一行。`active = false` 表示已被移除（会话全部吊销）。 */
-export const deviceInfoSchema = z.object({
+const deviceInfoSchema = z.object({
   deviceId: deviceIdSchema,
   name: z.string().nullable(),
   platform: platformSchema.nullable(),
@@ -321,7 +295,7 @@ export type DeviceInfo = z.infer<typeof deviceInfoSchema>;
 
 /* ---------------------------------------------------------------- 笔记本 */
 
-export const notebookSummarySchema = z.object({
+const notebookSummarySchema = z.object({
   notebookId: notebookIdSchema,
   name: z.string().min(1).max(200),
   role: roleSchema,
@@ -339,32 +313,27 @@ export const notebookCreateRequestSchema = z.object({
    */
   cryptoMode: cryptoModeSchema.default(DEFAULT_CRYPTO_MODE),
 });
-export type NotebookCreateRequest = z.infer<typeof notebookCreateRequestSchema>;
 
 export const notebookInviteCreateRequestSchema = z.object({
   role: roleSchema.exclude(["owner"]),
   expiresInSeconds: z.number().int().positive().max(60 * 60 * 24 * 365).optional(),
   maxUses: z.number().int().positive().max(1000).optional(),
 });
-export type NotebookInviteCreateRequest = z.infer<typeof notebookInviteCreateRequestSchema>;
 
 /** 加入笔记本（§1.5：共享不需要用户名，owner 发一次性邀请码）。 */
 export const notebookJoinRequestSchema = z.object({ code: z.string().min(8).max(256) });
-export type NotebookJoinRequest = z.infer<typeof notebookJoinRequestSchema>;
 
 export const notebookJoinResponseSchema = z.object({
   notebookId: notebookIdSchema,
   role: roleSchema,
   cryptoMode: cryptoModeSchema,
 });
-export type NotebookJoinResponse = z.infer<typeof notebookJoinResponseSchema>;
 
 export const inviteCreatedResponseSchema = z.object({
   code: z.string().min(8).max(256),
   expiresAt: z.number().int().nonnegative().nullable(),
   maxUses: z.number().int().positive(),
 });
-export type InviteCreatedResponse = z.infer<typeof inviteCreatedResponseSchema>;
 
 /* ------------------------------------------------------------ 公开分享 */
 
@@ -425,7 +394,6 @@ export const treeEntrySchema = z
   .refine((entry) => Boolean(entry.hash) || Boolean(entry.ehash), {
     message: "tree 条目必须带 hash 或 ehash",
   });
-export type TreeEntry = z.infer<typeof treeEntrySchema>;
 
 /**
  * `GET /v1/tree` 的响应。
@@ -452,8 +420,7 @@ export const treeResponseSchema = z.object({
 });
 export type TreeResponse = z.infer<typeof treeResponseSchema>;
 
-export const changeOpSchema = z.enum(["add", "update", "delete"]);
-export type ChangeOp = z.infer<typeof changeOpSchema>;
+const changeOpSchema = z.enum(["add", "update", "delete"]);
 
 /**
  * `GET /v1/changes` 的响应。
@@ -515,13 +482,11 @@ export const filesBatchResponseSchema = z.object({
     }),
   ),
 });
-export type FilesBatchResponse = z.infer<typeof filesBatchResponseSchema>;
 
 /** `POST /v1/files` 的请求体。 */
 export const filesBatchRequestSchema = z.object({
   dids: z.array(didSchema).min(1).max(200),
 });
-export type FilesBatchRequest = z.infer<typeof filesBatchRequestSchema>;
 
 /**
  * `POST /v1/files` 一次请求的**整批原始字节上限**（base64 之前），也是服务端默认值。
@@ -538,7 +503,7 @@ export type FilesBatchRequest = z.infer<typeof filesBatchRequestSchema>;
 export const FILES_BATCH_MAX_BYTES = 8 * 1024 * 1024;
 
 /** `PUT /v1/files` 一次最多多少条。 */
-export const FILES_WRITE_MAX_ITEMS = 50;
+const FILES_WRITE_MAX_ITEMS = 50;
 
 /**
  * `PUT /v1/files` 的请求体：**一次写多条正文**。
@@ -582,14 +547,6 @@ export const filesWriteResponseSchema = z.object({
 });
 export type FilesWriteResponse = z.infer<typeof filesWriteResponseSchema>;
 
-/** `POST /v1/account/rotate` 之后旧 `authToken` **立即失效** —— 客户端要能给明确文案（§1.5 代价 2）。 */
-export const authErrorSchema = z.object({
-  error: z.string(),
-  /** `rotated` = 「此设备的密钥已被轮换，请导入新密钥」（与含糊的「登录失效」区分开）。 */
-  code: z.enum(["unauthorized", "rotated", "disabled", "not-found", "conflict", "quota", "bad-request", "too-many"]),
-});
-export type AuthError = z.infer<typeof authErrorSchema>;
-
 /* ------------------------------------------------------- 健康检查 / 闸门 */
 
 /**
@@ -624,7 +581,6 @@ export const syncInfoSchema = z.object({
   cryptoMode: cryptoModeSchema,
   createdAt: z.string().min(1),
 });
-export type SyncInfo = z.infer<typeof syncInfoSchema>;
 
 /* ------------------------------------------------------------ 客户端统计 */
 
@@ -645,7 +601,6 @@ export const clientStatsRequestSchema = z.object({
   pulls: z.number().int().nonnegative(),
   deletes: z.number().int().nonnegative(),
 });
-export type ClientStatsRequest = z.infer<typeof clientStatsRequestSchema>;
 
 /* -------------------------------------------------------------- 管理接口 */
 
@@ -676,7 +631,6 @@ export const adminServerInfoSchema = z.object({
   accountCount: z.number().int().nonnegative(),
   uptimeSeconds: z.number().nonnegative(),
 });
-export type AdminServerInfo = z.infer<typeof adminServerInfoSchema>;
 
 /* ---------------------------------------------------------------- 校验器 */
 

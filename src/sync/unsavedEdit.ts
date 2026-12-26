@@ -24,7 +24,7 @@ import type { ConflictKind } from "./conflicts";
 import type { SyncSession } from "./session";
 import { keepDiscarded } from "./resolution";
 import { clearPendingPush } from "./pendingPush";
-import { bidForPath, type SyncLedgerFile } from "./state";
+import { bidForPath, noteRemote, type SyncLedgerFile } from "./state";
 
 export interface KeepUnsavedEditOptions {
   /** 把账本写进磁盘并等它落完；写不进去要 reject。 */
@@ -130,6 +130,8 @@ async function locateOtherVersion(
       hash: diskId,
       baseHash: previous?.remoteHash ?? null,
     });
+    // 基线不动，远端视图要跟上：下一轮靠它认出远端就是这里记下的那一版。
+    noteRemote(session.ledger, path, "conflict" in result ? result.conflict.current : result);
     if (!("conflict" in result)) return { kind: "both-modified", remoteId: result.hash, base };
     const current = result.conflict.current;
     if (current?.hash !== diskId) await keepDiscarded(session, path, diskBytes);

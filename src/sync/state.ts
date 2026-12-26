@@ -48,8 +48,16 @@ import type { PendingPush } from "./pendingPush";
 /** 账本文件（`.opennote/sync.json`）。与 `.opennote/github.json`（旧的手动通道）**互相独立，绝不合并**。 */
 export const SYNC_META_FILE = joinPath(META_DIR, "sync.json");
 
-/** 账本 schema 版本；结构变了就 +1，并在 `readSyncLedger()` 里给旧版本一条迁移路径。 */
-export const SYNC_LEDGER_VERSION = 1;
+/**
+ * 账本 schema 版本；结构变了就 +1，并在 `readSyncLedger()` 里给旧版本一条迁移路径。
+ *
+ * - 1：没有 `remoteView`。读进来时其余字段原样带上，视图留空 ⇒ 首轮列一次整棵树补上，迁移就完成了。
+ * - 2：加上 `remoteView`。
+ */
+export const SYNC_LEDGER_VERSION = 2;
+
+/** 读得懂的旧版本。更早 / 更新的一律当成没有账本。 */
+const READABLE_VERSIONS: readonly unknown[] = [1, SYNC_LEDGER_VERSION];
 
 /** 一条路径的同步事实。 */
 export interface SyncLedgerFile {
@@ -74,7 +82,7 @@ export interface SyncLedgerFile {
    * **还没裁决**的冲突（引擎侧「只报不猜」的落地）。
    *
    * 为什么必须落在账本里（而不是只放在某一轮的返回值里）：
-   * - 「远端这轮没变化」时引擎**不跑 planPull**（`remoteUnchanged`），冲突就会从列表里消失；
+   * - 推送时撞上的冲突，下一轮的比对不一定判得出来；
    * - 用户还没来得及裁决，界面已经看不到它了 —— 一条冲突不该因为"下一轮没事发生"而蒸发。
    *
    * 只要它还在，引擎就**不推也不删**这条路径；用户裁决（`resolution.ts`）或冲突自然消解
@@ -86,8 +94,27 @@ export interface SyncLedgerFile {
     remoteId: string | null;
     /** 第一次/最近一次发现它的时间（毫秒）。 */
     at: number;
+    /** 这一对版本已经取来比过、不是「只差格式」：不用每一轮都再取一次远端正文。 */
+    formatChecked?: true;
   };
 }
+
+/** 远端一条路径现在是哪一版。 */
+export interface RemoteEntry {
+  hash: string;
+  /** provider 的修订标识；`null` = 不知道（变更里不带它）。 */
+  rev: string | null;
+  /** 大小（列树时带回来的）；下载分批用，没有就按小文件算。 */
+  size?: number;
+}
+
+/**
+ * 远端视图：远端**现在**有哪些路径、各是哪一版（见 `remoteView.ts`）。
+ *
+ * 与 `files` 的分工：`files[path].remoteHash` 是「上次两边一致时远端是哪一版」，这里是「远端此刻是哪一版」。
+ * 两者不同 = 有东西还没拉下来，或者正挂着冲突。
+ */
+export type RemoteView = Record<string, RemoteEntry>;
 
 export interface SyncLedgerRemote {
   /** 同步服务地址（不含尾部斜杠）。 */
@@ -120,6 +147,15 @@ export interface SyncLedger {
   bids: Record<string, number>;
   /** `path → 同步事实`。 */
   files: Record<string, SyncLedgerFile>;
+  /**
+   * 完整的远端视图。没有 = 不知道远端有什么（旧账本、上次树没列全），下一轮列整棵树。
+   *
+   * 三条规矩，保证它与 `files`、游标不错位（中途落盘、崩溃、单条失败都成立）：
+   * 1. 不比基线旧：凡是把远端某一版记进 `files`，同一步里就更新视图（`alignBaseline` / `dropBaseline`）；
+   * 2. 可以比基线新：一轮开头先换上新视图，之后逐条追上。中途断了，差的那些下一轮照样看得见；
+   * 3. 可以比游标新：从旧游标重问一遍变更，同一条再盖一次，结果不变。
+   */
+  remoteView?: RemoteView;
   /** `path → 已经发出去、还没确认的推送`（见 `pendingPush.ts`）；没有时整个字段不存在。 */
   pendingPushes?: Record<string, PendingPush>;
   /**
@@ -197,6 +233,20 @@ function readPendingDeletions(value: unknown): PendingDeletion[] {
   });
 }
 
+/** 远端视图：有一条形状不对就整份不要（当成没有，下一轮列整棵树），不拿残缺的视图去推断删除。 */
+function readRemoteView(value: unknown): RemoteView | undefined {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  for (const [path, entry] of Object.entries(value as Record<string, Partial<RemoteEntry> | null>)) {
+    if (typeof entry?.hash !== "string" || !(entry.rev === null || typeof entry.rev === "string")) return undefined;
+    try {
+      assertSafeRelative(path);
+    } catch {
+      return undefined;
+    }
+  }
+  return value as RemoteView;
+}
+
 /**
  * 读账本。文件不存在 / 读不动 / 不是合法 JSON / 版本不认识 → `null`。
  *
@@ -214,7 +264,7 @@ export async function readSyncLedger(target: FileSystemBackend): Promise<SyncLed
   }
   try {
     const parsed = JSON.parse(raw) as Partial<SyncLedger>;
-    if (parsed.version !== SYNC_LEDGER_VERSION) return null;
+    if (!READABLE_VERSIONS.includes(parsed.version)) return null;
     if (!parsed.remote || typeof parsed.remote !== "object") return null;
     const remote = parsed.remote as Partial<SyncLedgerRemote>;
     if (typeof remote.baseUrl !== "string" || typeof remote.notebookId !== "string") return null;
@@ -222,6 +272,7 @@ export async function readSyncLedger(target: FileSystemBackend): Promise<SyncLed
     if (!parsed.bids || typeof parsed.bids !== "object") return null;
     if (!parsed.files || typeof parsed.files !== "object") return null;
     const pendingDeletions = readPendingDeletions(parsed.pendingDeletions);
+    const remoteView = parsed.version === SYNC_LEDGER_VERSION ? readRemoteView(parsed.remoteView) : undefined;
     return {
       version: SYNC_LEDGER_VERSION,
       remote: {
@@ -233,6 +284,7 @@ export async function readSyncLedger(target: FileSystemBackend): Promise<SyncLed
       nextBid: typeof parsed.nextBid === "number" && parsed.nextBid > 0 ? parsed.nextBid : 1,
       bids: parsed.bids as Record<string, number>,
       files: parsed.files as Record<string, SyncLedgerFile>,
+      ...(remoteView === undefined ? {} : { remoteView }),
       ...(parsed.pendingPushes === undefined ? {} : { pendingPushes: parsed.pendingPushes }),
       ...(typeof parsed.cursorVersion === "string" ? { cursorVersion: parsed.cursorVersion } : {}),
       ...(pendingDeletions.length > 0 ? { pendingDeletions } : {}),
@@ -262,12 +314,7 @@ export async function writeSyncLedger(target: FileSystemBackend, ledger: SyncLed
 
 /* ------------------------------------------------------------- bid 的分配 */
 
-/**
- * 取这条路径的 bid；没有就分配一个（**同一路径的 bid 一旦分配就固定**）。
- *
- * 改名的正确用法：`const bid = bidForPath(ledger, oldPath); removePath(ledger, oldPath);
- * setPath(ledger, newPath, bid)`（见 `renamePath`）。
- */
+/** 取这条路径的 bid；没有就分配一个（**同一路径的 bid 一旦分配就固定**）。 */
 export function bidForPath(ledger: SyncLedger, path: string): number {
   const existing = ledger.bids[path];
   if (typeof existing === "number") return existing;
@@ -287,47 +334,42 @@ export function renamePath(ledger: SyncLedger, from: string, to: string): void {
   if (file !== undefined) ledger.files[to] = file;
 }
 
-/** 从账本里彻底去掉一条（用户真的删了它，且删除已被远端确认）。 */
-export function forgetPath(ledger: SyncLedger, path: string): void {
-  delete ledger.bids[path];
-  delete ledger.files[path];
-}
+/* ------------------------------------------------------- 基线与远端视图 */
 
-/** 目录改名/删除：把所有落在它下面的路径一并挪动（`bid` 各自保留）。 */
-export function renamePrefix(ledger: SyncLedger, fromPrefix: string, toPrefix: string): void {
-  const prefix = fromPrefix.endsWith("/") ? fromPrefix : `${fromPrefix}/`;
-  const target = toPrefix.endsWith("/") ? toPrefix : `${toPrefix}/`;
-  for (const path of Object.keys(ledger.bids)) {
-    if (!path.startsWith(prefix)) continue;
-    const rest = path.slice(prefix.length);
-    renamePath(ledger, path, `${target}${rest}`);
+/** 刚从远端得知这条路径现在是哪一版（`null` = 没有了）。还没有视图时不记：半份视图比没有更危险。 */
+export function noteRemote(ledger: SyncLedger, path: string, entry: { hash: string; rev: string | null } | null): void {
+  const view = ledger.remoteView;
+  if (view === undefined) return;
+  if (entry === null) {
+    delete view[path];
+    return;
   }
+  const known = view[path];
+  view[path] = known?.hash === entry.hash
+    ? { ...known, rev: entry.rev ?? known.rev }
+    : { hash: entry.hash, rev: entry.rev };
 }
 
-/* --------------------------------------------------------- did ↔ path 反查 */
-
-/**
- * 把 `path → bid` 投影成 provider 需要的 `path → did`，并给出 `did → path` 反查表。
- *
- * `didOf(path)` 由调用方给（明文模式 = `idForPath`；E2EE = 用 `idKey` 算 HMAC）。
- * **引擎不反解 did** —— 反查表是这里现算的，所以它天然只含本机认识的路径，
- * 不会因为服务端多给了一个 did 就把一个陌生路径写到盘上。
- */
-export function buildDidIndex(
+/** 两边对上了：本机这一版与远端这一版配成一对，记成新的基线。冲突标记随之去掉。 */
+export function alignBaseline(
   ledger: SyncLedger,
-  didOf: (path: string) => string,
-): { byPath: Map<string, string>; byDid: Map<string, string> } {
-  const byPath = new Map<string, string>();
-  const byDid = new Map<string, string>();
-  for (const path of Object.keys(ledger.bids)) {
-    const did = didOf(path);
-    byPath.set(path, did);
-    // did 碰撞（理论上 HMAC 撞了）：保留先来的，并如实告警而不是静默覆盖。
-    if (byDid.has(did) && byDid.get(did) !== path) {
-      console.warn("[opennote] did 碰撞：两个路径算出同一个标识", byDid.get(did), path);
-      continue;
-    }
-    byDid.set(did, path);
-  }
-  return { byPath, byDid };
+  path: string,
+  sides: { localHash: string; remote: { hash: string; rev: string | null } },
+  syncedAt: number,
+): void {
+  ledger.files[path] = {
+    bid: ledger.files[path]?.bid ?? bidForPath(ledger, path),
+    localHash: sides.localHash,
+    remoteHash: sides.remote.hash,
+    rev: sides.remote.rev,
+    imported: true,
+    syncedAt,
+  };
+  noteRemote(ledger, path, sides.remote);
+}
+
+/** 两边都没有这一条了：基线去掉（`bid` 保留）。 */
+export function dropBaseline(ledger: SyncLedger, path: string): void {
+  delete ledger.files[path];
+  noteRemote(ledger, path, null);
 }

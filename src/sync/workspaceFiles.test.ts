@@ -14,9 +14,8 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import { createIgnoreRules } from "./ignore";
-import { createWorkspaceEngineDeps, openRemoteBytes, selectSyncableEntries, type LocalEntry, type SyncFileBackend } from "./workspaceFiles";
+import { createWorkspaceEngineDeps, selectSyncableEntries, type LocalEntry, type SyncFileBackend } from "./workspaceFiles";
 import { deriveNotebookKey, toHex } from "./accountKey";
-import { sealContent, notebookKeysFrom } from "./crypto";
 import { sha256 } from "@noble/hashes/sha2.js";
 
 const NOTEBOOK = "11111111-2222-4333-8444-555555555555";
@@ -233,32 +232,6 @@ describe("写盘 / 删盘前先核对：盘上已经不是预期的那一版就�
     expect(await deps.removeLocal("没有.md", await deps.hashOf(enc("旧")))).toEqual({ applied: true });
     expect(backend.written).toEqual([]);
     expect(backend.removed).toEqual([]);
-  });
-});
-
-/* ============================================================================
-   远端内容的打开
-   ============================================================================ */
-
-describe("§3.9 · 远端来的内容：明文直通，E2EE 要解开", () => {
-  it("明文模式直接返回原字节", () => {
-    const bytes = enc("# 远端");
-    expect(openRemoteBytes({ cryptoMode: "none", notebookId: NOTEBOOK, did: "f:x", path: "notes/a.md", bytes })).toBe(bytes);
-  });
-
-  it("E2EE 模式解出原文", () => {
-    const keys = notebookKeysFrom(NOTEBOOK_KEY);
-    const sealed = sealContent(keys, NOTEBOOK, "notes/a.md", enc("# 远端"));
-    const opened = openRemoteBytes({ cryptoMode: "user-key", notebookKey: NOTEBOOK_KEY, notebookId: NOTEBOOK, did: sealed.did, path: "notes/a.md", bytes: sealed.bytes });
-    expect(new TextDecoder().decode(opened)).toBe("# 远端");
-  });
-
-  it("★ E2EE 且 did 与路径对不上 ⇒ 抛（映射过期，而不是静默写错内容）", () => {
-    const keys = notebookKeysFrom(NOTEBOOK_KEY);
-    const sealed = sealContent(keys, NOTEBOOK, "notes/a.md", enc("# 远端"));
-    expect(() =>
-      openRemoteBytes({ cryptoMode: "user-key", notebookKey: NOTEBOOK_KEY, notebookId: NOTEBOOK, did: sealed.did, path: "notes/b.md", bytes: sealed.bytes }),
-    ).toThrow(/对不上/);
   });
 });
 
