@@ -14,6 +14,11 @@
   --radius: 8px;
   --radius-lg: 14px;
   --measure: 46rem; /* editor column width, user adjustable */
+  /* 正文栏左右留白。栏宽（--measure / 拖出来的 --measure-override）是**含留白**的宽度，
+     留白从宽度里扣，不写成 .cm-content 的内边距：CodeMirror 画多行选区时左缘取的是
+     .cm-content 的外框，有内边距的话色块会比文字多伸出去一截。 */
+  --column-inset: 10px; /* 栏宽里每侧扣掉的留白 */
+  --column-edge: 24px; /* 正文栏占满主栏时，每侧至少留出的空白 */
   --doc-fs: 16.5px; /* document font size, user adjustable */
   --doc-lh: 1.78;
 
@@ -277,4 +282,18 @@
 }
 [data-width="full"] {
   --measure: 100%;
+}
+
+/* 正文实际排版宽度：编辑器的 .cm-content 与阅读视图的 .reading 共用这一条。 */
+:root {
+  --column-w: min(
+    var(--measure-override, var(--measure)) - 2 * var(--column-inset),
+    100% - 2 * var(--column-edge)
+  );
+}
+
+@media (max-width: 820px), (pointer: coarse) {
+  :root {
+    --column-edge: 16px;
+  }
 }

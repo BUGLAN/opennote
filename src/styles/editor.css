@@ -9,7 +9,8 @@
 }
 
 .cm-editor .cm-line {
-  padding-left: 2px;
+  --line-start: 2px;
+  padding-left: var(--line-start);
   padding-right: 2px;
 }
 
@@ -63,7 +64,7 @@
   content: attr(data-placeholder);
   position: absolute;
   top: 56px;
-  left: 12px;
+  left: 2px;
   color: var(--ink-3);
   font-family: var(--font-doc);
   font-size: var(--doc-fs);
@@ -260,19 +261,33 @@
 
 /* ---- blockquote -------------------------------------------------------- */
 .cm-content .cm-line.md-quote {
+  --line-start: 14px;
+  position: relative;
   border-left: 2px solid var(--rule-strong);
-  padding-left: 14px;
   color: var(--ink-2);
 }
 
+/*
+ * 选区色块从栏的左边画起，这里用纸色把引用的缩进盖住，色块看上去就从文字开始。
+ * `-1` 夹在选区层（`-2`）和正文之间；代码块的同一条见 `.md-code-line` 的 `background`。
+ */
+.cm-content .cm-line.md-quote:not(.md-code-line)::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: -1;
+  width: var(--line-start);
+  background: var(--paper);
+}
+
 .cm-content .cm-line.md-quote-2 {
+  --line-start: 26px;
   margin-left: 0;
-  padding-left: 26px;
   border-left-width: 2px;
 }
 
 .cm-content .cm-line.md-quote-3 {
-  padding-left: 38px;
+  --line-start: 38px;
 }
 
 /* ---- code blocks ------------------------------------------------------- */
@@ -287,11 +302,12 @@
  * 所以代码块底色必须 `< -2` 才落在选区层底下。
  */
 .cm-content .cm-line.md-code-line {
+  --line-start: 14px;
   position: relative;
-  background: none;
+  /* 只盖左侧缩进那一条，让选区色块从代码文字开始；整行的底色在 `::after`。 */
+  background: linear-gradient(var(--code-bg), var(--code-bg)) 0 0 / var(--line-start) 100% no-repeat;
   border-left: 2px solid var(--accent-line);
   border-right: 1px solid var(--rule);
-  padding-left: 14px;
   padding-right: 14px;
   font-family: var(--font-mono);
   font-size: 0.86em;

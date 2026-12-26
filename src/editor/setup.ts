@@ -20,6 +20,7 @@ import { markdownSupport } from "./markdown";
 import { linkClickHandler, mediaHandlers } from "./media";
 import { editorSettingsField, type EditorSettings } from "./settings";
 import { editorTheme } from "./theme";
+import "./selectionEdges";
 import { unwrapKeymap } from "./unwrap";
 
 export interface EditorHooks {

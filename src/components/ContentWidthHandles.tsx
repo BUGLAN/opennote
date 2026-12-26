@@ -45,6 +45,17 @@ function findColumn(main: HTMLElement): HTMLElement | null {
 }
 
 /**
+ * 含留白的栏宽盒子：`.cm-content` / `.reading` 的外框只到文字，两侧的 `--column-inset`
+ * 已经从宽度里扣掉了（见 tokens.css）。预设、持久化值、把手位置说的都是含留白的宽度，
+ * 所以凡是量正文栏都经过这里。
+ */
+function columnBox(column: HTMLElement): { left: number; right: number; width: number } {
+  const inset = Number.parseFloat(getComputedStyle(column).getPropertyValue("--column-inset"));
+  const rect = column.getBoundingClientRect();
+  return { left: rect.left - inset, right: rect.right + inset, width: rect.width + inset * 2 };
+}
+
+/**
  * 正文栏左右两侧的宽度拖拽条。
  *
  * 为什么不用 `setPointerCapture`：指针拖快一点就会离开那 22px 的命中区，捕获一旦丢了
@@ -76,7 +87,7 @@ export function ContentWidthHandles({ enabled, preset, activeId, locked, onWidth
     const root = rootRef.current;
     if (!root) return;
     const rootRect = root.getBoundingClientRect();
-    const columnRect = column.getBoundingClientRect();
+    const columnRect = columnBox(column);
     const offsets = {
       left: Math.max(0, Math.round(columnRect.left - rootRect.left)),
       right: Math.max(0, Math.round(rootRect.right - columnRect.right)),
@@ -90,7 +101,7 @@ export function ContentWidthHandles({ enabled, preset, activeId, locked, onWidth
   /** 读当前布局下的可拖范围：最小值 = 当前栏宽预设（超过可用宽度时就是可用宽度）。 */
   const readBounds = useCallback((column: HTMLElement): ContentWidthBounds => {
     const scroller = column.parentElement;
-    const containerWidth = scroller?.clientWidth ?? column.getBoundingClientRect().width;
+    const containerWidth = scroller?.clientWidth ?? columnBox(column).width;
     const rootStyle = getComputedStyle(document.documentElement);
     const rootFontSize = Number.parseFloat(rootStyle.fontSize) || 16;
     // `--measure` 是栏宽预设的「真源」。自定义宽度只落在 `--measure-override` 上，
@@ -112,8 +123,7 @@ export function ContentWidthHandles({ enabled, preset, activeId, locked, onWidth
       root.removeAttribute("data-ready");
       return null;
     }
-    const rect = column.getBoundingClientRect();
-    if (rect.width < 1 || rect.height < 1) {
+    if (column.offsetWidth < 1 || column.offsetHeight < 1) {
       root.removeAttribute("data-ready");
       return null;
     }
@@ -127,12 +137,12 @@ export function ContentWidthHandles({ enabled, preset, activeId, locked, onWidth
     const stored = presetRef.current === "full" ? null : readContentWidthPreference(presetRef.current);
     if (stored !== null && !root.hasAttribute("data-dragging")) {
       const clamped = clampContentWidth(stored, bounds);
-      if (Math.abs(clamped - column.getBoundingClientRect().width) > 1) applyContentWidthOverride(clamped);
+      if (Math.abs(clamped - columnBox(column).width) > 1) applyContentWidthOverride(clamped);
     }
     const canResize = bounds.max - bounds.min >= CONTENT_WIDTH_MIN_RANGE;
     root.toggleAttribute("data-disabled", !canResize);
     setAvailable(canResize);
-    const now = clampContentWidth(rect.width, bounds);
+    const now = clampContentWidth(columnBox(column).width, bounds);
     setA11y((prev) =>
       prev && prev.min === bounds.min && prev.max === bounds.max && prev.now === now
         ? prev
@@ -233,7 +243,7 @@ export function ContentWidthHandles({ enabled, preset, activeId, locked, onWidth
       writeContentWidthPreference(next, presetRef.current);
       const measured = measure();
       if (measured) {
-        setA11y({ min: measured.bounds.min, max: measured.bounds.max, now: Math.round(measured.column.getBoundingClientRect().width) });
+        setA11y({ min: measured.bounds.min, max: measured.bounds.max, now: Math.round(columnBox(measured.column).width) });
       }
       onWidthChange?.();
     },
@@ -264,7 +274,7 @@ export function ContentWidthHandles({ enabled, preset, activeId, locked, onWidth
     event.preventDefault();
     event.stopPropagation();
 
-    const startWidth = clampContentWidth(column.getBoundingClientRect().width, bounds);
+    const startWidth = clampContentWidth(columnBox(column).width, bounds);
     const startOffsets = { ...offsetsRef.current };
     const startX = event.clientX;
     const pointerId = event.pointerId;
@@ -329,7 +339,7 @@ export function ContentWidthHandles({ enabled, preset, activeId, locked, onWidth
           setA11y({
             min: measured.bounds.min,
             max: measured.bounds.max,
-            now: Math.round(measured.column.getBoundingClientRect().width),
+            now: Math.round(columnBox(measured.column).width),
           });
         }
         onWidthChange?.();
@@ -365,7 +375,7 @@ export function ContentWidthHandles({ enabled, preset, activeId, locked, onWidth
       setA11y({
         min: measured.bounds.min,
         max: measured.bounds.max,
-        now: Math.round(measured.column.getBoundingClientRect().width),
+        now: Math.round(columnBox(measured.column).width),
       });
     }
     onWidthChange?.();
@@ -375,7 +385,7 @@ export function ContentWidthHandles({ enabled, preset, activeId, locked, onWidth
     const geometry = measure();
     if (!geometry) return;
     const { column, bounds } = geometry;
-    const current = clampContentWidth(column.getBoundingClientRect().width, bounds);
+    const current = clampContentWidth(columnBox(column).width, bounds);
     if (key === "Home") return commit(bounds.min, bounds);
     if (key === "End") return commit(bounds.max, bounds);
     commit(contentWidthForKey(current, key, side, bounds, shift), bounds);

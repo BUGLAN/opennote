@@ -1331,8 +1331,8 @@ mark.hit {
 }
 
 /*
- * 命中区 22px：**16px 在正文外侧 + 6px 压在正文的内边距里**（.cm-content 左右各有
- * 10px padding，字形从 padding 之后才开始）。这样鼠标扫到正文边缘时就能摸到把手，
+ * 命中区 22px：**16px 在正文栏外侧 + 6px 压在正文栏的留白里**（栏宽每侧含 10px 留白，
+ * 见 --column-inset，字形从留白之后才开始）。这样鼠标扫到正文边缘时就能摸到把手，
  * 又不会盖住任何文字。留白最少 28px（见 lib/contentWidth.ts 的 CONTENT_WIDTH_SAFE_EDGE
  * = 16 外侧 + 10 滚动条 + 2 余量），所以拖到最宽时把手也不会压住滚动条。
  */
@@ -1761,11 +1761,10 @@ mark.hit {
 }
 
 .reading {
-  width: 100%;
-  /* 与编辑器的 .cm-content 同一套：拖过正文宽度就跟随 --measure-override。 */
-  max-width: var(--measure-override, var(--measure));
+  /* 与编辑器的 .cm-content 同一套宽度；2px 对应 .cm-line 的左右内边距，上锁解锁文字不跳。 */
+  width: var(--column-w);
   margin: 0 auto;
-  padding: 56px 10px 30vh;
+  padding: 56px 2px 30vh;
   outline: none;
 }
 
@@ -4313,10 +4312,6 @@ mark.hit {
 @media (max-width: 820px), (pointer: coarse) {
   .reading-scroll {
     overflow-x: hidden;
-  }
-
-  .reading {
-    padding-inline: 16px;
   }
 
   .reading table {

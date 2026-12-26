@@ -5,7 +5,7 @@ description: Opennote 是一套「纸与墨」的写作界面 —— 暖白纸�
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 这份 front-matter 是机器可读的「令牌契约」。
-# 取值一律来自 src/styles/tokens.css（唯一产地，全文 58 个自定义属性）。
+# 取值一律来自 src/styles/tokens.css（唯一产地，全文 61 个自定义属性）。
 # colors 一节列出**默认组合**（素笺 paper × 朱砂 seal）的实际取值；
 # 其余 4 套调色板 × 3 套强调色的完整取值见正文 §Colors。
 # 写代码时请引用 {token.name}，不要抄这里的字面值。
@@ -220,7 +220,7 @@ components:
     desktop: "-webkit-app-region: no-drag（它不在 .sidebar__head 里，那条「子元素自动 no-drag」管不到）"
   content-resize:
     scope: ".main 上的绝对定位层，只有左右两条 22px 命中区可交互（pointer-events: none 的容器）"
-    horizontal: "贴正文栏左右边缘：left/right 由 ContentWidthHandles 量出的 --content-handle-left/right 决定（正文在 .cm-scroller 里居中，滚动条宽度只有量才准）；命中区 = 16px 外侧 + 6px 压进 .cm-content 的 10px 内边距"
+    horizontal: "贴正文栏左右边缘：left/right 由 ContentWidthHandles 量出的 --content-handle-left/right 决定（正文在 .cm-scroller 里居中，滚动条宽度只有量才准）；命中区 = 16px 外侧 + 6px 压进栏宽里的 10px 留白（--column-inset）"
     visual: "2px × 64px 的竖线（::before），默认 opacity 0，hover / focus-visible / 拖动中淡入；拖动侧 --accent，另一侧隐藏"
     cursor: "col-resize；拖动期间 :root 挂 .is-resizing-content（全页 col-resize + user-select: none）"
     hidden: "没有正文、拖不动（可用宽度 ≤ 预设，例如满幅）、≤820px、hover: none / pointer: coarse 时整条不显示"
@@ -804,7 +804,7 @@ components:
 > 它不是灵感板，是**约束清单** —— 里面的每条规则都能在代码里核对，违反它的代码应当返工。
 >
 > **三条读法**：
-> 1. **令牌只有一个产地**：`src/styles/tokens.css`（58 个自定义属性）。写样式一律 `var(--token)`，**不抄字面值**。
+> 1. **令牌只有一个产地**：`src/styles/tokens.css`（61 个自定义属性）。写样式一律 `var(--token)`，**不抄字面值**。
 > 2. **新界面只由既有零件拼装**。拼不出来 = 设计走偏了，不是「加个新组件」的理由。
 > 3. **拿不准时，先翻 §Known Gaps**：那里列着本项目**已知的历史偏差**；新代码**不许**再跟着学。
 >
@@ -1057,10 +1057,14 @@ font-variation-settings: "SOFT" 40, "WONK" 1;
 - `--measure` 是正文的最大宽度，默认 `46rem`，用户可切 `38rem`（窄）/ `46rem`（标准）/ `56rem`（宽）/ `100%`（满幅）。
 - **拖拽调宽**：正文栏左右边缘各有一条拖拽条（`components/ContentWidthHandles.tsx`）。拖出来的宽度写在
   `--measure-override`（**不覆盖 `--measure`**，预设仍是默认值的真源），消费方写
-  `max-width: var(--measure-override, var(--measure))`；持久化在独立的 localStorage 键
+  `width: var(--column-w)`；持久化在独立的 localStorage 键
   `opennote.contentWidth.v1`，记录「宽度 + 当时的栏宽预设」，换预设即作废。双击 / `Home` 清除覆盖值回到预设。
   可拖范围：`[预设宽度, min(编辑器可用宽度, 视口宽度) − 28px×2]`（28 = 16 命中区 + 10 滚动条 + 2 余量），
   见 `lib/contentWidth.ts` 的 `contentWidthBounds()`。
+- **左右留白从栏宽里扣，不写成内边距**：`--measure` / `--measure-override` 说的是含留白的栏宽，正文实际宽度是
+  `--column-w = min(栏宽 − 2 × --column-inset, 100% − 2 × --column-edge)`，`.cm-content` 与 `.reading` 共用。
+  `.cm-content` 一有左右内边距，多行选区的色块就会比文字多伸出去一截（CodeMirror 按它的外框画左缘）。
+  `ContentWidthHandles` 量正文栏一律经 `columnBox()` 换回含留白的宽度。
 - 阅读区默认居中（`.clip__prose { max-width: var(--measure); margin: 0 auto }`）。
 - 正文行高 `--doc-lh` 默认 `1.78`（用户可调），**比一般 UI 的 1.6 松得多** —— 这是「一张纸」的感觉来源之一，不要为了「更紧凑」把它收窄。
 
@@ -1070,6 +1074,9 @@ font-variation-settings: "SOFT" 40, "WONK" 1;
 | --- | --- | --- |
 | `--sidebar-w` | 268px | 展开态侧栏的**默认**宽度。用户在右边框拖拽后由 `applyUi()` 写成内联值（夹取 200–520px）。≤820px 变 `min(84vw, 320px)` 浮层 |
 | `--measure-override` | 无（缺省） | **正文宽度拖拽**的结果，内联写在 `:root` 上；缺省时正文走 `--measure` 预设。窄屏 / 触摸设备上被 `app.css` 强制 `unset`，退回默认版式 |
+| `--column-inset` | 10px | 栏宽里每侧扣掉的留白（窗口够宽时） |
+| `--column-edge` | 24px | 正文栏占满主栏时每侧至少留出的空白；≤820px / 触屏 16px，打印时等于 `--column-inset` |
+| `--column-w` | 由上面几项算出 | 正文实际排版宽度，`.cm-content` 与 `.reading` 的 `width` |
 | `--outline-w` | 232px | 大纲面板（常驻列）。≤1080px 变 `min(84vw, 320px)` 抽屉，不占正文宽度 |
 | `--tabbar-h` | 40px | 标签栏高度。**侧栏头部也是它**（`height: var(--tabbar-h)`），两条底边线连成一条 |
 | `--statusbar-h` | 30px | **底行两条底栏共用的高度**：`.statusbar` 与侧栏脚注 `.sidebar__foot`。两条底边线靠它连成一条（顶行靠 `--tabbar-h`，同一个原则的上下镜像）。内容多时**按底栏自身宽度**分档隐藏信息项（`@container statusbar`，见 §Responsive · 状态栏降级），按钮一颗都不许被裁 |
@@ -1454,7 +1461,7 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 | --- | --- | --- |
 | 文档面 | `&` → `color: var(--ink)` / `fontSize: var(--doc-fs)` / 背景透明 | 编辑器不自己上底色，露给 `.editor-host` 的 `--paper` |
 | 滚动与排版 | `.cm-scroller` → `fontFamily: var(--font-doc)` / `lineHeight: var(--doc-lh)` | 正文的字体与行高从这里进编辑器 |
-| 正文栏 | `.cm-content` → `maxWidth: var(--measure)` / `margin: 0 auto` | 栏宽 = 用户设置 |
+| 正文栏 | `.cm-content` → `width: var(--column-w)` / `margin: 0 auto` | 栏宽 = 用户设置，减去两侧留白；**左右不能写内边距** |
 | 光标 | `.cm-cursor` → `borderLeft: 2px solid var(--accent)` / `borderRadius: 1px` / `transform: translateY(var(--caret-shift))` | 光标是强调色，2px，高度等于所在行文字的字体盒。汉字由系统字体补字，墨迹在字体盒里的位置随系统变化，所以 `--caret-shift` 由 `src/editor/caret.ts` 按当前字体现量（占光标自身高度的百分比，各级标题都成立），不写死。图片比文字高，它的 widget 用一个空行内元素（`.md-caret-strut`）量出这一行的字体盒，光标停在图片旁边也与文字同高 |
 | 选区（失焦 / 原生） | `.cm-selectionBackground, .cm-content ::selection` → `var(--sel)` | 只管编辑器**没有焦点**时的选区（含浏览器原生 `::selection`）；聚焦态那条故意不在这里，见下 |
 | 选区（聚焦） | **不在这个文件里**，落在 `editor.css` 的 `.cm-selectionLayer .cm-selectionBackground` | 见下「聚焦选区的两条硬约束」 |
@@ -1466,13 +1473,13 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 | 语法高亮 | 全部走 `HighlightStyle` 的 **class 名**（`tok-keyword` 等），颜色定义在 `prose.css` | **不要在 `theme.ts` 里写颜色** —— 高亮颜色只有 `prose.css` 一处产地，编辑器与导出 HTML 因此永远一致 |
 | 空文档提示 | `contentAttributes: { "data-placeholder": "开始写下这一刻…" }`，由 `editor.css` 的 `::before` 绘制 | |
 
-**这个文件里仅有的非令牌值**：`.cm-content { padding: "56px 10px 45vh" }`、`.cm-gutters { fontSize: "11px" }`、`.cm-panels` / `.cm-tooltip` 的 `fontSize: "13px"`、`.cm-searchMatch { borderRadius: "2px" }`、`zIndex: "30"`。改这些之前先确认没有对应令牌。
+**这个文件里仅有的非令牌值**：`.cm-content { padding: "56px 0 45vh" }`、`.cm-gutters { fontSize: "11px" }`、`.cm-panels` / `.cm-tooltip` 的 `fontSize: "13px"`、`.cm-searchMatch { borderRadius: "2px" }`、`zIndex: "30"`。改这些之前先确认没有对应令牌。
 
 **选区与行底色的三条硬约束**（踩过坑的，改 CodeMirror 样式前必读）：
 
 1. **聚焦态的选区规则不能写在 `theme.ts` 里，要在 `editor.css` 用 6 个类压过 CodeMirror 自己的 baseTheme。** CM 用 5 个类（`.ͼ2.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground`）画它自己的固定色（浅色 `#d7d4f0` / 深色 `#233`），而本应用的主题是 CSS 变量驱动、CM 这边**永远被当成 light** —— 于是夜读主题里也会出现那块淡紫，浅色字压在上面几乎看不清。`EditorView.theme()` 里既写不出 `&light` / `&dark`（会抛 `RangeError: Unsupported selector`），特异度也压不过它。现在这条落在 `editor.css`：`.editor-host .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground`，颜色交回 `--sel`（跟着主题与强调色走）。
 2. **那条规则的颜色必须落成不透明的**：先 `background-color: var(--paper)`，再用 `linear-gradient(var(--sel), var(--sel))` 把半透明的 `--sel` 叠上去。原因有两个：`--sel` 是 rgba，而选区矩形**彼此紧挨**；同时每个矩形还要用 `padding-block: 4px 2px`（配 `margin-block: -4px -2px` 抵消占位）上下撑开 6px，好覆盖从字体盒上沿冒出去的汉字墨迹 —— 矩形一重叠，半透明色就会叠出 6px 的深色接缝。撑开量 6px 仍小于最小行间空隙（行高下限 1.4 ⇒ 空 6.8px），不会吃掉下一行。
-3. **给 CM 的行加不透明底色时，必须画在负 `z-index` 的伪元素上。** `.cm-selectionLayer` 在 `.cm-content` **下面**，行自己带不透明底就会把选区高亮整块盖住（选中代码块里的字会**看不见**；失焦时反而看得见，因为那是浏览器原生 `::selection`，画在底色之上）。所以 `.md-code-line` 的 `--code-bg` 落在 `::after { position: absolute; inset: 0; z-index: -1; border-radius: inherit }` 上 —— 用 `::after` 是因为 `::before` 被 `.md-code-first[data-lang]` 的语言标签占用了，`border-radius: inherit` 让首/末行的 8px 圆角照旧。
+3. **给 CM 的行加不透明底色时，必须画在负 `z-index` 的伪元素上。** `.cm-selectionLayer` 在 `.cm-content` **下面**，行自己带不透明底就会把选区高亮整块盖住（选中代码块里的字会**看不见**；失焦时反而看得见，因为那是浏览器原生 `::selection`，画在底色之上）。所以 `.md-code-line` 的 `--code-bg` 落在 `::after { position: absolute; inset: 0; z-index: -1; border-radius: inherit }` 上 —— 用 `::after` 是因为 `::before` 被 `.md-code-first[data-lang]` 的语言标签占用了，`border-radius: inherit` 让首/末行的 8px 圆角照旧。引用和代码块左侧的缩进（`--line-start`）反过来要盖住选区，让色块从文字开始：代码块用行自己的 `background` 只铺这一条，引用用 `z-index: -1` 的 `::before`（行背景留给里层竖线）。整块色块的左右边由 `editor/selectionEdges.ts` 固定在普通段落的文字边缘。
 
 ---
 
@@ -1583,7 +1590,7 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 
 1. **令牌只有一个产地**：`src/styles/tokens.css`。调色板写在 `[data-theme="…"]` 区块里，强调色写在 `[data-accent="…"]` 区块里，暗色档用 `[data-theme="night"][data-accent="…"]` 组合选择器覆盖。
 2. **CSS 里不判断「现在是哪个主题」**。除了 `tokens.css` 的调色板定义区与 `base.css` 里两处 `[data-theme="night"], [data-theme="ink"] body::before { mix-blend-mode: overlay }`，**任何地方都不许**出现 `[data-theme=…]` 选择器来改变某个组件的样式。要「在暗色下不一样」，唯一的办法是**加一个令牌**，让它在两套调色板里有不同取值。
-3. **新增令牌的默认答案是「0 个」**。想加一个颜色 / 间距 / 字号令牌时，先证明现有的 58 个表达不了它。现有系统的做法是 `color-mix()` 混色，而不是加第 59 个令牌。
+3. **新增令牌的默认答案是「0 个」**。想加一个颜色 / 间距 / 字号令牌时，先证明现有的 61 个表达不了它。现有系统的做法是 `color-mix()` 混色，而不是加第 62 个令牌。
 4. **主题只换值，不换结构**：任何组件在两套主题下的盒子模型、圆角、间距、字号必须完全一致。
 5. **强调色是独立维度**：不要写「主按钮是朱砂色的」，要写「主按钮底是 `--accent`」。也不要在 JS 里判断 `accent === "seal"` 来改样式。
 6. **`tokens.css` 有一份跨端拷贝，构建期整份复制 + sha256 门禁**：`extension/build.mjs` 把 `src/styles/tokens.css` **逐字节**复制到 `extension/src/styles/tokens.css` 与 `extension/dist/styles/tokens.css`，并比对哈希；不一致就报错。内容脚本的 Shadow DOM 也由构建期注入同一份内容（只把 `:root` 机械改写成 `:host`）。
@@ -1602,7 +1609,7 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 
 ### Do · 该做
 
-- **所有颜色、间距、圆角、字号、时长都写 `var(--token)`**。写样式时先把 `tokens.css` 的 58 个名字过一遍，几乎总能找到对应的。
+- **所有颜色、间距、圆角、字号、时长都写 `var(--token)`**。写样式时先把 `tokens.css` 的 61 个名字过一遍，几乎总能找到对应的。
 - **新界面先用既有类名拼**：`.dialog` / `.setting` / `.segmented` / `.switch` / `.swatch` / `.cmd` / `.tree__row` / `.choice` / `.toast` / `.statusbar__item` / `.empty` / `.menu` / `.field` / `.btn` / `.icon-btn` / `kbd`。拼不出来再谈新类名，且新类名必须**只由既有令牌**构成。
 - **需要「淡一点 / 深一点」时用 `color-mix()`** 混两个既有令牌，不要写 rgba、不要加令牌。
 - **列表行统一走 `.tree__row` 的手感**（高度 / 内边距 / hover / `is-active` / 省略号三件套）。
@@ -1701,7 +1708,7 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 
 | 顺序 | 位置 | 是什么 |
 | --- | --- | --- |
-| 1 | `src/styles/tokens.css` | **令牌唯一产地**（58 个自定义属性）。有分歧时以它为准 |
+| 1 | `src/styles/tokens.css` | **令牌唯一产地**（61 个自定义属性）。有分歧时以它为准 |
 | 2 | `src/styles/base.css` | 重置、公共 chrome（`.btn` / `.icon-btn` / `.field` / `kbd` / `.seal` / `.muted` / `.truncate` / `.sr-only`）、4 个进场景动画、全局 `:focus-visible`、滚动条、启动页、存储提示 |
 | 3 | `src/styles/app.css` | 应用外壳、侧栏、文件树、标签栏、状态栏、大纲、空态、浮层、对话框、命令面板、设置、菜单、toast、收件箱、拖放 |
 | 4 | `src/styles/prose.css` | 正文排版（**被编辑器 / 剪藏预览 / 导出 HTML / 打印共用**）+ `@media print` |
@@ -1892,7 +1899,7 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 
 | 文件 | 承载的事实 |
 | --- | --- |
-| `src/styles/tokens.css` | 58 个令牌的全部取值：布局常量、间距、动效、字体栈、字号、5 套调色板、4 套强调色、`[data-font]` / `[data-width]` 预设 |
+| `src/styles/tokens.css` | 61 个令牌的全部取值：布局常量、间距、动效、字体栈、字号、5 套调色板、4 套强调色、`[data-font]` / `[data-width]` 预设 |
 | `src/styles/base.css` | 重置、公共 chrome 类、`:focus-visible`、4 个进场景动画、`prefers-reduced-motion` 降级、滚动条、纸张颗粒、启动页 |
 | `src/styles/app.css` | 应用外壳与全部界面组件（§Components 的出处） |
 | `src/styles/prose.css` | 正文排版 + `@media print` |

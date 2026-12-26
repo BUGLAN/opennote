@@ -469,6 +469,11 @@
 
 /* ============================ print ==================================== */
 @media print {
+  /* 纸张自己有页边距，只留栏宽里的那一份。 */
+  :root {
+    --column-edge: var(--column-inset);
+  }
+
   body {
     overflow: visible;
     background: #fff;

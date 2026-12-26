@@ -24,11 +24,10 @@ const baseTheme = EditorView.theme({
     overscrollBehavior: "contain",
   },
   ".cm-content": {
-    // 用户拖过正文宽度后走 --measure-override；没拖过就还是栏宽预设（--measure）。
-    maxWidth: "var(--measure-override, var(--measure))",
-    width: "100%",
+    // 栏宽减去两侧留白（见 tokens.css）。左右不能写内边距：多行选区的左缘按这个盒子的外框画。
+    width: "var(--column-w)",
     margin: "0 auto",
-    padding: "56px 10px 45vh",
+    padding: "56px 0 45vh",
     caretColor: "var(--accent)",
     flexGrow: "0",
     flexShrink: "0",
