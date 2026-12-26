@@ -34,7 +34,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import type { CryptoMode } from "../../shared/contract";
 import { normalizeNfc, normalizePath } from "../../shared/paths";
 import { decryptContent, didForPath, didForPlainPath, ehashOf, encryptContent, notebookKeysFrom, openContent, type NotebookKeys } from "./crypto";
-import type { EngineLocalFile, SyncEngineDeps } from "./engine";
+import type { EngineLocalFile, LocalChanged, SyncEngineDeps } from "./engine";
 import type { HashCache } from "./hashCache";
 import { shouldSkipEntry, type IgnoreRules } from "./ignore";
 import { toHex } from "./accountKey";
@@ -54,6 +54,18 @@ export interface LocalEntry {
   mtimeMs?: number;
 }
 
+/** 对单个文件的读写。 */
+export interface SyncFileAccess {
+  read(path: string): Promise<Uint8Array>;
+  write(path: string, bytes: Uint8Array): Promise<void>;
+  remove(path: string): Promise<void>;
+  /**
+   * 文件元数据（**可选**）。给了才能让「拉取落地后」的那一条也进哈希缓存 ——
+   * 否则刚拉下来的文件下一轮会被当成「本地改了」再读一遍重算哈希。
+   */
+  stat?(path: string): Promise<{ size: number; mtimeMs: number } | null>;
+}
+
 /**
  * 这一层需要的文件系统能力。
  *
@@ -61,7 +73,7 @@ export interface LocalEntry {
  * （node 用 `readdir`、FSA 用 handle、OPFS 用另一套），
  * 而**同步相关的逻辑只有过滤与哈希** —— 那才是这里值得测的部分。
  */
-export interface SyncFileBackend {
+export interface SyncFileBackend extends SyncFileAccess {
   /** 列出工作区里**全部**条目（含被忽略的；过滤是本层的事）。 */
   list(): Promise<LocalEntry[]>;
   /**
@@ -71,14 +83,11 @@ export interface SyncFileBackend {
    * 后者绝不允许推断删除。没给（测试替身 / 老适配器）= 这一轮扫全了。
    */
   listWithIssues?(): Promise<{ entries: LocalEntry[]; unreadable: { path: string; message: string }[] }>;
-  read(path: string): Promise<Uint8Array>;
-  write(path: string, bytes: Uint8Array): Promise<void>;
-  remove(path: string): Promise<void>;
   /**
-   * 文件元数据（**可选**）。给了才能让「拉取落地后」的那一条也进哈希缓存 ——
-   * 否则刚拉下来的文件下一轮会被当成「本地改了」再读一遍重算哈希。
+   * 占住这条路径再执行 `run`：「核对磁盘 + 写」期间应用自己的保存插不进来。
+   * 没给（测试替身：没有别人会同时写）= 直接执行。
    */
-  stat?(path: string): Promise<{ size: number; mtimeMs: number } | null>;
+  exclusive?<T>(path: string, run: (files: SyncFileAccess) => Promise<T>): Promise<T>;
 }
 
 export interface WorkspaceEngineOptions {
@@ -104,6 +113,12 @@ export interface WorkspaceEngineOptions {
    */
   hashCache?: HashCache;
   log?: SyncEngineDeps["log"];
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.byteLength !== b.byteLength) return false;
+  for (let index = 0; index < a.byteLength; index += 1) if (a[index] !== b[index]) return false;
+  return true;
 }
 
 /** 规范化 + 过滤：给出「这个工作区里**该同步**的文件」。 */
@@ -158,6 +173,33 @@ export function createWorkspaceEngineDeps(options: WorkspaceEngineOptions): Sync
 
   /** 缓存（可能是 `undefined` = 调用方没开）。 */
   const cache: HashCache | undefined = options.hashCache;
+
+  const exclusive = <T>(path: string, run: (files: SyncFileAccess) => Promise<T>): Promise<T> =>
+    options.backend.exclusive === undefined ? run(options.backend) : options.backend.exclusive(path, run);
+
+  /** 磁盘上**此刻**的内容标识；没有这个文件 = `null`。不走哈希缓存：这是覆盖用户文件前的最后一道核对。 */
+  const currentHash = async (files: SyncFileAccess, path: string): Promise<string | null> => {
+    const present = files.stat === undefined
+      ? (await options.backend.list()).some((entry) => !entry.isDir && normalizePath(entry.path) === path)
+      : (await files.stat(path)) !== null;
+    return present ? hashOf(await files.read(path)) : null;
+  };
+
+  /**
+   * 刚写下去的那一条进哈希缓存，免得下一轮再读一遍。
+   *
+   * 先取元数据、再读回来比对字节：应用以外的程序可能紧接着又写了一次，那时元数据是**它那一版**的，
+   * 配上我们的哈希就等于告诉下一轮扫描「没变过」，那次修改永远不会被推送。对不上（或读不到）就不缓存。
+   */
+  const cacheWritten = async (files: SyncFileAccess, path: string, bytes: Uint8Array, hash: string): Promise<void> => {
+    if (cache === undefined) return;
+    delete cache.entries[path];
+    const stats = await files.stat?.(path).catch(() => null);
+    if (!stats || stats.size !== bytes.byteLength) return;
+    const onDisk = await files.read(path).catch(() => null);
+    if (onDisk === null || !sameBytes(onDisk, bytes)) return;
+    cache.entries[path] = { size: stats.size, mtimeMs: stats.mtimeMs, hash };
+  };
 
   /** 过滤 + 算哈希（`listLocal` 与 `listLocalDetailed` 共用这一份，别写两遍）。 */
   const hashEntries = async (entries: LocalEntry[]): Promise<EngineLocalFile[]> => {
@@ -215,25 +257,6 @@ export function createWorkspaceEngineDeps(options: WorkspaceEngineOptions): Sync
           },
         }),
     hashOf,
-    // 拉取落地后的基线：读**磁盘上的原始字节**再哈希（与 `listLocal` 同一基准）。
-    // E2EE 下等价于 ehash(明文) —— 与远端树里的 ehash 一致（见 engine 的说明）。
-    hashOfLocal: async (path) => {
-      const normalized = normalizeNfc(normalizePath(path));
-      const raw = await options.backend.read(normalized);
-      const hash = await hashOf(raw);
-      /*
-       * 拉取落地之后顺手把缓存写成「磁盘上的事实」。
-       *
-       * 不写会怎样：下一轮 `listLocal()` 缓存里没有这一条（或还是旧 size/mtime），
-       * 于是刚拉下来的每一个文件都要重读一遍 —— 500 篇的第一次同步会白读 500 次。
-       */
-      if (cache !== undefined) {
-        const stats = await options.backend.stat?.(normalized).catch(() => null);
-        if (stats) cache.entries[normalized] = { size: stats.size, mtimeMs: stats.mtimeMs, hash };
-        else delete cache.entries[normalized];
-      }
-      return hash;
-    },
     didOf,
     knownPaths: options.knownPaths,
     /*
@@ -271,20 +294,33 @@ export function createWorkspaceEngineDeps(options: WorkspaceEngineOptions): Sync
       if (!keys) return raw;
       return encryptContent(keys, didOf(normalized), options.notebookId, raw);
     },
-    writeLocal: async (path, bytes) => {
+    writeLocal: async (path, bytes, expected) => {
       const normalized = normalizeNfc(normalizePath(path));
-      if (!keys) {
-        await options.backend.write(normalized, bytes);
-        return;
-      }
       // 解不开就**抛**（绝不要把密文当明文写到盘上 —— 那会把笔记静默变成乱码）。
-      const plain = decryptContent(keys, didOf(normalized), options.notebookId, bytes);
-      await options.backend.write(normalized, plain);
+      const plain = keys ? decryptContent(keys, didOf(normalized), options.notebookId, bytes) : bytes;
+      const hash = await hashOf(plain);
+      return exclusive(normalized, async (files) => {
+        const current = await currentHash(files, normalized);
+        // 盘上已经是要写的那一份：不用写，也不算冲突。
+        if (current === hash) return { applied: true, hash };
+        if (current !== expected) return { applied: false, currentHash: current } satisfies LocalChanged;
+        await files.write(normalized, plain);
+        await cacheWritten(files, normalized, plain, hash);
+        return { applied: true, hash };
+      });
     },
-    removeLocal: async (path) => {
+    removeLocal: async (path, expected) => {
       const normalized = normalizeNfc(normalizePath(path));
-      delete cache?.entries[normalized];
-      await options.backend.remove(normalized);
+      return exclusive(normalized, async (files) => {
+        const current = await currentHash(files, normalized);
+        // 已经没有了：要的就是这个结果。
+        if (current !== null) {
+          if (current !== expected) return { applied: false, currentHash: current } satisfies LocalChanged;
+          await files.remove(normalized);
+        }
+        delete cache?.entries[normalized];
+        return { applied: true };
+      });
     },
     ...(options.log === undefined ? {} : { log: options.log }),
   };

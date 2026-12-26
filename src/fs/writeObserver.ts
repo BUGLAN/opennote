@@ -25,8 +25,14 @@
  * 尤其重要的一条：**账本落盘（`.opennote/sync.json`）走的是同一个后端**。
  * 在这里过滤就等于把 `.opennote/` 的排除规则复制一份到 fs 层 ——
  * 复制出来的表迟早与 `ignore.ts` 漂移。
+ *
+ * ## 写入按路径排队
+ *
+ * 同一条路径的写入一个接一个做（`pathQueue.ts`）。需要「先核对磁盘、再写」的地方
+ * （同步落盘、编辑器保存）用 `withPathExclusive` 把两步并成一步。
  */
 
+import { PathQueue } from "./pathQueue";
 import type { EntryInfo, FileSystemBackend } from "./types";
 import { reportWorkspaceWrite } from "./writeLog";
 
@@ -54,7 +60,8 @@ export function observeWrites(backend: FileSystemBackend, options: WriteObserver
     }
   };
 
-  const wrapped: FileSystemBackend = {
+  /** 会报告、但**不排队**的那一份：只交给已经占住路径的调用方（`withPathExclusive`）。 */
+  const direct: FileSystemBackend = {
     kind: backend.kind,
     label: backend.label,
     canWrite: backend.canWrite,
@@ -96,7 +103,49 @@ export function observeWrites(backend: FileSystemBackend, options: WriteObserver
       report([from, to], true);
     },
   };
+
+  const queue = new PathQueue();
+  const wrapped: FileSystemBackend = {
+    ...direct,
+    writeText: (relPath, text) => queue.run([relPath], () => direct.writeText(relPath, text)),
+    writeBytes: (relPath, data) => queue.run([relPath], () => direct.writeBytes(relPath, data)),
+    remove: (relPath, removeOptions) => queue.run([relPath], () => direct.remove(relPath, removeOptions)),
+    move: (from, to) => queue.run([from, to], () => direct.move(from, to)),
+  };
+  exclusives.set(wrapped, { queue, direct });
   return markObserved(wrapped);
+}
+
+/** 每个后端的写入队列，以及占住路径之后该用哪个对象去写。 */
+const exclusives = new WeakMap<FileSystemBackend, { queue: PathQueue; direct: FileSystemBackend }>();
+
+/**
+ * 占住 `paths` 再执行 `run`：期间同一个后端上对这些路径的写入都排在后面。
+ *
+ * ```ts
+ * await withPathExclusive(backend, [path], async (files) => {
+ *   if (await changedSince(files, path)) return false;
+ *   await files.writeBytes(path, bytes);
+ *   return true;
+ * });
+ * ```
+ *
+ * ⚠️ `run` 里读写这些路径**必须用传进来的 `files`**：用外面那个 `backend` 写会排到自己后面，永远等不到。
+ *
+ * 没经过 `observeWrites` 的后端也能用，只是它自己的写方法不排队，只有都走本函数的调用方之间互斥。
+ */
+export function withPathExclusive<T>(
+  backend: FileSystemBackend,
+  paths: readonly string[],
+  run: (files: FileSystemBackend) => Promise<T>,
+): Promise<T> {
+  let entry = exclusives.get(backend);
+  if (entry === undefined) {
+    entry = { queue: new PathQueue(), direct: backend };
+    exclusives.set(backend, entry);
+  }
+  const { queue, direct } = entry;
+  return queue.run(paths, () => run(direct));
 }
 
 /**

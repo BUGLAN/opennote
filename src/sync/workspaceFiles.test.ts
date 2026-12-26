@@ -194,8 +194,8 @@ describe("透传与路径规范化", () => {
   it("`readLocal` / `writeLocal` / `removeLocal` 都先规范化路径", async () => {
     const { backend, deps } = depsFor({ "notes/a.md": "# A" });
     await deps.readLocal("./notes/a.md");
-    await deps.writeLocal("notes/./b.md", enc("# B"));
-    await deps.removeLocal("notes/./a.md");
+    await deps.writeLocal("notes/./b.md", enc("# B"), null);
+    await deps.removeLocal("notes/./a.md", await deps.hashOf(enc("# A")));
     expect(backend.written).toEqual(["notes/b.md"]);
     expect(backend.removed).toEqual(["notes/a.md"]);
   });
@@ -207,6 +207,32 @@ describe("透传与路径规范化", () => {
     const withLog = createWorkspaceEngineDeps({ backend: memoryBackend({}), rules: createIgnoreRules(""), cryptoMode: "none", notebookId: NOTEBOOK, knownPaths: async () => [], log });
     withLog.log?.("tree", { count: 1 });
     expect(log).toHaveBeenCalledOnce();
+  });
+});
+
+/* ============================================================================
+   写盘 / 删盘前的核对
+   ============================================================================ */
+
+describe("写盘 / 删盘前先核对：盘上已经不是预期的那一版就不动", () => {
+  it("内容变了 / 冒出来了 / 不见了 ⇒ 一个字节都不写，返回盘上此刻的标识", async () => {
+    const { backend, deps } = depsFor({ "改过.md": "用户刚写的", "新建.md": "用户新建的" });
+    const planned = await deps.hashOf(enc("扫描时的"));
+
+    expect(await deps.writeLocal("改过.md", enc("远端"), planned)).toEqual({ applied: false, currentHash: await deps.hashOf(enc("用户刚写的")) });
+    expect(await deps.writeLocal("新建.md", enc("远端"), null)).toEqual({ applied: false, currentHash: await deps.hashOf(enc("用户新建的")) });
+    expect(await deps.writeLocal("删了.md", enc("远端"), planned)).toEqual({ applied: false, currentHash: null });
+    expect(await deps.removeLocal("改过.md", planned)).toEqual({ applied: false, currentHash: await deps.hashOf(enc("用户刚写的")) });
+    expect(backend.written).toEqual([]);
+    expect(backend.removed).toEqual([]);
+  });
+
+  it("盘上已经是想要的结果 ⇒ 不重写、不重删，也不算冲突", async () => {
+    const { backend, deps } = depsFor({ "a.md": "远端" });
+    expect(await deps.writeLocal("a.md", enc("远端"), await deps.hashOf(enc("旧")))).toEqual({ applied: true, hash: await deps.hashOf(enc("远端")) });
+    expect(await deps.removeLocal("没有.md", await deps.hashOf(enc("旧")))).toEqual({ applied: true });
+    expect(backend.written).toEqual([]);
+    expect(backend.removed).toEqual([]);
   });
 });
 
@@ -289,7 +315,10 @@ describe("★★ E2EE：`readLocal` 必须给出**密文**、`writeLocal` 必须
     const { backend, deps } = e2eeDeps();
     const sealed = await deps.readLocal("notes/a.md");
     // 模拟「从远端拉下来这一条，写回它对应的路径」。
-    await deps.writeLocal("notes/a.md", sealed);
+    await backend.write("notes/a.md", enc("旧的一版"));
+    const written = await deps.writeLocal("notes/a.md", sealed, await deps.hashOf(enc("旧的一版")));
+    // 基线必须是明文的标识（与 `listLocal` 同一基准），不是密文的。
+    expect(written).toEqual({ applied: true, hash: await deps.hashOf(enc(PLAINTEXT)) });
     expect(new TextDecoder().decode(await backend.read("notes/a.md"))).toBe(PLAINTEXT);
   });
 
@@ -304,7 +333,7 @@ describe("★★ E2EE：`readLocal` 必须给出**密文**、`writeLocal` 必须
      */
     const { backend, deps } = e2eeDeps();
     const sealed = await deps.readLocal("notes/a.md");
-    await expect(deps.writeLocal("notes/b.md", sealed)).rejects.toThrow(/别的路径/);
+    await expect(deps.writeLocal("notes/b.md", sealed, null)).rejects.toThrow(/别的路径/);
     await expect(backend.read("notes/b.md")).rejects.toThrow();
   });
 
@@ -314,7 +343,7 @@ describe("★★ E2EE：`readLocal` 必须给出**密文**、`writeLocal` 必须
      * 打开却是乱码，而且原来的内容已经被覆盖了。
      */
     const { backend, deps } = e2eeDeps();
-    await expect(deps.writeLocal("notes/c.md", new Uint8Array(80).fill(9))).rejects.toThrow(/解不开/);
+    await expect(deps.writeLocal("notes/c.md", new Uint8Array(80).fill(9), null)).rejects.toThrow(/解不开/);
     // 而且没有留下半个文件。
     await expect(backend.read("notes/c.md")).rejects.toThrow();
   });

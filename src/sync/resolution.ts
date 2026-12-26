@@ -89,11 +89,17 @@ export async function previewConflict(session: SyncSession, path: string): Promi
     formattingOnly: local !== null && remoteText !== null && isSameUpToFormatting(local, remoteText),
   };
 }
+function changedMeanwhile(path: string): ResolutionOutcome {
+  return { path, ok: false, error: "这一篇刚刚又保存过，没有覆盖。请重新对比后再选。" };
+}
+
 /** 「采用远端」：远端那一份覆盖本地，基线对齐远端（与引擎拉取同一形状）。 */
 export async function resolveConflictWithRemote(session: SyncSession, path: string): Promise<ResolutionOutcome> {
   const blocked = caseFoldCollisionError(session, path);
   if (blocked !== null) return blocked;
   const did = session.deps.didOf(path);
+  // 先记下本机这一份，再去取远端：取的途中用户又保存了的话，下面写盘 / 删盘时对不上，就不动它。
+  const expected = (await session.deps.listLocal()).find((item) => item.path === path)?.hash ?? null;
   const remote = await session.provider.read(did);
   if (remote === null) {
     /*
@@ -102,15 +108,17 @@ export async function resolveConflictWithRemote(session: SyncSession, path: stri
      * 以前这里「如实失败」—— 而引擎因为 `pendingConflict` 挡着这条路径，
      * 「立即同步」也不会再处理它，用户就永远解不开。
      */
-    await session.deps.removeLocal(path);
+    const removed = await session.deps.removeLocal(path, expected);
+    if (!removed.applied) return changedMeanwhile(path);
     delete session.ledger.files[path];
     return { path, ok: true };
   }
-  // 与引擎拉取同一约定：writeLocal 负责 E2EE 解密；基线用 hashOfLocal（磁盘字节）。
-  await session.deps.writeLocal(path, remote.bytes);
+  // 与引擎拉取同一约定：writeLocal 负责核对本机、E2EE 解密，并返回该记的基线。
+  const written = await session.deps.writeLocal(path, remote.bytes, expected);
+  if (!written.applied) return changedMeanwhile(path);
   session.ledger.files[path] = {
     bid: allocateBid(session, path),
-    localHash: await session.deps.hashOfLocal(path),
+    localHash: written.hash,
     remoteHash: remote.hash,
     rev: remote.rev,
     imported: true,

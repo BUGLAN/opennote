@@ -77,7 +77,7 @@ import { activeWorkspaceRecord, resolveBackend, setActiveWorkspace, type Workspa
  * 所以「有字节落盘」这件事在那一层统一报告，而不是在四个产地各加一行。
  * 见 `src/fs/writeLog.ts` 模块头（含本次缺陷的完整证据链）。
  */
-import { observeWrites } from "../fs/writeObserver";
+import { observeWrites, withPathExclusive } from "../fs/writeObserver";
 import { reportUnknownWorkspaceWrite, reportWorkspaceWrite } from "../fs/writeLog";
 
 /* ============================================================================
@@ -1400,14 +1400,15 @@ async function flushNote(id: Id): Promise<void> {
     return;
   }
   const prior = pendingWrites.get(id);
-  const write = (prior?.catch(() => undefined) ?? Promise.resolve()).then(async () => {
+  const write = (prior?.catch(() => undefined) ?? Promise.resolve()).then(() => withPathExclusive(target, [id], async (files) => {
+    // 核对磁盘和写入占住同一条路径：同步要写这一篇时排在后面，不会夹在中间被这里盖掉。
     const record = fileStates.get(id);
-    const current = await target.stat(id).catch(() => null);
+    const current = await files.stat(id).catch(() => null);
     // 读盘的两个理由（I2：元数据只决定要不要读，判定看字节）：
     //   1. 没有记录 —— 缺账 = 先读再定，绝不静默覆盖（旧 trash/restore 缺口的病根）；
     //   2. stat 与记录不符 —— 磁盘可能被别人动过。
     if (!record || (current && (current.mtimeMs !== record.stat.mtimeMs || current.size !== record.stat.size))) {
-      const onDisk = await target.readText(id).catch(() => null);
+      const onDisk = await files.readText(id).catch(() => null);
       if (onDisk !== null) {
         // buffer 取**最新**的内存正文：判定与留前像都不能用过期的快照。
         const latest = libraryStore.get().notes[id] ?? libraryStore.get().trash[id];
@@ -1430,16 +1431,16 @@ async function flushNote(id: Id): Promise<void> {
     // 必须在 writeText **之前**捕获「这次写的是哪个 buffer 版本」：写盘可能横跨用户的
     // 好几次击键，写完之后再取会把「写完那一版」错记成「用户后来敲的」。
     beginWrite(id);
-    await target.writeText(id, note.content);
+    await files.writeText(id, note.content);
     // 「真有字节落了盘」这个事实由 `writeObserver` 在 `writeText` 成功之后报告
     // （见 `src/fs/writeLog.ts`）——这里不再自己发通知，否则一次保存会触发两轮去抖。
-    const after = await target.stat(id).catch(() => null);
+    const after = await files.stat(id).catch(() => null);
     if (after) fileStates.commitWrite(id, note.content, after);
     else {
       fileStates.takeWriteSeq(id);
       fileStates.delete(id);
     }
-  });
+  }));
   pendingWrites.set(id, write);
   try {
     await write;

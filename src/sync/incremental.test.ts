@@ -46,7 +46,9 @@ function countingBackend(files: Map<string, { bytes: Uint8Array; mtimeMs: number
         if (!file) throw new Error(`没有这个文件：${path}`);
         return file.bytes;
       },
-      async write() {},
+      async write(path: string, bytes: Uint8Array) {
+        files.set(path, { bytes, mtimeMs: 3000 });
+      },
       async remove() {},
       async stat(path: string) {
         const file = files.get(path);
@@ -115,7 +117,7 @@ describe("哈希缓存：没变的文件不重读，变了的才重算", () => {
     );
   });
 
-  it("拉取落地后（hashOfLocal）会把缓存写成磁盘上的事实 —— 下一轮不会重读它", async () => {
+  it("拉取落地后（writeLocal）会把缓存写成磁盘上的事实 —— 下一轮不会重读它", async () => {
     const files = new Map<string, { bytes: Uint8Array; mtimeMs: number }>();
     const { backend, reads } = countingBackend(files);
     const cache = createHashCache("none");
@@ -128,13 +130,36 @@ describe("哈希缓存：没变的文件不重读，变了的才重算", () => {
       hashCache: cache,
     });
 
-    files.set("from-remote.md", { bytes: enc("# 远端来的"), mtimeMs: 3000 });
-    await deps.hashOfLocal("from-remote.md");
+    await deps.writeLocal("from-remote.md", enc("# 远端来的"), null);
     expect(cache.entries["from-remote.md"]).toBeDefined();
 
     reads.length = 0;
     await deps.listLocal();
     expect(reads).toHaveLength(0);
+  });
+
+  it("刚写完就被别的程序又写了一次（长度还相同）⇒ 不缓存，下一轮看得出它变了", async () => {
+    const files = new Map<string, { bytes: Uint8Array; mtimeMs: number }>();
+    const { backend } = countingBackend(files);
+    const deps = createWorkspaceEngineDeps({
+      backend: {
+        ...backend,
+        async write(path: string, bytes: Uint8Array) {
+          await backend.write(path, bytes);
+          files.set(path, { bytes: enc("乙"), mtimeMs: 4000 });
+        },
+      },
+      rules: createIgnoreRules(""),
+      cryptoMode: "none",
+      notebookId: "nb",
+      knownPaths: async () => [],
+      hashCache: createHashCache("none"),
+    });
+
+    const written = await deps.writeLocal("a.md", enc("甲"), null);
+    // 基线是写下去的那一份，不是盘上此刻的那一份。
+    expect(written).toEqual({ applied: true, hash: await deps.hashOf(enc("甲")) });
+    expect((await deps.listLocal())[0]!.hash).toBe(await deps.hashOf(enc("乙")));
   });
 
   it("缓存落到盘上再读回来，判据仍然成立（`.opennote/hash-cache.json` 的真实往返）", async () => {
@@ -204,11 +229,6 @@ function makeDeps(local: Map<string, Uint8Array>, counts?: { listLocal: number }
       return out;
     },
     hashOf,
-    async hashOfLocal(path) {
-      const bytes = local.get(path);
-      if (!bytes) throw new Error("missing " + path);
-      return hashOf(bytes);
-    },
     didOf: (path) => idForPath(path),
     async knownPaths(localPaths) {
       return [...new Set([...local.keys(), ...localPaths])];
@@ -220,9 +240,11 @@ function makeDeps(local: Map<string, Uint8Array>, counts?: { listLocal: number }
     },
     async writeLocal(path, bytes) {
       local.set(path, new Uint8Array(bytes));
+      return { applied: true, hash: await hashOf(bytes) };
     },
     async removeLocal(path) {
       local.delete(path);
+      return { applied: true };
     },
   };
 }

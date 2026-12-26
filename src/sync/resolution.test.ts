@@ -73,7 +73,7 @@ async function conflictedPair(): Promise<{ a: SyncSession; b: SyncSession; backe
   await b.syncNow();
 
   await backendA.write("notes/x.md", new TextEncoder().encode("A 的版本"));
-  await b.deps.writeLocal("notes/x.md", new TextEncoder().encode("B 的最终版"));
+  await b.deps.writeLocal("notes/x.md", new TextEncoder().encode("B 的最终版"), await b.deps.hashOf(new TextEncoder().encode("base")));
   await a.syncNow();
   const conflicted = await b.syncNow();
   expect(conflicted!.conflicts.length + conflicted!.pushConflicts.length).toBeGreaterThan(0);
@@ -122,6 +122,42 @@ describe("采用远端", () => {
     expect(again!.conflicts).toHaveLength(0);
     expect(again!.pushed).toBe(0);
     expect(await provider.read(b.deps.didOf("notes/x.md"))).toBeNull();
+  });
+});
+
+describe("采用远端 · 取远端的途中本机又保存了", () => {
+  /** 造一个冲突，并让「用远端」在取远端内容的那一刻撞上一次本机保存。 */
+  async function racedResolution(remoteDeleted: boolean) {
+    const provider = createMemoryProvider();
+    const backendA = memoryBackend({ "notes/x.md": "base" });
+    const a = sessionFor(backendA, provider);
+    await a.syncNow();
+    const backendB = memoryBackend({});
+    const b = sessionFor(backendB, provider);
+    await b.syncNow();
+    const enc = new TextEncoder();
+    if (remoteDeleted) await backendA.remove("notes/x.md");
+    else await backendA.write("notes/x.md", enc.encode("A 的版本"));
+    await a.syncNow();
+    await backendB.write("notes/x.md", enc.encode("B 的版本"));
+    await b.syncNow();
+
+    const read = provider.read.bind(provider);
+    provider.read = async (did) => {
+      const result = await read(did);
+      await backendB.write("notes/x.md", enc.encode("B 刚保存的"));
+      return result;
+    };
+    const outcome = await resolveConflictWithRemote(b, "notes/x.md");
+    return { outcome, disk: backendB.snapshot()["notes/x.md"], entry: b.ledger.files["notes/x.md"] };
+  }
+
+  it.each([["远端改过", false], ["远端已删", true]])("%s ⇒ 不动本机那一份，如实报出，冲突仍然挂着", async (_name, remoteDeleted) => {
+    const { outcome, disk, entry } = await racedResolution(remoteDeleted);
+    expect(outcome.ok).toBe(false);
+    expect(outcome.error).toContain("刚刚又保存过");
+    expect(disk).toBe("B 刚保存的");
+    expect(entry?.pendingConflict).toBeDefined();
   });
 });
 

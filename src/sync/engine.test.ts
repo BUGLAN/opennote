@@ -87,6 +87,11 @@ async function makeHarness(
     return path;
   };
 
+  const currentHash = async (path: string): Promise<string | null> => {
+    const bytes = local.get(physicalPath(path));
+    return bytes === undefined ? null : hashOf(bytes);
+  };
+
   const deps: SyncEngineDeps = {
     async listLocal(): Promise<EngineLocalFile[]> {
       const out: EngineLocalFile[] = [];
@@ -94,11 +99,6 @@ async function makeHarness(
       return out;
     },
     hashOf,
-    async hashOfLocal(path) {
-      const bytes = local.get(physicalPath(path));
-      if (!bytes) throw new Error(`本地没有这一条：${path}`);
-      return hashOf(bytes);
-    },
     didOf: (path) => idForPath(path),
     /*
      * 真实调用方会并上账本里记着的路径。这里也并上 —— 因为「账本里有、本地已经没有了」
@@ -113,13 +113,19 @@ async function makeHarness(
       if (!bytes) throw new Error(`本地没有这一条：${path}`);
       return bytes;
     },
-    async writeLocal(path, bytes) {
+    async writeLocal(path, bytes, expected) {
+      const current = await currentHash(path);
+      if (current !== expected) return { applied: false, currentHash: current };
       writes.push(path);
       local.set(physicalPath(path), new Uint8Array(bytes));
+      return { applied: true, hash: await hashOf(bytes) };
     },
-    async removeLocal(path) {
+    async removeLocal(path, expected) {
+      const current = await currentHash(path);
+      if (current !== expected) return { applied: false, currentHash: current };
       removes.push(path);
       local.delete(physicalPath(path));
+      return { applied: true };
     },
     ...(options.ignore === undefined ? {} : { isIgnored: options.ignore }),
     ...(options.unreadable === undefined

@@ -25,7 +25,8 @@
 
 import type { FileSystemBackend } from "../fs/types";
 import { silenceWrites } from "../fs/writeLog";
-import type { LocalEntry, SyncFileBackend } from "./workspaceFiles";
+import { withPathExclusive } from "../fs/writeObserver";
+import type { LocalEntry, SyncFileAccess, SyncFileBackend } from "./workspaceFiles";
 
 /** 目录递归的深度上限（防符号链接环 / 异常深的工作区）。 */
 export const MAX_SYNC_DEPTH = 32;
@@ -134,6 +135,12 @@ async function listAll(options: BackendSyncFilesOptions): Promise<ScanResult> {
  * 期间用户正在打字的那个保存必须照常触发推送。
  */
 export function createBackendSyncFiles(options: BackendSyncFilesOptions): SyncFileBackend {
+  const access = (backend: FileSystemBackend): SyncFileAccess => ({
+    read: (path) => backend.readBytes(path),
+    write: (path, bytes) => silenceWrites([path], () => backend.writeBytes(path, bytes)),
+    stat: (path) => backend.stat(path),
+    remove: (path) => silenceWrites([path], () => backend.remove(path, { recursive: true })),
+  });
   return {
     list: async () => (await listAll(options)).entries,
     /*
@@ -141,9 +148,8 @@ export function createBackendSyncFiles(options: BackendSyncFilesOptions): SyncFi
      * 没有它的后端（测试替身 / 老适配器）退回 `list()`，语义是「这一轮我扫全了」。
      */
     listWithIssues: () => listAll(options),
-    read: (path) => options.backend.readBytes(path),
-    write: (path, bytes) => silenceWrites([path], () => options.backend.writeBytes(path, bytes)),
-    stat: (path) => options.backend.stat(path),
-    remove: (path) => silenceWrites([path], () => options.backend.remove(path, { recursive: true })),
+    ...access(options.backend),
+    // 与应用自己的保存排同一个队（`observeWrites`），核对和写入之间插不进用户的保存。
+    exclusive: (path, run) => withPathExclusive(options.backend, [path], (files) => run(access(files))),
   };
 }

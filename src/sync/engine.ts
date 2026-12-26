@@ -80,15 +80,6 @@ export interface SyncEngineDeps {
   listLocalDetailed?: () => Promise<{ files: EngineLocalFile[]; unreadable: { path: string; message: string }[] }>;
   /** 算一条本地内容的内容标识（明文 sha256 / E2EE 的 `ehash`）。 */
   hashOf: (bytes: Uint8Array) => Promise<string>;
-  /**
-   * 算一条**已经落盘**的路径的内容标识 —— 与 `listLocal` 同一基准（磁盘上的原始字节）。
-   *
-   * 拉取落地后记基线必须用它，而不是 `hashOf(provider 给来的字节)`：
-   * E2EE 下后者是密文的标识，与本地扫描（明文的标识）永远对不上，
-   * 症状是「每拉下来的文件，下一轮都被当成『本地又改了』再推一遍」。
-   * 明文模式下两者相同，所以这条只在 E2EE 才看得出差别 —— 也因此单测很容易漏。
-   */
-  hashOfLocal: (path: string) => Promise<string>;
   /** `path → did`。明文模式 = `idForPath`；E2EE = 用 `idKey` 算 HMAC。**引擎不反解 did。** */
   didOf: (path: string) => string;
   /**
@@ -127,12 +118,28 @@ export interface SyncEngineDeps {
    * ⚠️ 需要 `did`：内容加密的 AAD 是 `(did, notebookId)`。
    */
   decodeRemote?: (did: string, bytes: Uint8Array) => Uint8Array;
-  /** 把远端一条写到本地（**只写盘，不记账**，记账由引擎交给 `onApplied` 后的调用方）。 */
-  writeLocal: (path: string, bytes: Uint8Array) => Promise<void>;
-  /** 删本地一条（远端已确认删除）。 */
-  removeLocal: (path: string) => Promise<void>;
+  /**
+   * 把远端一条写到本地（**只写盘，不记账**）。
+   *
+   * `expected` = 做决定时本机那一份的内容标识（`null` = 当时没有这个文件）。磁盘上已经不是它
+   * ⇒ **一个字节都不写**，返回 `applied: false`，由调用方列为冲突：那是用户刚保存的内容。
+   *
+   * 返回的 `hash` 按**写下去的那份明文**算，与 `listLocal` 同一基准，记基线就用它。
+   * 不要写完再读磁盘算：读到的可能是用户紧接着又保存的那一版，记成基线后它永远不会被推送；
+   * 也不要拿 `hashOf(provider 给来的字节)`：E2EE 下那是密文的标识。
+   */
+  writeLocal: (path: string, bytes: Uint8Array, expected: string | null) => Promise<{ applied: true; hash: string } | LocalChanged>;
+  /** 删本地一条（远端已确认删除）。`expected` 同 `writeLocal`；文件已经不在算删成功。 */
+  removeLocal: (path: string, expected: string | null) => Promise<{ applied: true } | LocalChanged>;
   /** 日志（结构化字段，便于控制台统计）。 */
   log?: (kind: SyncLogEvent["kind"], detail: SyncLogEvent["detail"]) => void;
+}
+
+/** 写盘 / 删盘前发现本机已经不是预期的那一版：磁盘没有动。 */
+export interface LocalChanged {
+  applied: false;
+  /** 磁盘上此刻的内容标识；`null` = 文件已经不在了。 */
+  currentHash: string | null;
 }
 
 export interface SyncLogEvent {
@@ -720,6 +727,15 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
   const pulledPaths: string[] = [];
   const deletedPaths: string[] = [];
   const remoteDeletedPaths: string[] = [];
+  /** 扫描之后本机又变了，这一条没有写盘 / 删盘：两边都留着，列为冲突。`remoteId === null` = 远端删了它。 */
+  const recordChangedSinceScan = (path: string, remoteId: string | null, localId: string | null): void => {
+    const kind: ConflictKind = remoteId === null
+      ? "deleted-remotely-modified-locally"
+      : localId === null ? "deleted-locally-modified-remotely" : "both-modified";
+    conflicts.push({ path, kind, localId, remoteId });
+    recordPendingConflict(path, kind, localId, remoteId);
+    log("conflict", { path, reason: kind, changedSinceScan: true });
+  };
   let pushed = 0;
   let pulled = 0;
   /** 远端墓碑（本地删了 → 推上去）。 */
@@ -1139,18 +1155,16 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
       finishOne();
       return;
     }
-    await deps.writeLocal(item.path, read.bytes);
-    /*
-     * ★ 基线以**磁盘上的字节**为准（`hashOfLocal`，与 `listLocal` 同一基准）。
-     *   E2EE 下 `read.bytes` 是密文：直接 `hashOf(read.bytes)` 记出来的基线
-     *   与下一次本地扫描永远对不上 —— 每一个拉下来的文件都会被重推一遍。
-     *   见 `SyncEngineDeps.hashOfLocal` 的说明。
-     */
-    const hash = await deps.hashOfLocal(item.path);
+    const written = await deps.writeLocal(item.path, read.bytes, localByPath.get(item.path)?.hash ?? null);
+    if (!written.applied) {
+      recordChangedSinceScan(item.path, item.sha, written.currentHash);
+      finishOne();
+      return;
+    }
     const bid = ledger.bids[item.path] ?? allocateBid(ledger, item.path);
     ledger.files[item.path] = {
       bid,
-      localHash: hash,
+      localHash: written.hash,
       remoteHash: item.sha,
       rev: read.rev,
       imported: true,
@@ -1288,7 +1302,12 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
          * 候选进得来、却永远删不掉，账本条目也不清，每轮重算一次（L5）。现在判据只在 `planPull` 里。
          */
         try {
-          await deps.removeLocal(path);
+          const removed = await deps.removeLocal(path, localByPath.get(path)?.hash ?? null);
+          if (!removed.applied) {
+            recordChangedSinceScan(path, null, removed.currentHash);
+            finishOne();
+            continue;
+          }
           const existing = ledger.files[path];
           if (existing) delete ledger.files[path];
           appliedPaths.push(path);
