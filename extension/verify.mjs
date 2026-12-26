@@ -453,17 +453,18 @@ if (declaredElsewhere.size > 0) {
   for (const [name, files] of declaredElsewhere) fail(GROUP_V6, `新增了设计令牌 ${name}（出现在 ${Array.from(new Set(files)).join(", ")}）`);
 } else pass("dist 里除 tokens.css 之外 0 处自定义属性声明（没有新增设计令牌）");
 
-// 反向检查：引用的令牌必须都在 tokens.css 里声明过（避免拼错成「静默失效的变量」）
+// 反向检查：引用的令牌必须都在 tokens.css 里声明过（避免拼错成「静默失效的变量」）。
+// 带回退值的 `var(--x, …)` 不算：没声明时用的是回退值，不会失效（例如只在应用里拖过栏宽才有的 --measure-override）。
 const referencedUnknown = new Set();
 for (const file of consumers) {
   const text = readDist(file);
-  for (const match of text.matchAll(/var\(\s*(--[a-z0-9-]+)/gi)) {
+  for (const match of text.matchAll(/var\(\s*(--[a-z0-9-]+)\s*\)/gi)) {
     if (!declaredInTokens.has(match[1])) referencedUnknown.add(`${match[1]}（${file}）`);
   }
 }
 if (referencedUnknown.size > 0) {
   for (const item of referencedUnknown) fail(GROUP_V6, `引用了 tokens.css 里不存在的令牌：${item}`);
-} else pass("所有 var(--…) 引用都能在 tokens.css 里找到声明");
+} else pass("所有不带回退值的 var(--…) 引用都能在 tokens.css 里找到声明");
 
 /* ── V7 逐字文案清单 ─────────────────────────────────────────────── */
 
