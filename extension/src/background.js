@@ -63,6 +63,9 @@ import {
 
 /** API-03 只读探测：有效令牌 → 404 IMP-4017（令牌被接受），无效 → 401 IMP-2002。 */
 const AUTH_PROBE_ID = "auth-probe-0000";
+
+/** 工具栏徽标底色。构建期由 `build.mjs` 换成 tokens.css 里 `--accent` 的值（与图标同一个来源）。 */
+const BADGE_COLOR = "__OPENNOTE_ACCENT__";
 /**
  * 页面注入的时限。`chrome.scripting.executeScript` **本身没有超时**：一旦它永不 settle，
  * `loadSnapshot()` 就永不 resolve → popup 永远停在 `正在读取页面…`（用户实测的卡死）。
@@ -629,7 +632,7 @@ async function clipFromChromeEntry(mode, tab) {
   const badge = reply.status === "pending" ? "1" : reply.status === "queued" ? String(reply.pendingCount || 1) : "";
   try {
     await chrome.action.setBadgeText({ tabId: target.id, text: badge });
-    if (badge) await chrome.action.setBadgeBackgroundColor({ color: "#8c2f24" });
+    if (badge) await chrome.action.setBadgeBackgroundColor({ color: BADGE_COLOR });
   } catch {
     /* 徽标不是关键路径 */
   }

@@ -35,7 +35,7 @@
     "typecheck:shared": "tsc --noEmit -p shared/tsconfig.json",
     "typecheck:server": "tsc --noEmit -p server/tsconfig.json",
     "typecheck:all": "pnpm run typecheck && pnpm run typecheck:shared && pnpm run typecheck:server",
-    "verify": "pnpm run typecheck:all && pnpm test && node extension/build.mjs && pnpm --dir extension test && pnpm run build:clip && node scripts/ipc-safety-check.cjs && node scripts/bridge-hooks-check.cjs && node scripts/bridge-smoke.cjs && node scripts/verify-e2e.cjs && node scripts/skill-port-discovery-smoke.mjs",
+    "verify": "pnpm run typecheck:all && pnpm test && node extension/build.mjs && pnpm --dir extension test && node extension/verify.mjs && pnpm run build:clip && node scripts/ipc-safety-check.cjs && node scripts/bridge-hooks-check.cjs && node scripts/bridge-smoke.cjs && node scripts/verify-e2e.cjs && node scripts/skill-port-discovery-smoke.mjs",
     "check:boundaries": "node scripts/check-boundaries.mjs",
     "dev:server": "tsx watch server/src/index.ts",
     "cli:server": "tsx server/src/cli.ts",

@@ -30,9 +30,10 @@ import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const DIST = "E:\\repo\\opennote\\extension\\dist";
+const DIST = join(dirname(fileURLToPath(import.meta.url)), "..", "dist");
 const PORT = 9346;
 const DEMO_PORT = 8799;
 const STATE_KEY = "opennote.clip.state.v1";

@@ -10,7 +10,7 @@
 #   跑之前先在群里说一声，或等其他人验完再跑；跑完一轮约 2–3 分钟。
 param([string]$Which = "all")
 $ErrorActionPreference = "Stop"
-Set-Location E:\repo\opennote\extension
+Set-Location (Join-Path $PSScriptRoot "..")
 
 # 机器可见的信号（Lead 0.3.1 追加规则）：「有变异在跑 → 此刻的 verify 结果不可信」必须与
 # 「结果可信但失败」区分开。verify.mjs 发现这个标记会**以退出码 2 中止**，不打印任何红绿。

@@ -422,6 +422,13 @@ const buildInfo = JSON.parse(readDist("dist/BUILD-INFO.json"));
 if (buildInfo.tokens.sha256 !== sourceHash) fail(GROUP_V5, "BUILD-INFO.json 记录的令牌哈希与实际不符");
 else pass(`BUILD-INFO.json 记录的令牌哈希一致（${buildInfo.tokens.declaredTokens} 个令牌声明）`);
 
+// 徽标底色走 chrome API，吃不到 CSS 变量，只能在构建期注入：必须等于 tokens.css 里的 --accent
+const accentToken = (distTokens.match(/--accent:\s*([^;]+);/) || [])[1];
+const badgeColor = (readDist("dist/background.js").match(/const BADGE_COLOR = "([^"]*)";/) || [])[1];
+if (!accentToken || badgeColor !== accentToken.trim()) {
+  fail(GROUP_V5, `background.js 的徽标底色（${badgeColor}）不等于 tokens.css 的 --accent（${accentToken}）`);
+} else pass(`徽标底色与 --accent 一致（${badgeColor}）`);
+
 /* ── V6 0 个新设计令牌 ───────────────────────────────────────────── */
 
 const GROUP_V6 = "V6 零新增令牌";
@@ -1422,8 +1429,11 @@ const recordCopy = (file, text) => {
   fail(GROUP_V13, `${file} 的用户可见文案里有反引号：${JSON.stringify(text.slice(0, 60))}`);
 };
 for (const file of textFiles) {
-  const raw = readDist(file);
+  let raw = readDist(file);
   if (file.endsWith(".js")) {
+    // picker.js 里注入的 tokens.css 是样式表，不是文案：它的 CSS 注释里有中文也有反引号。
+    // 只摘掉这一个字面量（取不到它时 V14 会报），文件里其余字符串照查。
+    if (file === "dist/content/picker.js") raw = raw.replace(/const TOKENS_CSS = "(?:[^"\\]|\\.)*";/, "");
     for (const match of raw.matchAll(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g)) {
       recordCopy(file, match[0].slice(1, -1).replace(/\\n/g, " "));
     }

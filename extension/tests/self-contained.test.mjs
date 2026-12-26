@@ -91,6 +91,14 @@ test("元素选择脚本：占位符在 src 里、已替换在 dist 里，且令
   assert.ok(!/https?:\/\//.test(built.replace(/http:\/\/www\.w3\.org/g, "")), "元素选择脚本不能含远程地址");
 });
 
+test("徽标底色：src 里是占位符，dist 里等于 tokens.css 的 --accent", () => {
+  const source = readFileSync(join(ROOT, "src/background.js"), "utf8");
+  assert.ok(source.includes('const BADGE_COLOR = "__OPENNOTE_ACCENT__";'), "src 里必须保留占位符字面量");
+  assert.ok(source.includes("setBadgeBackgroundColor({ color: BADGE_COLOR })"), "徽标必须用 BADGE_COLOR");
+  const accent = readStableDist("styles/tokens.css").match(/--accent:\s*([^;]+);/)[1].trim();
+  assert.ok(readStableDist("background.js").includes(`const BADGE_COLOR = "${accent}";`), "dist 里的徽标底色必须等于 --accent");
+});
+
 test("㉝ 元素选择：只加一层 Shadow DOM 覆盖层，且点击三件套齐全（V14 的同口径单测）", () => {
   const source = stripComments(readFileSync(join(ROOT, "src/content/picker.js"), "utf8"));
   assert.ok(source.includes('attachShadow({ mode: "closed" })'), "覆盖层必须是 closed 的影子根");

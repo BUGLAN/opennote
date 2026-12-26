@@ -1,14 +1,15 @@
 /**
  * extension/ 的构建脚本：**零依赖**（只用 node 内置模块），不污染主项目构建。
  *
- * 做四件事：
+ * 做五件事：
  *  1. 把 `src/**` 复制成 `dist/**`（源码本身就是浏览器可直接加载的 ESM，不需要打包器）；
  *  2. 从仓库根的 `src/styles/tokens.css` **整份复制**设计令牌到
  *     `extension/src/styles/tokens.css` 与 `extension/dist/styles/tokens.css`，
  *     并记录 SHA-256（任务硬要求：禁止手抄色值，必须内容哈希比对）；
  *  3. 把元素选择脚本里的 `"__OPENNOTE_TOKENS_CSS__"` 占位符替换成令牌全文
  *     （只做 `:root` → `:host` 的机械替换，供影子 DOM 使用）；
- *  4. 用 `--accent` / `--accent-ink` 两个**从 tokens.css 解析出来**的值生成图标 PNG
+ *  4. 把 `background.js` 里的 `"__OPENNOTE_ACCENT__"`（工具栏徽标底色）替换成 `--accent` 的值；
+ *  5. 用 `--accent` / `--accent-ink` 两个**从 tokens.css 解析出来**的值生成图标 PNG
  *     （不手抄颜色，也不引第三方图形库）。
  *
  * 用法：`node build.mjs`（cwd 不限，脚本按自身路径定位）。
@@ -35,6 +36,7 @@ const BUILD_MARKER = join(HERE, ".building");
 const TOKENS_SOURCE = join(HERE, "..", "src", "styles", "tokens.css");
 const ICON_SIZES = [16, 32, 48, 128];
 const FLOAT_PLACEHOLDER = '"__OPENNOTE_TOKENS_CSS__"';
+const ACCENT_PLACEHOLDER = '"__OPENNOTE_ACCENT__"';
 
 const log = (line) => process.stdout.write(`${line}\n`);
 const sha256 = (buffer) => createHash("sha256").update(buffer).digest("hex");
@@ -257,6 +259,15 @@ function copyTree() {
       const scoped = scopeTokensForShadow(TOKENS_SNAPSHOT.css);
       content = Buffer.from(source.replace(FLOAT_PLACEHOLDER, JSON.stringify(scoped.css)), "utf8");
       copied.push({ path: relPosix, note: `tokens 注入（:root→:host ${scoped.replacements} 处；根属性选择器→:host(...) ${scoped.attributeHits} 处）` });
+    } else if (relPosix === "background.js") {
+      const source = content.toString("utf8");
+      if (!source.includes(ACCENT_PLACEHOLDER)) {
+        throw new Error("background.js 缺少 __OPENNOTE_ACCENT__ 占位符");
+      }
+      const accent = tokenValue(TOKENS_SNAPSHOT.css, "--accent");
+      parseColor(accent); // 解析不出来就在构建期报错，不把坏值写进产物
+      content = Buffer.from(source.replace(ACCENT_PLACEHOLDER, JSON.stringify(accent)), "utf8");
+      copied.push({ path: relPosix, note: `徽标底色注入（--accent = ${accent}）` });
     } else {
       copied.push({ path: relPosix });
     }

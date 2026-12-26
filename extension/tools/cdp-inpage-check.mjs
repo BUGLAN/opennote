@@ -28,11 +28,12 @@ import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { extname, join } from "node:path";
+import { dirname, extname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const EXT_DIR = "E:\\repo\\opennote\\extension";
+const EXT_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DIST = join(EXT_DIR, "dist");
-const APP_DIST = "E:\\repo\\opennote\\dist";
+const APP_DIST = join(EXT_DIR, "..", "dist");
 const PORT = 9347;
 const APP_PORT = 4173;
 const DEMO_PORT = 8799;
