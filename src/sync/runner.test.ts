@@ -583,22 +583,26 @@ describe("★ 补跑期间到来的请求不丢", () => {
     expect(sync.calls).toBe(3);
   });
 
-  it("失败之后不接着空转（交给自动重试），也不吞掉单飞状态", async () => {
+  it("失败的那一轮期间有人请求过 ⇒ 照常再跑一轮，只多一轮", async () => {
     let calls = 0;
-    let release: (() => void) | null = null;
+    const releases: (() => void)[] = [];
     const runner = createSyncRunner({
       syncOnce: async () => {
         calls += 1;
-        await new Promise<void>((resolve) => (release = resolve));
+        await new Promise<void>((resolve) => releases.push(resolve));
         throw new Error("坏了");
       },
     });
     const first = runner.request("startup");
     await settle();
     void runner.request("local-write");
-    release!();
+    releases[0]!();
+    await settle();
+    expect(calls).toBe(2);
+    releases[1]!();
     await first;
-    expect(calls).toBe(1);
+    expect(calls).toBe(2);
+    expect(runner.status().phase).toBe("error");
   });
 
   it("同步进行中收到「已是最新」⇒ 不抢先把状态改成 idle", async () => {

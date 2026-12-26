@@ -173,8 +173,11 @@ export async function resolveConflictWithRemote(session: SyncSession, path: stri
 export async function resolveConflictWithLocal(session: SyncSession, path: string): Promise<ResolutionOutcome> {
   const blocked = caseFoldCollisionError(session, path);
   if (blocked !== null) return blocked;
-  const locals = await session.deps.listLocal();
-  const file = locals.find((item) => item.path === path);
+  const scan = await session.deps.listLocalDetailed?.();
+  // 读不出来不等于删了：当成「本机已删」会把云端那份也删掉。
+  const unreadable = scan?.failed?.find((item) => item.path === path);
+  if (unreadable !== undefined) return { path, ok: false, error: `本机这个文件读不出来：${unreadable.message}` };
+  const file = (scan?.files ?? (await session.deps.listLocal())).find((item) => item.path === path);
   const did = session.deps.didOf(path);
   if (!file) return resolveDeletedLocally(session, path, did);
   const bytes = await session.deps.readLocal(path);

@@ -6,64 +6,13 @@
 import { describe, expect, it } from "vitest";
 import { idForPath } from "../../shared/paths";
 import type { FileSystemBackend } from "../fs/types";
-import { attachWorkspaceSync, type AttachWorkspaceSyncOptions } from "./attach";
 import { sha256HexForTests as sha256Hex } from "./crypto";
 import { createMemoryCursorStore } from "./cursor";
 import { clearPendingPush, isOwnPendingPush, notePendingPush } from "./pendingPush";
 import { SyncProviderError, type SyncProvider } from "./provider-types";
 import { createMemoryProvider, type MemoryProvider } from "./providers/memory";
+import { BASE, enc, memoryDisk, NOTEBOOK, openApp } from "./memoryDevice.test-helper";
 import { SYNC_META_FILE, createSyncLedger, readSyncLedger } from "./state";
-
-const NOTEBOOK = "11111111-2222-4333-8444-555555555555";
-const BASE = "https://notes.example.com";
-const enc = (text: string): Uint8Array => new TextEncoder().encode(text);
-
-function memoryDisk(): { files: Map<string, Uint8Array>; backend: FileSystemBackend } {
-  const files = new Map<string, Uint8Array>();
-  const read = (path: string): Uint8Array => {
-    const bytes = files.get(path);
-    if (bytes === undefined) throw new Error(`没有 ${path}`);
-    return bytes;
-  };
-  const backend = {
-    kind: "node",
-    label: "内存",
-    canWrite: true,
-    list: async (dir: string) =>
-      dir === "" ? [...files].filter(([path]) => !path.includes("/")).map(([name, bytes]) => ({ name, kind: "file" as const, size: bytes.byteLength, mtimeMs: 0 })) : [],
-    readText: async (path: string) => new TextDecoder().decode(read(path)),
-    readBytes: async (path: string) => read(path),
-    writeText: async (path: string, text: string) => void files.set(path, enc(text)),
-    writeBytes: async (path: string, bytes: Uint8Array) => void files.set(path, bytes),
-    mkdir: async () => undefined,
-    remove: async (path: string) => void files.delete(path),
-    exists: async (path: string) => files.has(path),
-    stat: async () => null,
-  } as unknown as FileSystemBackend;
-  return { files, backend };
-}
-
-type Disk = ReturnType<typeof memoryDisk>;
-
-/** 打开一次应用：账本从盘上读（没有就新建），游标沿用这台设备的。 */
-async function openApp(disk: Disk, provider: SyncProvider, extra: Partial<AttachWorkspaceSyncOptions> = {}) {
-  const ledger = (await readSyncLedger(disk.backend)) ?? createSyncLedger({ baseUrl: BASE, notebookId: NOTEBOOK, cryptoMode: "none", protocolVersion: 2 });
-  const attached = await attachWorkspaceSync({
-    record: { id: "w", name: "笔记", kind: "node", location: "/x", addedAt: 0, lastOpenedAt: 0, sync: { enabled: true, baseUrl: BASE, notebookId: NOTEBOOK, cryptoMode: "none", accountRef: "a" } },
-    backend: disk.backend,
-    ledger,
-    authToken: "ons_x",
-    provider: provider as never,
-    realtime: false,
-    ...extra,
-  });
-  if (!attached.ok) throw new Error(attached.message);
-  const sync = async () => {
-    const result = await attached.session.syncNow();
-    return { result, conflicts: result === null ? null : [...result.conflicts, ...result.pushConflicts], status: attached.session.status() };
-  };
-  return { ledger, sync };
-}
 
 /** 写进去了、但响应没回来。 */
 function losingResponses(provider: MemoryProvider): SyncProvider & { lose: boolean; puts: (string | null)[] } {

@@ -5,6 +5,7 @@
  * 会连带拉起密钥存储、工作区注册表那一整套单例，用例根本 import 不动。
  */
 
+import { ITEM_FAILURE_LABEL } from "./itemFailures";
 import { describeSyncStatus } from "./runner";
 import type { SyncUiState } from "./appSync";
 
@@ -127,6 +128,14 @@ export function syncStatusBarInfo(state: SyncUiState, hasWorkspace: boolean, acc
           tone: "warn",
           label: `${state.status.conflicts} 篇待处理`,
           title: text.detail ?? "两边都改过同一篇，需要你决定保留哪一份",
+        };
+      }
+      const failed = state.last?.failures?.length ?? 0;
+      if (failed > 0) {
+        return {
+          tone: "warn",
+          label: `${failed} 个文件没同步`,
+          title: state.last!.failures!.slice(0, 5).map((item) => `${item.path}：${ITEM_FAILURE_LABEL[item.stage]}（${item.message}）`).join("\n"),
         };
       }
       const suspended = state.last?.suspendedDeletes ?? 0;

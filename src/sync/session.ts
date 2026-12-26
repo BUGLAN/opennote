@@ -133,7 +133,7 @@ export interface SyncSession {
 }
 
 /**
- * 空间满了被拒的文件，隔多久再试一次（期间内容没变就不重传）。
+ * 空间满了、没有权限、名字不被接受的文件，隔多久再试一次（期间内容没变就不重传）。
  * 「单个文件太大」不会自己好，内容不变就一直不重传。
  */
 export const QUOTA_RETRY_MS = 5 * 60 * 1000;
@@ -195,23 +195,28 @@ export function createSyncSession(options: SyncSessionOptions): SyncSession {
     });
   }
   /*
-   * 被服务端 413 拒过的文件（path → 被拒时的内容标识）。内容没变就先别再推：
+   * 被服务端拒收过的文件（413，或 400 / 403；path → 被拒时的内容标识）。内容没变就先别再推：
    * 一个超限的大附件每次同步都重传一遍，只会白白耗流量、换回同一个 413。
    */
   const clock = options.now ?? (() => Date.now());
-  const rejected = new Map<string, { hash: string; reason: RejectedPush["reason"]; message: string; at: number }>();
+  type Rejection = { hash: string; reason: RejectedPush["reason"] | "refused"; message: string; at: number };
+  const rejected = new Map<string, Rejection>();
   const skippedThisPass = new Set<string>();
   const skipPush: NonNullable<SyncOnceInput["skipPush"]> = (path, hash) => {
     const memo = rejected.get(path);
     if (memo === undefined || memo.hash !== hash) return null;
-    if (memo.reason === "quota" && clock() - memo.at >= QUOTA_RETRY_MS) return null;
+    // 空间会腾出来，只读成员会被改成可写；「单个文件太大」不会自己好。
+    if (memo.reason !== "too-large" && clock() - memo.at >= QUOTA_RETRY_MS) return null;
     skippedThisPass.add(path);
     return { reason: memo.reason, message: memo.message };
   };
   /** 每次引擎跑完：记下真的被拒的（跳过的保留原来的时间），推上去了或不再需要推的就忘掉。 */
   const rememberRejected = (result: SyncOnceResult): void => {
-    const next = new Map<string, { hash: string; reason: RejectedPush["reason"]; message: string; at: number }>();
-    for (const item of result.rejectedPushes ?? []) {
+    const next = new Map<string, Rejection>();
+    const refused = (result.failures ?? []).flatMap((item) =>
+      item.stage === "push" && !item.retryable && item.hash !== undefined ? [{ path: item.path, hash: item.hash, reason: "refused" as const, message: item.message }] : [],
+    );
+    for (const item of [...(result.rejectedPushes ?? []), ...refused]) {
       const memo = rejected.get(item.path);
       const kept = skippedThisPass.has(item.path) && memo !== undefined;
       next.set(item.path, { hash: item.hash, reason: item.reason, message: item.message, at: kept ? memo.at : clock() });

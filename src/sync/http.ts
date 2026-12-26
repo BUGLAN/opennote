@@ -328,7 +328,7 @@ export function codeForStatus(status: number, serverCode?: string): SyncProvider
   if (status === 409) return "conflict";
   if (status === 413) return "quota";
   if (status === 429) return "network"; // 限流：可重试，归到「暂时不行」
-  if (status >= 500) return "server";
+  if (status >= 400 && status < 500) return "rejected";
   return "server";
 }
 

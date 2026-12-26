@@ -208,8 +208,8 @@ export function createSyncRunner(deps: SyncRunnerDeps): SyncRunner {
    * 只对可重试的失败排（见 `isRetryableFailure`）：密钥被轮换、配额满这些
    * 重试一万次也不会好，反倒会把状态栏刷成一片「同步失败」。
    */
-  const scheduleRetry = (error: unknown): void => {
-    if (disposed || !isRetryableFailure(error)) return;
+  const scheduleRetry = (): void => {
+    if (disposed) return;
     clearRetry();
     const delay = Math.min(retryBase * 2 ** retryAttempt, retryMax);
     retryAttempt += 1;
@@ -238,16 +238,20 @@ export function createSyncRunner(deps: SyncRunnerDeps): SyncRunner {
       deps.onSynced?.(result);
       // 落地的刷完、账本也写了，再报检查点提交失败：游标没推进，这一轮不能算「已同步」。
       if (result.checkpointError !== undefined) throw result.checkpointError;
-      // 成功 ⇒ 退避计数归零，挂着的重试也没必要了。
-      retryAttempt = 0;
       clearRetry();
+      if (result.failures?.some((item) => item.retryable) === true) {
+        // 有文件这一轮读写不了本机（被占用、没权限）：没有别的信号会再来，得自己回头再试。
+        scheduleRetry();
+      } else {
+        retryAttempt = 0;
+      }
       publish({ phase: "idle", lastSyncedAt, conflicts });
       return result;
     } catch (error) {
       const status = statusForError(error, lastSyncedAt);
       deps.log?.(`[sync] 失败：${JSON.stringify(status)}`);
       publish(status);
-      scheduleRetry(error);
+      if (isRetryableFailure(error)) scheduleRetry();
       return null;
     }
   };
@@ -298,12 +302,13 @@ export function createSyncRunner(deps: SyncRunnerDeps): SyncRunner {
            * 而去抖定时器早已触发过、不会再来：这次保存要等下一个不相干的触发才推上去。
            * 不会活锁：只有真的又来了请求才多跑一轮，而同步自己的写入已经被静默。
            *
-           * 失败时停下来：可重试的失败已经排了自动重试，接着空转只会连撞同一堵墙。
+           * 失败了也一样再跑一轮：排队的那次请求可能正好带来了解法（例如这一轮就是因为
+           * 文件中途改了名才失败的）。每次请求只多跑一轮，不会空转。
            */
           do {
             pendingAgain = false;
             last = await runOnce();
-          } while (pendingAgain && last !== null && !disposed);
+          } while (pendingAgain && !disposed);
           return last;
         } finally {
           inFlight = null;

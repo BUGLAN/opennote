@@ -253,6 +253,8 @@ export class SyncProviderError extends Error {
       | "not-found"
       | "conflict"
       | "quota"
+      /** 服务端不接受这一次请求本身（400 等）：原样重试多少次都一样。 */
+      | "rejected"
       | "protocol"
       | "crypto-mode"
       | "network"

@@ -53,6 +53,7 @@ import { setSyncActive } from "./mode";
 import type { SyncStatus } from "./runner";
 /* `syncStatusBarInfo` 已移到 `statusBar.ts`（纯函数，可单独测），这里只转发。 */
 import { normalizeSyncConfig, updateWorkspaceSync, workspaceDisplayName, type WorkspaceSyncConfig } from "../data/workspaces";
+import type { ItemFailure } from "./itemFailures";
 import type { SyncOnceResult } from "./engine";
 import type { SyncSession } from "./session";
 import { previewConflict as readConflictPreview, resolveConflictWithLocal, resolveConflictWithRemote, type ConflictPreview, type ResolutionOutcome } from "./resolution";
@@ -88,6 +89,8 @@ export interface LastSyncSummary {
   suspendedPushDeletes?: number;
   /** 服务端拒收（空间满了 / 单个文件太大）、这一轮没上传的文件。 */
   rejected?: { path: string; reason: "quota" | "too-large"; message: string }[];
+  /** 这一轮没同步成的单个文件（见 `itemFailures.ts`）。 */
+  failures?: ItemFailure[];
 }
 
 export interface SyncUiState {
@@ -305,6 +308,7 @@ function handleSynced(
     scanIncomplete: result.scanIncomplete,
     suspendedPushDeletes: result.suspendedPushDeletes.length,
     rejected: (result.rejectedPushes ?? []).map(({ path, reason, message }) => ({ path, reason, message })),
+    failures: result.failures ?? [],
   });
 }
 

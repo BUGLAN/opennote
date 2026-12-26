@@ -1395,7 +1395,7 @@ describe("★ 大文件拉取", () => {
     provider.read = async (did) => {
       reads += 1;
       // 第一轮：拉到第 6 条时网络断了（前 5 条已经写到盘上，但账本还没落）。
-      if (reads === 6) throw new Error("网络断了");
+      if (reads === 6) throw new SyncProviderError("network", "网络断了");
       return originalRead(did);
     };
     const ledgerBefore = structuredClone(b.ledger);

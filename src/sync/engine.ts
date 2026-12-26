@@ -34,6 +34,7 @@ import { assertSafeRelative } from "../fs/paths";
 import { applyTruncationGuard, assertDeletionBudget, planPull, planPush, type BaselineLike, type PullPlan } from "./diff";
 import type { ConflictKind } from "./conflicts";
 import { isSameUpToFormatting } from "./textDiff";
+import { isItemError, itemFailure, SyncRoundError, type ItemFailure } from "./itemFailures";
 import {
   clearPendingPush,
   confirmPendingPush,
@@ -60,6 +61,8 @@ export interface EngineLocalFile {
 interface LocalScan {
   files: EngineLocalFile[];
   unreadable: { path: string; message: string }[];
+  /** 在盘上、但读不出来的文件：不推也不拉，更不能当成「删了」。 */
+  failed: ItemFailure[];
 }
 
 /**
@@ -77,7 +80,12 @@ export interface SyncEngineDeps {
    * 没给它 = 「这一轮扫全了」。给了而且 `unreadable` 非空时，引擎会**挂起推送侧的删除推断**：
    * 一个被占用/无权限的子目录不该让整棵子树的文件被当成「用户删了」推成远端墓碑。
    */
-  listLocalDetailed?: () => Promise<{ files: EngineLocalFile[]; unreadable: { path: string; message: string }[] }>;
+  listLocalDetailed?: () => Promise<{
+    files: EngineLocalFile[];
+    unreadable: { path: string; message: string }[];
+    /** 列得到、但读不出来的文件（`listLocal` 里没有它们）。 */
+    failed?: ItemFailure[];
+  }>;
   /** 算一条本地内容的内容标识（明文 sha256 / E2EE 的 `ehash`）。 */
   hashOf: (bytes: Uint8Array) => Promise<string>;
   /** `path → did`。明文模式 = `idForPath`；E2EE = 用 `idKey` 算 HMAC。**引擎不反解 did。** */
@@ -218,6 +226,11 @@ export interface SyncOnceResult {
    * 也包括调用方经 `skipPush` 要求这一轮先别推的（它们上一轮刚被拒过）。
    */
   rejectedPushes?: RejectedPush[];
+  /**
+   * 这一轮没同步成的单个文件（见 `itemFailures.ts`）；其它文件照常。
+   * 里面有没完成的拉取或删除时，`checkpoint` 为 `null`：游标不前进，下一轮还会看到它们。
+   */
+  failures?: ItemFailure[];
   /** 引擎更新后的账本（调用方负责落盘）。 */
   ledger: SyncLedger;
   /** 本次同步里**本地发生了变化的路径** → 交给 `applyExternalPaths()` 刷 UI。 */
@@ -300,7 +313,7 @@ export interface SyncOnceInput {
    * 给「上一轮刚被服务端 413 拒过、内容也没变」的文件用：再推一遍只会把同样的字节
    * 再传一次、换来同一个 413（一个 40 MB 的附件每次同步都重传一遍）。
    */
-  skipPush?: (path: string, hash: string) => { reason: RejectedPush["reason"]; message: string } | null;
+  skipPush?: (path: string, hash: string) => { reason: RejectedPush["reason"] | "refused"; message: string } | null;
   /**
    * 把账本**立刻**落盘，写完才 resolve；写不进去就 reject（这一轮随之中止，一个字节都不推）。
    *
@@ -313,10 +326,14 @@ export interface SyncOnceInput {
 /** 扫描一次本地工作区；忽略过滤与 `listLocal` 的契约一致。 */
 async function scanLocal(deps: SyncEngineDeps): Promise<LocalScan> {
   const scan = deps.listLocalDetailed === undefined
-    ? { files: await deps.listLocal(), unreadable: [] as { path: string; message: string }[] }
+    ? { files: await deps.listLocal(), unreadable: [], failed: [] }
     : await deps.listLocalDetailed();
   const isIgnored = deps.isIgnored ?? (() => false);
-  return { files: scan.files.filter((file) => !isIgnored(file.path)), unreadable: scan.unreadable };
+  return {
+    files: scan.files.filter((file) => !isIgnored(file.path)),
+    unreadable: scan.unreadable,
+    failed: scan.failed ?? [],
+  };
 }
 
 /** 折叠碰撞组里的**每一条**路径。改名是用户的事，这里只负责把整组隔离。 */
@@ -388,6 +405,25 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
   const scanIncomplete = scan.unreadable.length > 0;
   const localFiles = scan.files;
   const localByPath = new Map(localFiles.map((file) => [file.path, file]));
+  /** 这一轮没同步成的单个文件；有拉取 / 删除没完成时游标不前进。 */
+  const failures: ItemFailure[] = [...scan.failed];
+  let pullIncomplete = false;
+  const unreadableFiles = new Set(scan.failed.map((item) => item.path));
+  /** 单条失败记进清单、接着做别的；影响全部文件的错误原样往上抛。 */
+  const failItem = (path: string, stage: ItemFailure["stage"], error: unknown, hash?: string): void => {
+    if (!isItemError(error)) throw error;
+    failures.push(itemFailure(path, stage, error, hash));
+    if (stage === "pull" || stage === "delete-local") pullIncomplete = true;
+    log("error", { path, stage, message: error instanceof Error ? error.message : String(error) });
+    finishOne();
+  };
+  const persistLedger = async (): Promise<void> => {
+    try {
+      await input.persistLedger?.();
+    } catch (error) {
+      throw new SyncRoundError(error);
+    }
+  };
 
   /*
    * ★ **旧版本留下的删除墓碑**：`imported: true` + `localHash: null` + 本地没有、也没挂冲突。
@@ -403,7 +439,7 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
    * 本地没扫全时不动（读不到的目录里可能正躺着它）；放在拼增量树之前，免得墓碑被当成「远端还在」。
    */
   for (const [path, file] of Object.entries(ledger.files)) {
-    if (file.imported && file.localHash === null && file.pendingConflict === undefined && !localByPath.has(path) && !ignored(path) && !scanIncomplete) {
+    if (file.imported && file.localHash === null && file.pendingConflict === undefined && !localByPath.has(path) && !unreadableFiles.has(path) && !ignored(path) && !scanIncomplete) {
       delete ledger.files[path];
     }
   }
@@ -539,6 +575,7 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
   const caseFoldPaths = caseFoldCollisionPaths([
     ...remoteTree.entries.map((entry) => entry.path),
     ...localFiles.map((file) => file.path),
+    ...unreadableFiles,
     ...Object.keys(ledger.files).filter((path) => !ignored(path)),
   ]);
 
@@ -573,7 +610,8 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
       if (pending.remoteId !== null) resolvedCaseFoldRemote.set(path, pending.remoteId);
       continue;
     }
-    if (remoteFullyKnown) {
+    // 本机那份读不出来：不知道它现在是哪一版，冲突原样挂着。
+    if (remoteFullyKnown && !unreadableFiles.has(path)) {
       const currentLocal = localByPath.get(path)?.hash ?? null;
       const currentRemote = treeEntryByPath.get(path)?.hash ?? null;
       /*
@@ -663,13 +701,20 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
   const pushPlan = {
     added: rawPushPlan.added.filter((file) => !caseFoldPaths.has(file.path)),
     modified: rawPushPlan.modified.filter((file) => !caseFoldPaths.has(file.path)),
-    deleted: rawPushPlan.deleted.filter((path) => !caseFoldPaths.has(path)),
+    // 读不出来 ≠ 删了。
+    deleted: rawPushPlan.deleted.filter((path) => !caseFoldPaths.has(path) && !unreadableFiles.has(path)),
   };
+  /*
+   * 本机读不出来的文件，远端那边的变化也先放着：不知道本机这份改没改过，写下去可能盖掉它。
+   * 但要记得没做完（`pullIncomplete`）：游标一前进，之后就再也看不到这次变化了。
+   */
+  const plannedPaths = [...plannedPullPlan.download, ...plannedPullPlan.conflicts].map((item) => item.path);
+  if ([...plannedPaths, ...plannedPullPlan.removeLocal].some((path) => unreadableFiles.has(path))) pullIncomplete = true;
   const pullPlan = {
     ...plannedPullPlan,
-    download: plannedPullPlan.download.filter((item) => !caseFoldPaths.has(item.path)),
-    removeLocal: plannedPullPlan.removeLocal.filter((path) => !caseFoldPaths.has(path)),
-    conflicts: plannedPullPlan.conflicts.filter((item) => !caseFoldPaths.has(item.path)),
+    download: plannedPullPlan.download.filter((item) => !caseFoldPaths.has(item.path) && !unreadableFiles.has(item.path)),
+    removeLocal: plannedPullPlan.removeLocal.filter((path) => !caseFoldPaths.has(path) && !unreadableFiles.has(path)),
+    conflicts: plannedPullPlan.conflicts.filter((item) => !caseFoldPaths.has(item.path) && !unreadableFiles.has(item.path)),
     ...(plannedPullPlan.inSync === undefined
       ? {}
       : { inSync: plannedPullPlan.inSync.filter((item) => !caseFoldPaths.has(item.path)) }),
@@ -935,7 +980,8 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
   for (const file of [...pushAdded, ...pushModified]) {
     const skip = input.skipPush?.(file.path, file.hash) ?? null;
     if (skip !== null) {
-      rejectedPushes.push({ path: file.path, hash: file.hash, ...skip });
+      if (skip.reason === "refused") failures.push({ path: file.path, stage: "push", message: skip.message, retryable: false, hash: file.hash });
+      else rejectedPushes.push({ path: file.path, hash: file.hash, reason: skip.reason, message: skip.message });
       finishOne();
       continue;
     }
@@ -943,10 +989,17 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
     pushItems.push(file);
   }
   // ★ 先落盘、再发请求：响应丢了 / 中途关窗时，下一次要靠它认出「远端那版就是自己推的」。
-  if (pushItems.length > 0) await input.persistLedger?.();
+  if (pushItems.length > 0) await persistLedger();
   await runBounded(pushItems, concurrency, async (file) => {
     const did = deps.didOf(file.path);
-    const bytes = await deps.readLocal(file.path);
+    let bytes: Uint8Array;
+    try {
+      bytes = await deps.readLocal(file.path);
+    } catch (error) {
+      forgetPendingPush(ledger, file.path, file.hash);
+      failItem(file.path, "push", error, file.hash);
+      return;
+    }
     // CAS 依据 = 上次同步时**远端**那一版；`null` 表示本地认为远端还没有这一条。
     const put = (): ReturnType<SyncProvider["put"]> =>
       provider.put({ did, bytes, hash: file.hash, baseHash: ledger.files[file.path]?.remoteHash ?? null });
@@ -958,7 +1011,7 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
         // 409 撞上的是**自己**上一次推的（那次没等到响应）：以它为基准再推一次。
         confirmPendingPush(ledger, file.path, current, { now: now(), allocateBid: (path) => allocateBid(ledger, path) });
         notePendingPush(ledger, file.path, file.hash);
-        await input.persistLedger?.();
+        await persistLedger();
         log("push", { path: file.path, confirmedLate: 1 });
         result = await put();
       }
@@ -980,7 +1033,10 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
         finishOne();
         return;
       }
-      throw error;
+      // 服务端明确不收这一条（名字不合法、只读成员）：没有写进去，不算「没确认」。
+      if (isItemError(error)) forgetPendingPush(ledger, file.path, file.hash);
+      failItem(file.path, "push", error, file.hash);
+      return;
     }
     // 走到这里就有了明确的答复（成功或冲突），不再是「没确认」。
     clearPendingPush(ledger, file.path);
@@ -1080,12 +1136,18 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
     const did = deps.didOf(path);
     const remove = (): ReturnType<SyncProvider["delete"]> =>
       provider.delete({ did, baseHash: ledger.files[path]?.remoteHash ?? null });
-    let result = await remove();
-    const unconfirmed = "conflict" in result ? result.conflict.current : null;
-    if (unconfirmed !== null && isOwnPendingPush(ledger, path, unconfirmed.hash)) {
-      // 删之前最后一次推送其实成功了，只是没等到响应：以它为基准再删。
-      confirmPendingPush(ledger, path, unconfirmed, { now: now(), allocateBid: (item) => allocateBid(ledger, item) });
+    let result: Awaited<ReturnType<SyncProvider["delete"]>>;
+    try {
       result = await remove();
+      const unconfirmed = "conflict" in result ? result.conflict.current : null;
+      if (unconfirmed !== null && isOwnPendingPush(ledger, path, unconfirmed.hash)) {
+        // 删之前最后一次推送其实成功了，只是没等到响应：以它为基准再删。
+        confirmPendingPush(ledger, path, unconfirmed, { now: now(), allocateBid: (item) => allocateBid(ledger, item) });
+        result = await remove();
+      }
+    } catch (error) {
+      failItem(path, "delete-remote", error);
+      return;
     }
     if ("conflict" in result) {
       /*
@@ -1148,6 +1210,24 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
    */
   /** 把一条拉取结果落到本地并记账（单条与批量两条路径共用这一份）。 */
   const applyPulled = async (item: { path: string; sha: string }, read: ProviderReadResult | null): Promise<void> => {
+    try {
+      await writePulled(item, read);
+    } catch (error) {
+      failItem(item.path, "pull", error);
+    }
+  };
+  /** 单独取一条并落地；取不到（只关它自己的错）同样记进清单。 */
+  const pullOne = async (item: { path: string; sha: string }): Promise<void> => {
+    let read: ProviderReadResult | null;
+    try {
+      read = await provider.read(deps.didOf(item.path));
+    } catch (error) {
+      failItem(item.path, "pull", error);
+      return;
+    }
+    await applyPulled(item, read);
+  };
+  const writePulled = async (item: { path: string; sha: string }, read: ProviderReadResult | null): Promise<void> => {
     if (read === null) {
       /*
        * 列树时还在、读的时候没了（另一端刚删）→ 不算错：留给**下一次同步**按
@@ -1224,12 +1304,12 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
     // 先小后大：几百篇小笔记先落地，界面上先「有东西」，大文件慢慢来。
     type PullItem = (typeof pullPlan.download)[number];
 
-    /** 取一批；404 逐条退回，413 对半拆批，其余错误如实抛（见下）。 */
-    const readChunk = async (items: PullItem[]): Promise<{ item: PullItem; result: ProviderReadResult | null }[]> => {
+    /** 取一批并落地；404 逐条退回，413 / 400 对半拆批，其余错误如实抛（见下）。 */
+    const pullChunk = async (items: PullItem[]): Promise<void> => {
       const dids = items.map((item) => deps.didOf(item.path));
+      let results: Map<string, ProviderReadResult>;
       try {
-        const results = await provider.readMany!(dids);
-        return items.map((item, index) => ({ item, result: results.get(dids[index]!) ?? null }));
+        results = await provider.readMany!(dids);
       } catch (error) {
         /*
          * ★ **429 / 网络错误不能退化成逐条读**。
@@ -1244,42 +1324,35 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
         const status = error instanceof SyncProviderError ? error.status : null;
         if (status === 404) {
           log("pull", { batchFailed: true, reason: error instanceof Error ? error.message : String(error) });
-          const out: { item: PullItem; result: ProviderReadResult | null }[] = [];
-          for (let index = 0; index < items.length; index += 1) {
-            out.push({ item: items[index]!, result: await provider.read(dids[index]!) });
-          }
-          return out;
+          for (const item of items) await pullOne(item);
+          return;
         }
-        if (status === 413) {
+        if (status === 413 || status === 400) {
           /*
            * 413 有两种：整批超过 `FILES_BATCH_MAX_BYTES`，或单条超过 `maxFileBytes`。
            * 对半拆对两者都成立：整批超限几次拆分就回到上限内；单条超限拆到 1 条时，
-           * `read()` 会抛出与服务端一致的那条错误（和旧行为一样，不掩盖真错误）。
+           * `read()` 会给出与服务端一致的那条错误，记到它自己头上。400（某一条的标识不合法）同理。
            */
           if (items.length === 1) {
-            log("pull", { batchFailed: true, reason: "single item too large" });
-            return [{ item: items[0]!, result: await provider.read(dids[0]!) }];
+            log("pull", { batchFailed: true, reason: status === 413 ? "single item too large" : "single item rejected" });
+            await pullOne(items[0]!);
+            return;
           }
           log("pull", { batchSplit: items.length });
           const middle = Math.ceil(items.length / 2);
-          return [...(await readChunk(items.slice(0, middle))), ...(await readChunk(items.slice(middle)))];
+          await pullChunk(items.slice(0, middle));
+          await pullChunk(items.slice(middle));
+          return;
         }
         throw error;
       }
+      for (const [index, item] of items.entries()) await applyPulled(item, results.get(dids[index]!) ?? null);
     };
-    await runBounded(chunks, concurrency, async (items) => {
-      for (const { item, result } of await readChunk(items)) {
-        await applyPulled(item, result);
-      }
-    });
+    await runBounded(chunks, concurrency, pullChunk);
     // 大文件同时只取两个：它们拼的是带宽，不是往返，并发开大只会让每一个都更慢。
-    await runBounded(singles, Math.min(2, concurrency), async (item) => {
-      await applyPulled(item, await provider.read(deps.didOf(item.path)));
-    });
+    await runBounded(singles, Math.min(2, concurrency), pullOne);
   } else {
-    await runBounded(pullPlan.download, concurrency, async (item) => {
-      await applyPulled(item, await provider.read(deps.didOf(item.path)));
-    });
+    await runBounded(pullPlan.download, concurrency, pullOne);
   }
 
   /* -------------------------------------------------------------- 删除（拉取侧） */
@@ -1318,7 +1391,7 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
           finishOne();
           log("delete", { path });
         } catch (error) {
-          console.warn("[opennote] 同步：删本地这一条失败", path, error);
+          failItem(path, "delete-local", error);
         }
       }
     }
@@ -1338,7 +1411,9 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
    *
    * 代价是自己推上去的那几条下一轮会再看见一次；它们的标识与账本相同，不会引起任何动作。
    */
-  const checkpoint = input.cursorHint || tree.cursor || null;
+  // 有没完成的拉取或删除：游标停在原地，下一轮还能从同一批变更里看到它们。
+  if (pullIncomplete) log("checkpoint", { held: true });
+  const checkpoint = pullIncomplete ? null : input.cursorHint || tree.cursor || null;
   let checkpointError: unknown;
   if (checkpoint !== null) {
     try {
@@ -1370,6 +1445,7 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
     deletedPaths,
     remoteDeletedPaths,
     rejectedPushes,
+    failures,
     ledger,
     appliedPaths,
     unknownDids,
@@ -1390,7 +1466,9 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
  */
 export async function hasPendingLocalChanges(ledger: SyncLedger, deps: SyncEngineDeps): Promise<boolean> {
   const isIgnored = deps.isIgnored ?? (() => false);
-  const localFiles = (await deps.listLocal()).filter((file) => !isIgnored(file.path));
+  const scan = await scanLocal(deps);
+  const localFiles = scan.files;
+  const unreadableFiles = new Set(scan.failed.map((item) => item.path));
   const baselineView: BaselineLike = {
     files: Object.fromEntries(Object.entries(ledger.files).filter(([path]) => !isIgnored(path))),
   };
@@ -1399,7 +1477,7 @@ export async function hasPendingLocalChanges(ledger: SyncLedger, deps: SyncEngin
   return (
     plan.added.some((file) => pushable(file.path)) ||
     plan.modified.some((file) => pushable(file.path)) ||
-    plan.deleted.some(pushable)
+    plan.deleted.some((path) => pushable(path) && !unreadableFiles.has(path))
   );
 }
 

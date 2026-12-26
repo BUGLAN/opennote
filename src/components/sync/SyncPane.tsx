@@ -47,6 +47,7 @@ import {
 } from "../../sync/account";
 import { manualSync, setWorkspaceSyncEnabled, syncUiStore } from "../../sync/appSync";
 import { passphraseProblem } from "../../sync/vault";
+import { SyncFailures } from "./SyncFailures";
 import { ConflictPanel } from "../ConflictPanel";
 import { Icon } from "../Icons";
 import { Modal } from "../Overlays";
@@ -851,6 +852,8 @@ function Hero({ workspace }: { workspace: WorkspaceRecord | null }): ReactNode {
       />
     );
   }
+  const failed = last?.failures?.length ?? 0;
+  if (failed > 0) return <HeroBox attn icon="info" title={`有 ${failed} 个文件没有同步`} sub="其余的照常同步。" action={retry} />;
   if (last && last.unknownDids > 0) {
     // 文件名对照表（m:pathmap）里还没有它们：通常是建它们的那台设备还没装新版、或还没同步完一轮。
     return (
@@ -961,6 +964,7 @@ function MainView({ workspace, onDownloadRemote }: { workspace: WorkspaceRecord 
     <div className="sync-pane">
       <Hero workspace={workspace} />
       {conflicts.length > 0 ? <ConflictPanel conflicts={conflicts} /> : null}
+      <SyncFailures last={ui.last} />
 
       <NotebookList workspace={workspace} remote={notebooks} newMode={newMode} onToggle={toggle} onDownloadRemote={onDownloadRemote} />
       <NewNotebookEncryption mode={newMode} onMode={setNewMode} />

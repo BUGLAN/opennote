@@ -31,10 +31,12 @@
  */
 
 import { sha256 } from "@noble/hashes/sha2.js";
+import { assertSafeRelative } from "../fs/paths";
 import type { CryptoMode } from "../../shared/contract";
 import { normalizeNfc, normalizePath } from "../../shared/paths";
 import { decryptContent, didForPath, didForPlainPath, ehashOf, encryptContent, notebookKeysFrom, openContent, type NotebookKeys } from "./crypto";
 import type { EngineLocalFile, LocalChanged, SyncEngineDeps } from "./engine";
+import { itemFailure, UndecryptableError, type ItemFailure } from "./itemFailures";
 import type { HashCache } from "./hashCache";
 import { shouldSkipEntry, type IgnoreRules } from "./ignore";
 import { toHex } from "./accountKey";
@@ -123,6 +125,15 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   return true;
 }
 
+function isUsablePath(path: string): boolean {
+  try {
+    assertSafeRelative(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** 规范化 + 过滤：给出「这个工作区里**该同步**的文件」。 */
 export function selectSyncableEntries(entries: LocalEntry[], rules: IgnoreRules): LocalEntry[] {
   const out: LocalEntry[] = [];
@@ -203,9 +214,25 @@ export function createWorkspaceEngineDeps(options: WorkspaceEngineOptions): Sync
     cache.entries[path] = { size: stats.size, mtimeMs: stats.mtimeMs, hash };
   };
 
-  /** 过滤 + 算哈希（`listLocal` 与 `listLocalDetailed` 共用这一份，别写两遍）。 */
-  const hashEntries = async (entries: LocalEntry[]): Promise<EngineLocalFile[]> => {
-      const syncable = selectSyncableEntries(entries, options.rules);
+  /**
+   * 过滤 + 算哈希（`listLocal` 与 `listLocalDetailed` 共用这一份，别写两遍）。
+   *
+   * 某一个文件读不出来只影响它自己：记进 `failed`，其余照常。
+   */
+  const hashEntries = async (entries: LocalEntry[]): Promise<{ files: EngineLocalFile[]; failed: ItemFailure[] }> => {
+      const failed: ItemFailure[] = [];
+      /*
+       * 名字里有反斜杠的（只有 macOS / Linux 建得出来）不能往下走：规范化会把它当成目录分隔符，
+       * `a\\b.md` 变成 `a/b.md` —— 那是另一个文件。
+       */
+      const usable = entries.filter((entry) => {
+        if (!entry.path.includes("\\")) return true;
+        if (!entry.isDir && !shouldSkipEntry(options.rules, entry.path, false)) {
+          failed.push({ path: entry.path, stage: "read", message: "名字里有反斜杠，别的设备上建不出这个文件", retryable: false });
+        }
+        return false;
+      });
+      const syncable = selectSyncableEntries(usable, options.rules);
       const out: EngineLocalFile[] = [];
       for (const entry of syncable) {
         /*
@@ -227,7 +254,14 @@ export function createWorkspaceEngineDeps(options: WorkspaceEngineOptions): Sync
           out.push({ path: entry.path, hash: cached.hash, bytes: entry.size });
           continue;
         }
-        const bytes = await options.backend.read(entry.path);
+        let bytes: Uint8Array;
+        try {
+          bytes = await options.backend.read(entry.path);
+        } catch (error) {
+          // 名字本身就不能用的（例如带冒号），再试多少次都一样。
+          failed.push({ ...itemFailure(entry.path, "read", error), retryable: isUsablePath(entry.path) });
+          continue;
+        }
         const hash = await hashOf(bytes);
         if (cache !== undefined && entry.size !== undefined && entry.mtimeMs !== undefined) {
           cache.entries[entry.path] = { size: entry.size, mtimeMs: entry.mtimeMs, hash };
@@ -241,23 +275,19 @@ export function createWorkspaceEngineDeps(options: WorkspaceEngineOptions): Sync
           if (!alive.has(path)) delete cache.entries[path];
         }
       }
-      return out;
+      return { files: out, failed };
   };
 
   return {
-    listLocal: async () => hashEntries(await options.backend.list()),
+    listLocal: async () => (await hashEntries(await options.backend.list())).files,
     /*
      * ★ 带「扫描是否完整」的那一版（H3）：后端报出读不到的目录时，引擎会因此
      * **挂起删除推断**（只挂起删除，新增/修改照常 —— 一个被占用的目录不该让整个笔记本停摆）。
      */
-    ...(options.backend.listWithIssues === undefined
-      ? {}
-      : {
-          listLocalDetailed: async () => {
-            const scan = await options.backend.listWithIssues!();
-            return { files: await hashEntries(scan.entries), unreadable: scan.unreadable };
-          },
-        }),
+    listLocalDetailed: async () => {
+      const scan = await (options.backend.listWithIssues?.() ?? options.backend.list().then((entries) => ({ entries, unreadable: [] })));
+      return { ...(await hashEntries(scan.entries)), unreadable: scan.unreadable };
+    },
     hashOf,
     didOf,
     knownPaths: options.knownPaths,
@@ -299,7 +329,14 @@ export function createWorkspaceEngineDeps(options: WorkspaceEngineOptions): Sync
     writeLocal: async (path, bytes, expected) => {
       const normalized = normalizeNfc(normalizePath(path));
       // 解不开就**抛**（绝不要把密文当明文写到盘上 —— 那会把笔记静默变成乱码）。
-      const plain = keys ? decryptContent(keys, didOf(normalized), options.notebookId, bytes) : bytes;
+      let plain = bytes;
+      if (keys) {
+        try {
+          plain = decryptContent(keys, didOf(normalized), options.notebookId, bytes);
+        } catch (error) {
+          throw new UndecryptableError(error);
+        }
+      }
       const hash = await hashOf(plain);
       return exclusive(normalized, async (files) => {
         const current = await currentHash(files, normalized);
