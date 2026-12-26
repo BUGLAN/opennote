@@ -617,3 +617,54 @@ describe("★ 补跑期间到来的请求不丢", () => {
     expect(runner.status().phase).toBe("idle");
   });
 });
+
+describe("与同步互斥的一段（exclusive）", () => {
+  it("等正在跑的一轮结束才执行，执行期间来的请求排在它后面", async () => {
+    const order: string[] = [];
+    let release: () => void = () => undefined;
+    const sync = controllable();
+    const runner = createSyncRunner({
+      syncOnce: async () => {
+        order.push("sync");
+        return sync.syncOnce();
+      },
+    });
+    const round = runner.request("startup");
+    const job = runner.exclusive(async () => {
+      order.push("job");
+      await new Promise<void>((resolve) => (release = resolve));
+      order.push("job-end");
+      return 7;
+    });
+    await settle();
+    expect(order).toEqual(["sync"]);
+    sync.open();
+    await round;
+    await settle();
+    expect(order).toEqual(["sync", "job"]);
+
+    const next = runner.request("manual");
+    await settle();
+    expect(order).toEqual(["sync", "job"]);
+    release();
+    expect(await job).toBe(7);
+    await settle();
+    expect(order).toEqual(["sync", "job", "job-end", "sync"]);
+    sync.open();
+    await next;
+  });
+
+  it("里面抛错照样抛给调用方，之后的同步不受影响", async () => {
+    const runner = createSyncRunner({ syncOnce: async () => result() });
+    await expect(runner.exclusive(async () => { throw new Error("写不进去"); })).rejects.toThrow("写不进去");
+    expect(await runner.request("manual")).not.toBeNull();
+  });
+
+  it("noteConflicts 立刻更新状态，不用等下一轮", async () => {
+    const seen: SyncStatus[] = [];
+    const runner = createSyncRunner({ syncOnce: async () => result(), onStatus: (status) => seen.push(status) });
+    await runner.request("startup");
+    runner.noteConflicts(1);
+    expect(seen.at(-1)).toMatchObject({ phase: "idle", conflicts: 1 });
+  });
+});

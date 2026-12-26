@@ -55,7 +55,7 @@ function caseFoldCollisionError(session: SyncSession, path: string): ResolutionO
 }
 
 /** 裁决前把放弃的那一份存进历史。存不上就抛 —— 调用方不得继续裁决。空内容没有可保留的，跳过。 */
-async function keepDiscarded(session: SyncSession, path: string, plain: Uint8Array): Promise<void> {
+export async function keepDiscarded(session: Pick<SyncSession, "deps">, path: string, plain: Uint8Array): Promise<void> {
   if (plain.length === 0) return;
   if (session.deps.saveDiscarded === undefined) throw new Error("这个笔记本没有接上历史，放弃的那一份存不下来，没有裁决。");
   try {

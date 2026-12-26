@@ -19,12 +19,12 @@ vi.mock("./workspaces", () => ({
 
 import type { FileSystemBackend } from "../fs/types";
 import { createBackendSyncFiles } from "../sync/backendFiles";
-import { clearConflicts, listConflicts } from "../sync/conflicts";
 import { createHashCache } from "../sync/hashCache";
-import { resetSyncActiveForTests, setSyncActive } from "../sync/mode";
+import { setUnsavedEditKeeper } from "../sync/mode";
 import { createMemoryProvider, type MemoryProvider } from "../sync/providers/memory";
 import { createSyncSession, type SyncSession } from "../sync/session";
 import { createSyncLedger } from "../sync/state";
+import { keepUnsavedEdit } from "../sync/unsavedEdit";
 import { applyExternalPaths, closeWorkspace, currentBackend, flushAll, getLibrary, openWorkspace, updateNoteContent } from "./library";
 import { patchUi } from "./ui";
 
@@ -52,6 +52,7 @@ async function twoDevices(files: Record<string, string>) {
   const diskB = harness.scenario("B", () => undefined);
   await openWorkspace(records.get("B")!, { silent: true });
   const b = sessionOn(currentBackend()!, provider);
+  setUnsavedEditKeeper((edit) => b.runner.exclusive(() => keepUnsavedEdit(b, edit, { persist: async () => undefined })));
   await applyExternalPaths((await b.syncNow())!.appliedPaths);
   return { provider, diskA, a, diskB, b };
 }
@@ -69,18 +70,16 @@ function duringDownload(provider: MemoryProvider, action: () => Promise<void>): 
 
 beforeEach(async () => {
   harness.reset();
-  clearConflicts();
-  resetSyncActiveForTests();
+  setUnsavedEditKeeper(null);
   vi.useFakeTimers();
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
   patchUi({ autoSave: "onFocusChange" });
   await closeWorkspace().catch(() => undefined);
-  setSyncActive(true);
 });
 
 afterEach(async () => {
   await closeWorkspace().catch(() => undefined);
-  resetSyncActiveForTests();
+  setUnsavedEditKeeper(null);
   vi.useRealTimers();
 });
 
@@ -157,7 +156,7 @@ describe("写盘与保存挨在一起", () => {
     expect(diskA.text("a.md")).toBe("2 + B 的保存");
   });
 
-  it("同步正在写这一篇时用户保存 ⇒ 不会悄悄盖掉远端那一版：用户的字进历史并列为冲突", async () => {
+  it("同步正在写这一篇时用户保存 ⇒ 不会悄悄盖掉远端那一版：用户的字留在编辑器和盘上，列为冲突", async () => {
     const { diskA, a, diskB, b } = await twoDevices({ "a.md": "base" });
     diskA.seed("a.md", "A 改的一整版内容");
     await a.syncNow();
@@ -175,8 +174,12 @@ describe("写盘与保存挨在一起", () => {
     await b.syncNow();
     await saving;
 
-    expect(diskB.text("a.md")).toBe("A 改的一整版内容");
-    expect(listConflicts().map((item) => item.path)).toEqual(["a.md"]);
-    expect(diskB.paths().filter((path) => path.startsWith(".opennote/history/a.md/")).map((path) => diskB.text(path))).toContain("B 的字");
+    expect(getLibrary().notes["a.md"]?.content).toBe("B 的字");
+    expect(diskB.text("a.md")).toBe("B 的字");
+    const again = (await b.syncNow())!;
+    expect(again.pushed).toBe(0);
+    expect(again.conflicts.map((item) => [item.path, item.kind])).toEqual([["a.md", "both-modified"]]);
+    await a.syncNow();
+    expect(diskA.text("a.md")).toBe("A 改的一整版内容");
   });
 });

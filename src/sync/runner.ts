@@ -128,6 +128,18 @@ export interface SyncRunner {
    * 所以这里只更新「上次同步时间」，不碰 `conflicts`（那是上一轮的事实）。
    */
   noteUpToDate(): void;
+  /**
+   * 两轮之间新记下（或撤掉）了冲突：更新「待处理」的数字，不用等下一轮跑完才显示。
+   * 正在跑的那一轮会自己发布结束状态，这里不抢。
+   */
+  noteConflicts(count: number): void;
+  /**
+   * 在**没有同步在跑**的时候执行一段会同时动磁盘和账本的代码，执行期间也不会开始新的一轮。
+   *
+   * 引擎一轮里「扫描本地」与「读账本」之间没有锁；别处若在中间先改了磁盘、后改账本，
+   * 引擎会把改到一半的状态当成普通的本地修改推上去。
+   */
+  exclusive<T>(job: () => Promise<T>): Promise<T>;
   /** 本地写成功之后调（去抖）。重复调用只保留最后一次。 */
   scheduleAfterLocalWrite(): void;
   /** 停掉定时器（关工作区 / 卸载）。 */
@@ -189,6 +201,19 @@ export function createSyncRunner(deps: SyncRunnerDeps): SyncRunner {
   /** 对象自引用（定时器要回调 `request`，而它在对象字面量里）。 */
   let runner: SyncRunner | null = null;
   let disposed = false;
+  /** 正在进行（或排着队）的最后一件事：一轮同步，或一段 `exclusive`；空闲时为 null。 */
+  let turn: Promise<unknown> | null = null;
+
+  /** 一轮同步与 `exclusive` 互斥、先来先做。空闲时立即开始（不多等一个微任务）。 */
+  const inTurn = <T>(job: () => Promise<T>): Promise<T> => {
+    const mine = turn === null ? job() : turn.then(job);
+    const settled = mine.then(() => undefined, () => undefined);
+    turn = settled;
+    void settled.then(() => {
+      if (turn === settled) turn = null;
+    });
+    return mine;
+  };
 
   const publish = (status: SyncStatus): void => {
     current = status;
@@ -267,6 +292,13 @@ export function createSyncRunner(deps: SyncRunnerDeps): SyncRunner {
       publish({ phase: "idle", lastSyncedAt, conflicts });
     },
 
+    noteConflicts(count: number): void {
+      conflicts = count;
+      if (current.phase === "idle") publish({ ...current, conflicts });
+    },
+
+    exclusive: inTurn,
+
     /** 引擎每完成一个文件回调一次（session 把它接到引擎的 onProgress 上）。 */
     reportProgress(newProgress: SyncProgress): void {
       progress = newProgress;
@@ -307,7 +339,7 @@ export function createSyncRunner(deps: SyncRunnerDeps): SyncRunner {
            */
           do {
             pendingAgain = false;
-            last = await runOnce();
+            last = await inTurn(runOnce);
           } while (pendingAgain && !disposed);
           return last;
         } finally {

@@ -48,11 +48,9 @@ import { desktopBridge, type WorkspaceFileChange } from "../desktop/bridge";
 // 本文件只负责把它们接进「扫描 → 内存镜像 → 防抖落盘」的既有链路。
 import { parseCanvas, serializeCanvas } from "../canvas/jsonCanvas";
 import { canvasesReferencing as findCanvasRefs, rewriteFileRefs } from "../canvas/refs";
-import { sha256Hex } from "../lib/clip/hash";
-// 同步层（P0）：冲突账本与「有没有开同步」这个开关。**方向永远是 data/ → sync/**，
-// 不许反过来（`src/sync/*` 不 import `data/*`），否则两边互相 import 成环。
-import { clearConflicts, recordConflict, remapConflict, resolveConflict } from "../sync/conflicts";
-import { isSyncActive } from "../sync/mode";
+// 同步层登记的「未落盘内容撞上磁盘新版」处理函数。**方向永远是 data/ → sync/**，
+// 不许反过来（`src/sync/*` 不静态 import 本文件），否则两边互相 import 成环。
+import { unsavedEditKeeper, type KeepOutcome } from "../sync/mode";
 import { beginWrite, fileStates, type FileRecord, type FileStamp } from "./fileStates";
 import { listOptionalDirectory, readOptionalText } from "./optionalFiles";
 import { searchTextOf, searchableText, stopWarmingSearchText, warmSearchText } from "./searchText";
@@ -792,8 +790,6 @@ function resetWorkspaceTransients(): void {
   lastAutoRenameAt.clear();
   editorComposing.clear();
   autoRenameDelay = AUTO_RENAME_DELAY;
-  // 冲突是**按路径**记的，而同一路径在另一个笔记本是另一篇笔记 —— 不得跨库携带（同 D22 规则）。
-  clearConflicts();
 }
 
 /** Make sure the workspace has the folders the notebook expects. */
@@ -962,7 +958,8 @@ async function runWatchRescan(): Promise<void> {
  *
  * 处置与 flushNote 的保存前检查同源（`reconcileExternalChange`，磁盘赢 D3）：
  *   - 干净笔记被外部改了 → 直接采纳磁盘（编辑器重载保光标），不占前像；
- *   - dirty 笔记被外部改了 → 未保存文本进隐藏前像，然后采纳磁盘；
+ *   - dirty 笔记被外部改了 → 没开同步：未保存文本进隐藏前像，然后采纳磁盘；
+ *     开着同步：编辑器内容不动，两版记成一条冲突；
  *   - 磁盘上还是我们自己写的上一版（自写过滤漏网）→ 我的赢，照常走保存；
  *   - 新 .md → 入树（父目录节点一并补）；已知笔记消失 → 出树并关标签。
  *
@@ -1054,6 +1051,8 @@ async function refreshPaths(target: FileSystemBackend, changes: WorkspaceFileCha
     const known = libraryStore.get().notes[id] ?? libraryStore.get().trash[id];
     const exists = await target.exists(id).catch(() => false);
     if (!exists) {
+      // 远端删了它，而编辑器里还有没落盘的字：和「远端改了」一样保留，不能连字一起出树。
+      if (known && libraryStore.get().dirty[id] && (await keepUnsavedBuffer(id)) !== "disk-wins") continue;
       if (known) {
         // 外部删除：出树、关标签、清记录。历史快照留在磁盘上（purge 才真正删）。
         setState((prev) => {
@@ -1094,18 +1093,10 @@ async function refreshPaths(target: FileSystemBackend, changes: WorkspaceFileCha
       const dirty = Boolean(libraryStore.get().dirty[id]);
       if (!dirty) {
         // 干净：磁盘为准，直接采纳（不占前像——旧版本本就在历史里）。
-        //
-        // ⚠️ **不能无条件撤掉冲突**：`rescanWorkspace` 每次都会调到这里，而它自己那一步
-        // 「两边都改 → 记账本 → 采纳磁盘」之后 `dirty` 也已经清了。无条件撤掉会把刚刚
-        // 记下的冲突立刻抹掉（实测：`[reconcile] sync=true` 记上了，紧接着就没了）。
-        // 只有「磁盘上这一版确实是我们记录的那一版」才算这条路径重新收敛了。
-        const record = fileStates.get(id);
-        if (record && normalizeEol(onDisk) === normalizeEol(record.content)) resolveConflict(id);
         adoptExternal(id, onDisk, stat);
         continue;
       }
-      const latest = libraryStore.get().notes[id] ?? libraryStore.get().trash[id];
-      await reconcileExternalChange(id, { content: onDisk, stat }, fileStates.get(id), latest?.content ?? known.content);
+      await settleDirtyNote(target, id);
       continue;
     }
     // 新笔记：入树（父目录节点一并补，与 restoreNote 同款）。
@@ -1332,21 +1323,20 @@ function adoptExternal(id: Id, content: string, stat: FileStamp): void {
  *
  * - 磁盘 = buffer → 磁盘已是内存那版：刷新记录、清 dirty（`unchanged`）；
  * - 磁盘 = record.content（我们自己写的上一版）→ 我的赢，调用方照常覆盖（`mine-wins`）；
- * - 其余 = 真外部改动 → 按**处境**分两种语义（§6.1 L2，见 `src/sync/mode.ts` 的表）：
+ * - 其余 = 真外部改动 → 按**处境**分两种语义（见 `src/sync/mode.ts` 的表）：
  *   - 没开同步：磁盘赢（D3）—— buffer 进前像，采纳磁盘，返回 `adopted`；
- *   - **开着同步**：可能是「本地改了 + 远端也改了」→ **只报不猜**：进冲突账本，
- *     同时仍把 buffer 存进隐藏前像（两版都留得住），然后采纳磁盘，返回 `conflicted`。
+ *   - **开着同步**：**只报不猜** —— 编辑器内容和磁盘都不动，返回 `collided`；调用方随后交给
+ *     `keepUnsavedBuffer`，把两版记成一条冲突。
  *
- * **为什么开了同步也采纳磁盘**：光标与内存必须先落在一个确定状态上，否则编辑会卡住；
- * 而「不丢东西」由两件事保证 —— 本地那版进了 `.opennote/history/`（前像），
- * 这条路径进了冲突账本（用户看得见、能裁决）。这条区分正是 §6.1 的 L2 层。
+ * `syncDeclined`：同步已经答过「这一篇不归我管」，直接按磁盘赢处理。
  */
 async function reconcileExternalChange(
   id: Id,
   disk: { content: string; stat: FileStamp },
   record: FileRecord | undefined,
   bufferContent: string,
-): Promise<{ outcome: "adopted" | "unchanged" | "mine-wins" | "conflicted"; path: string }> {
+  syncDeclined: boolean,
+): Promise<"adopted" | "unchanged" | "mine-wins" | "collided"> {
   const diskNorm = normalizeEol(disk.content);
   const bufferNorm = normalizeEol(bufferContent);
   if (diskNorm === bufferNorm) {
@@ -1355,31 +1345,95 @@ async function reconcileExternalChange(
     fileStates.noteEdited(id);
     fileStates.adoptFromDisk(id, disk.content, disk.stat);
     markClean(id);
-    /*
-     * 两边恰好一样 ⇒ 这不是冲突（false conflict，Unison）。**之前误报的要撤掉**。
-     *
-     * ⚠️ 这里原来写的是 `clearConflictIfIdentical(id, null, null)`，而那个函数在任一标识为
-     * `null` 时**恒返回 false** —— 调用看着像"撤销"，实际上是死代码，陈旧冲突永远留着（L4）。
-     * 这一支已经证明两边内容相同，直接按路径撤销即可。
-     */
-    resolveConflict(id);
-    return { outcome: "unchanged", path: id };
+    return "unchanged";
   }
-  if (record && diskNorm === normalizeEol(record.content)) return { outcome: "mine-wins", path: id };
-  // 真外部改动：本地这一版无论如何都先进隐藏前像（可回捞）。
+  const recorded = record ? normalizeEol(record.content) : null;
+  if (diskNorm === recorded) return "mine-wins";
+  // 内存里就是我们记录的那一版 = 没有没落盘的字，磁盘的新版直接采纳，不算两版相撞。
+  if (!syncDeclined && bufferNorm !== recorded && libraryStore.get().notes[id] && unsavedEditKeeper()) return "collided";
   await stashPreImage(id, bufferContent);
-  const conflicted = isSyncActive();
-  if (conflicted) {
-    // 明文模式下两边的标识就用内容哈希（E2EE 下换成 `ehash`，两者都只是「等价类」）。
-    recordConflict({
-      path: id,
-      kind: "both-modified",
-      localId: await sha256Hex(bufferContent),
-      remoteId: await sha256Hex(disk.content),
-    });
-  }
   adoptExternal(id, disk.content, disk.stat);
-  return { outcome: conflicted ? "conflicted" : "adopted", path: id };
+  return "adopted";
+}
+
+/** 有未落盘内容的笔记被外部改了：处理到有结论为止。 */
+async function settleDirtyNote(target: FileSystemBackend, id: Id): Promise<void> {
+  let syncDeclined = false;
+  while (backend === target) {
+    const buffer = (libraryStore.get().notes[id] ?? libraryStore.get().trash[id])?.content;
+    const stat = await target.stat(id);
+    if (buffer === undefined || stat === null) return;
+    const content = await target.readText(id);
+    if ((await reconcileExternalChange(id, { content, stat }, fileStates.get(id), buffer, syncDeclined)) !== "collided") return;
+    const kept = await keepUnsavedBuffer(id);
+    if (kept === "kept") return;
+    syncDeclined = kept === "disk-wins";
+  }
+}
+
+/** 正在处理的那几篇：等同步空下来的期间自动保存还会再来，合并成一次。 */
+const keepingBuffers = new Map<Id, Promise<KeepOutcome>>();
+
+/**
+ * 开着同步时，把编辑器里还没落盘的内容保留下来并记成冲突（做法见 `src/sync/unsavedEdit.ts`）。
+ *
+ * - `kept`：编辑器那一版已经写进磁盘；
+ * - `settled`：等同步空下来的期间局面变了（两边已经一样、另一次保存处理完了……），调用方要重新判；
+ * - `disk-wins`：没开同步、或这一篇不归同步管，调用方按「磁盘赢」处理。
+ *
+ * ⚠️ **不能在占住这条路径时调**（`withPathExclusive`）：它要等正在跑的那一轮同步，
+ * 而那一轮可能正排队等着写这条路径。
+ */
+function keepUnsavedBuffer(id: Id): Promise<KeepOutcome> {
+  const running = keepingBuffers.get(id);
+  if (running) return running;
+  const keep = unsavedEditKeeper();
+  const target = backend;
+  if (!keep || !target) return Promise.resolve("disk-wins");
+  const work = keep({
+    path: id,
+    compare: async () => {
+      const disk = (await target.exists(id)) ? normalizeEol(await target.readText(id)) : null;
+      if (backend !== target) return null;
+      // 正文在读完磁盘**之后**再取：这期间可能又敲了字。
+      const content = libraryStore.get().notes[id]?.content;
+      if (content === undefined || content === disk) return null;
+      const known = fileStates.get(id);
+      const recorded = known ? normalizeEol(known.content) : null;
+      // 任一边就是我们记录的那一版 = 只有一边动过，不是两版相撞。
+      if (disk !== null && (disk === recorded || content === recorded)) return null;
+      return { content, disk };
+    },
+    write: (content) =>
+      withPathExclusive(target, [id], async (files) => {
+        // 上传对方那一版的途中笔记被改名 / 删掉了：写下去会让旧名字复活。
+        if (backend !== target || !libraryStore.get().notes[id]) return false;
+        await writeNoteFile(files, id, content);
+        if (libraryStore.get().notes[id]?.content === content) markClean(id);
+        return true;
+      }),
+    backup: async (content) => {
+      if (content.trim() !== "") await writeSnapshot(id, content, "auto");
+    },
+  }).finally(() => keepingBuffers.delete(id));
+  keepingBuffers.set(id, work);
+  return work;
+}
+
+/** 写一篇笔记的正文并记账。`files` 是占住这条路径之后拿到的那一份。 */
+async function writeNoteFile(files: FileSystemBackend, id: Id, content: string): Promise<void> {
+  // 必须在 writeText **之前**捕获「这次写的是哪个 buffer 版本」：写盘可能横跨用户的
+  // 好几次击键，写完之后再取会把「写完那一版」错记成「用户后来敲的」。
+  beginWrite(id);
+  await files.writeText(id, content);
+  // 「真有字节落了盘」这个事实由 `writeObserver` 在 `writeText` 成功之后报告
+  // （见 `src/fs/writeLog.ts`）——这里不再自己发通知，否则一次保存会触发两轮去抖。
+  const after = await files.stat(id).catch(() => null);
+  if (after) fileStates.commitWrite(id, content, after);
+  else {
+    fileStates.takeWriteSeq(id);
+    fileStates.delete(id);
+  }
 }
 
 async function flushNote(id: Id): Promise<void> {
@@ -1400,7 +1454,10 @@ async function flushNote(id: Id): Promise<void> {
     return;
   }
   const prior = pendingWrites.get(id);
-  const write = (prior?.catch(() => undefined) ?? Promise.resolve()).then(() => withPathExclusive(target, [id], async (files) => {
+  let content = note.content;
+  let syncDeclined = false;
+  let kept = false;
+  const saveOnce = (): Promise<"done" | "collided"> => withPathExclusive(target, [id], async (files) => {
     // 核对磁盘和写入占住同一条路径：同步要写这一篇时排在后面，不会夹在中间被这里盖掉。
     const record = fileStates.get(id);
     const current = await files.stat(id).catch(() => null);
@@ -1412,39 +1469,42 @@ async function flushNote(id: Id): Promise<void> {
       if (onDisk !== null) {
         // buffer 取**最新**的内存正文：判定与留前像都不能用过期的快照。
         const latest = libraryStore.get().notes[id] ?? libraryStore.get().trash[id];
-        const { outcome } = await reconcileExternalChange(
+        const outcome = await reconcileExternalChange(
           id,
           { content: onDisk, stat: current ?? { size: onDisk.length, mtimeMs: Date.now() } },
           record,
-          latest?.content ?? note.content,
+          latest?.content ?? content,
+          syncDeclined,
         );
-        // adopted / conflicted：磁盘赢，buffer 已进前像、内存已是磁盘版本（冲突另记账本）；
-        // unchanged：磁盘本来就是内存那一版，无需写。三者都直接收工。
+        if (outcome === "collided") return "collided";
+        // adopted：磁盘赢，buffer 已进前像、内存已是磁盘版本；
+        // unchanged：磁盘本来就是内存那一版，无需写。两者都直接收工。
         // 只有 mine-wins（磁盘上还是我们自己写的上一版）才继续往下写。
-        if (outcome !== "mine-wins") return;
+        if (outcome !== "mine-wins") return "done";
       }
     }
     // 链上可能有更新的写入，或 buffer 已被「磁盘赢」采纳替换：只写**当前**内存那版。
     // 过期的捕获直接丢弃——否则旧快照会在采纳之后又把磁盘盖回去（D08 用例实测）。
     const latestNow = libraryStore.get().notes[id] ?? libraryStore.get().trash[id];
-    if (!latestNow || latestNow.content !== note.content) return;
-    // 必须在 writeText **之前**捕获「这次写的是哪个 buffer 版本」：写盘可能横跨用户的
-    // 好几次击键，写完之后再取会把「写完那一版」错记成「用户后来敲的」。
-    beginWrite(id);
-    await files.writeText(id, note.content);
-    // 「真有字节落了盘」这个事实由 `writeObserver` 在 `writeText` 成功之后报告
-    // （见 `src/fs/writeLog.ts`）——这里不再自己发通知，否则一次保存会触发两轮去抖。
-    const after = await files.stat(id).catch(() => null);
-    if (after) fileStates.commitWrite(id, note.content, after);
-    else {
-      fileStates.takeWriteSeq(id);
-      fileStates.delete(id);
+    if (!latestNow || latestNow.content !== content) return "done";
+    await writeNoteFile(files, id, content);
+    return "done";
+  });
+  const write = (prior?.catch(() => undefined) ?? Promise.resolve()).then(async () => {
+    while ((await saveOnce()) === "collided") {
+      // 路径已经放开了才能等同步（见 `keepUnsavedBuffer`）。
+      const outcome = await keepUnsavedBuffer(id);
+      kept = outcome === "kept";
+      if (kept || backend !== target) return;
+      content = libraryStore.get().notes[id]?.content ?? content;
+      syncDeclined = outcome === "disk-wins";
     }
-  }));
+  });
   pendingWrites.set(id, write);
   try {
     await write;
-    if (backend === target && (libraryStore.get().notes[id] ?? libraryStore.get().trash[id])?.content === note.content) markClean(id);
+    // `kept` 时写下去的可能是等待期间更新的那一版，脏标记由那一步自己清。
+    if (!kept && backend === target && (libraryStore.get().notes[id] ?? libraryStore.get().trash[id])?.content === content) markClean(id);
   } catch (error) {
     reportError(error, "写入笔记失败");
     throw error;
@@ -3072,8 +3132,6 @@ function remapIds(oldId: Id, newId: Id, options: { prefix?: boolean } = {}): voi
     persistNoteSoon(to, 200);
   }
   fileStates.remap(replace);
-  // 冲突账本也是路径键：改名/移动后必须跟着换，否则用户会在一个已经不存在的路径上看到冲突。
-  remapConflict(replace);
   remapKeyed(lastSnapshotAt, replace);
   // 自动改名的状态也跟着走：定时器**必须按新路径重挂**（旧 id 上那个定时器的回调闭包
   // 指向的是一个已经不存在的路径），静默期/光标行/合成状态同理。

@@ -49,7 +49,8 @@ import { createWorkspaceSyncBinding, type BindingPhase } from "./binding";
 import { createDefaultIgnoreRules, GITIGNORE_FILE, readGitignoreText, shouldSkipEntry } from "./ignore";
 import { onWorkspaceWrite } from "../fs/writeLog";
 import { normalizePath } from "../fs/paths";
-import { setSyncActive } from "./mode";
+import { setUnsavedEditKeeper, type KeepOutcome, type UnsavedEdit } from "./mode";
+import { keepUnsavedEdit } from "./unsavedEdit";
 import type { SyncStatus } from "./runner";
 /* `syncStatusBarInfo` 已移到 `statusBar.ts`（纯函数，可单独测），这里只转发。 */
 import { normalizeSyncConfig, updateWorkspaceSync, workspaceDisplayName, type WorkspaceSyncConfig } from "../data/workspaces";
@@ -256,10 +257,49 @@ function collectConflicts(ledger: SyncLedger, result: SyncOnceResult): { path: s
   for (const item of [...result.conflicts, ...result.pushConflicts]) {
     if (!byPath.has(item.path)) byPath.set(item.path, item.kind);
   }
-  for (const [path, file] of Object.entries(ledger.files)) {
-    if (file.pendingConflict !== undefined && !byPath.has(path)) byPath.set(path, file.pendingConflict.kind);
+  for (const { path, kind } of ledgerConflicts(ledger)) {
+    if (!byPath.has(path)) byPath.set(path, kind);
   }
   return [...byPath].map(([path, kind]) => ({ path, kind }));
+}
+
+/** 账本里还没裁决的冲突。 */
+function ledgerConflicts(ledger: SyncLedger): { path: string; kind: string }[] {
+  return Object.entries(ledger.files).flatMap(([path, file]) =>
+    file.pendingConflict === undefined ? [] : [{ path, kind: file.pendingConflict.kind }],
+  );
+}
+
+/**
+ * 库层发现「编辑器里有没落盘的字、磁盘上却是别的版本」时调到这里（`mode.ts` 登记）。
+ * 记完立刻更新界面：停笔之后的那一轮同步也会报出它，但断网时等不到那一轮。
+ */
+async function keepUnsaved(edit: UnsavedEdit): Promise<KeepOutcome> {
+  const session = activeSession;
+  const ledgerWrites = activeLedgerWrites;
+  if (session === null || ledgerWrites === null) return "disk-wins";
+  if (session.runner.status().phase === "syncing") {
+    // 要等这一轮跑完（首次同步可能几分钟），期间这些字只在内存里：先留一份在历史，关掉窗口也不丢。
+    const waiting = await edit.compare();
+    if (waiting !== null) await edit.backup(waiting.content);
+  }
+  return session.runner.exclusive(async () => {
+    // 排队期间会话被换掉了：旧账本已经封口，写不进去的冲突不能算记下了。
+    if (activeSession !== session) return "disk-wins";
+    let outcome: KeepOutcome;
+    try {
+      outcome = await keepUnsavedEdit(session, edit, { persist: () => ledgerWrites.persist(session.ledger), log: onBindingLog });
+    } catch (error) {
+      if (activeSession !== session) return "disk-wins"; // 同上，只是切走发生在处理到一半的时候
+      throw error;
+    }
+    if (outcome === "kept" && activeSession === session) {
+      const conflicts = ledgerConflicts(session.ledger);
+      syncUiStore.set((prev) => (prev.last === null ? prev : { ...prev, last: { ...prev.last, conflicts } }));
+      session.runner.noteConflicts(conflicts.length);
+    }
+    return outcome;
+  });
 }
 
 /**
@@ -644,7 +684,7 @@ async function attachCurrentInner(): Promise<AttachResult> {
    * ★ 迟到的结果不许接管（绑定层按代次停掉它的 controller，但这里的模块状态它管不到）：
    * 切工作区 / 改配置时两次 attach 交错，慢的那次后回来会把 `activeSession` 换成一个
    * **已被停掉**的会话 —— 之后每次保存都排进一个 dispose 过的 runner，再也不推送；
-   * 关掉工作区之后才回来的那次还会把「同步开着」重新打开。
+   * 关掉工作区之后才回来的那次还会把库层的处理函数重新登记上。
    */
   if (token !== attachToken) {
     void ledgerWrites.seal();
@@ -653,8 +693,8 @@ async function attachCurrentInner(): Promise<AttachResult> {
   if (result.ok) {
     activeSession = result.session;
     activeLedgerWrites = ledgerWrites;
-    // 库层的「外部改动」处置要看这个开关（开着同步 ⇒ 两边都改是冲突，不是磁盘赢）。
-    setSyncActive(true);
+    // 从现在起，库层遇到「没落盘的字撞上磁盘新版」交给同步记成冲突，不再是磁盘赢。
+    setUnsavedEditKeeper(keepUnsaved);
   }
   return result;
 }
@@ -682,7 +722,7 @@ export async function openWorkspaceSync(record: WorkspaceRecord, backend: FileSy
 }
 
 /**
- * 工作区关闭时调用：停掉绑定、清掉会话、退出「同步开着」的库层语义。
+ * 工作区关闭时调用：停掉绑定、清掉会话、撤掉登记在库层的处理函数。
  *
  * 返回的 Promise 在已经排队的账本落盘结束后 resolve。React 的 effect cleanup
  * 不能 await，但下一次 open 会经 attach 等它；浏览器真正卸载页面时受生命周期
@@ -697,7 +737,7 @@ export function closeWorkspaceSync(): Promise<void> {
   unsubscribeWorkspaceWrites();
   binding.stop();
   releaseSyncLock();
-  setSyncActive(false);
+  setUnsavedEditKeeper(null);
   /*
    * ★ `last` 必须一起清掉（L8）：它是「最近一次成功同步的概要」，带着冲突清单、
    * 增删计数与 `treeTruncated` —— 但这些事实都属于**上一个工作区**。
@@ -884,7 +924,7 @@ export function setWorkspaceSyncEnabled(record: WorkspaceRecord, enabled: boolea
   if (updated && currentRecord?.id === updated.id) {
     currentRecord = updated;
     void binding.start();
-    if (!enabled) setSyncActive(false);
+    if (!enabled) setUnsavedEditKeeper(null);
   }
   return updated;
 }
