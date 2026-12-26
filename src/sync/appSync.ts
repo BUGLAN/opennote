@@ -35,7 +35,7 @@ import { attachWorkspaceSync, type AttachResult, type AttachSkipReason } from ".
 import { deriveNotebookKey } from "./accountKey";
 import { derivePathMapKey } from "./crypto";
 import { createRemoteNotebook, currentCredentials, currentEncRoot, devicePlatform, loadAccount, onAccountChange, remoteNotebooks, reportSessionProblem } from "./account";
-import { announceLocalWrite, onRemoteTabLocalWrite, syncLockKey, tryAcquireSyncLock, waitForSyncLock, type HeldSyncLock } from "./tabLock";
+import { answerTabs, askLockHolder, onTabMessage, postToTabs, supportsTabMessages, syncLockKey, tryAcquireSyncLock, waitForSyncLock, type HeldSyncLock, type TabRequest } from "./tabLock";
 import type { NotebookSummary } from "../../shared/contract";
 import { createSyncLedger, isSameRemote, readSyncLedger, writeSyncLedger, type DeletionDecision, type DeletionSide, type PendingDeletion, type SyncLedger } from "./state";
 import { decideDeletions, undecidedDeletions } from "./deletionGuard";
@@ -171,6 +171,13 @@ let writeUnsubscribed: (() => void) | null = null;
  * 中途失败就全丢。2 秒是「丢失窗口」与「写盘次数」的折中。
  */
 const LEDGER_HEARTBEAT_MS = 2000;
+
+let libraryModule: Promise<typeof import("../data/library")> | null = null;
+/** 库层。不能静态 import：它反过来依赖 `mode.ts`，而且只有真要刷新界面时才用得到。 */
+function loadLibrary(): Promise<typeof import("../data/library")> {
+  libraryModule ??= import("../data/library");
+  return libraryModule;
+}
 
 /**
  * 服务端核实过「不存在」的云端笔记本（`服务器|笔记本 id`）：再打开同步时不沿用这个 id。
@@ -381,6 +388,9 @@ function ledgerConflicts(ledger: SyncLedger): { path: string; kind: string }[] {
  * 记完立刻更新界面：停笔之后的那一轮同步也会报出它，但断网时等不到那一轮。
  */
 async function keepUnsaved(edit: UnsavedEdit): Promise<KeepOutcome> {
+  // 正在（重新）接上：等它有结论再说，这时候谁来记冲突还没定。
+  if (activeSession === null && lockWait === null) await attaching;
+  if (activeSession === null && lockWait !== null) return keepUnsavedThroughHolder(edit, lockWait);
   const session = activeSession;
   const ledgerWrites = activeLedgerWrites;
   if (session === null || ledgerWrites === null) return "disk-wins";
@@ -476,10 +486,25 @@ function handleSynced(
 
 /** 这个标签页持有的同步锁（只在网页端；桌面 / Android 永远是 null）。 */
 let heldLock: HeldSyncLock | null = null;
-/** 正在排队等的锁：持锁的标签页关掉 / 切走后，浏览器把锁交过来，这边随即接上同步。 */
-let lockWait: { key: string; abort: AbortController } | null = null;
-/** 持锁期间：收别的标签页的「有本地改动」通知。 */
-let remoteWritesOff: (() => void) | null = null;
+/**
+ * 正在排队等的锁：持锁的标签页关掉 / 切走后，浏览器把锁交过来，这边随即接上同步。
+ * `abort` 取消排队；`over` 在排队结束时触发（轮到了，或不等了），请对方代办的事随之作废。
+ */
+interface LockWait {
+  key: string;
+  abort: AbortController;
+  over: AbortController;
+}
+let lockWait: LockWait | null = null;
+/** 持锁 / 排队期间收其他标签页消息的退订函数。 */
+let tabsOff: (() => void) | null = null;
+/** 最近一次接上（`binding.start()`）；没在接时是已完成的。 */
+let attaching: Promise<void> = Promise.resolve();
+
+function startBinding(): Promise<void> {
+  attaching = binding.start();
+  return attaching;
+}
 
 function lockKeyFor(record: WorkspaceRecord): string | null {
   // 桌面版一个笔记本一个窗口、主进程管同步；Android 是单 WebView —— 都不需要标签页互斥。
@@ -489,20 +514,145 @@ function lockKeyFor(record: WorkspaceRecord): string | null {
 
 function adoptSyncLock(lock: HeldSyncLock): void {
   heldLock = lock;
-  remoteWritesOff?.();
-  remoteWritesOff = onRemoteTabLocalWrite((key) => {
-    if (key === lock.key) void checkLocalChangesAndSchedule();
-  });
+  tabsOff?.();
+  const { key } = lock;
+  const sendConflicts = (): void => postToTabs({ type: "conflicts", key, conflicts: syncUiStore.get().last?.conflicts ?? [] });
+  let sent = syncUiStore.get().last?.conflicts;
+  const offs = [
+    onTabMessage(key, (message) => {
+      if (message.type === "local-write") void checkLocalChangesAndSchedule();
+      else if (message.type === "files") void refreshOpenNotes(message.paths);
+      else if (message.type === "hello") sendConflicts();
+    }),
+    answerTabs(key, answerTab),
+    syncUiStore.subscribe(() => {
+      const conflicts = syncUiStore.get().last?.conflicts;
+      if (conflicts === sent) return;
+      sent = conflicts;
+      sendConflicts();
+    }),
+  ];
+  tabsOff = () => {
+    for (const off of offs) off();
+  };
 }
 
 /** 放掉持有的锁、停止排队（关笔记本 / 换笔记本 / 这个笔记本不再需要同步）。 */
 function releaseSyncLock(): void {
-  remoteWritesOff?.();
-  remoteWritesOff = null;
+  tabsOff?.();
+  tabsOff = null;
   heldLock?.release();
   heldLock = null;
   lockWait?.abort.abort();
+  lockWait?.over.abort();
   lockWait = null;
+}
+
+/* ============================================================================
+   同一个笔记本的其他标签页
+   ============================================================================ */
+
+/** 告诉其他标签页：这些路径在磁盘上变了。`key` 为 null（桌面 / Android）时没有别的标签页。 */
+function announceFiles(key: string | null | undefined, paths: string[]): void {
+  if (key && paths.length > 0) postToTabs({ type: "files", key, paths });
+}
+
+/** 磁盘上这些路径变了：刷新这个标签页里打开的笔记和侧栏。 */
+async function refreshOpenNotes(paths: string[]): Promise<void> {
+  try {
+    const { applyExternalPaths, getLibrary, rescanWorkspace } = await loadLibrary();
+    // 文件夹改名 / 删除只报文件夹自己的路径，里面的笔记得重扫才知道去哪了。
+    if (paths.some((path) => getLibrary().folders[path] !== undefined)) await rescanWorkspace();
+    else await applyExternalPaths(paths);
+  } catch (error) {
+    console.warn("[opennote] 磁盘变化后刷新界面失败", error);
+  }
+}
+
+/** 没拿到锁、排着队的标签页：收持锁那边的消息。 */
+function listenToHolder(key: string): void {
+  tabsOff?.();
+  tabsOff = onTabMessage(key, (message) => {
+    if (message.type === "files") void refreshOpenNotes(message.paths);
+    else if (message.type === "conflicts") {
+      const { conflicts } = message;
+      syncUiStore.set((prev) => ({ ...prev, last: { ...EMPTY_SUMMARY, conflicts } }));
+    }
+  });
+  if (!supportsTabMessages()) return;
+  setUnsavedEditKeeper(keepUnsaved);
+  postToTabs({ type: "hello", key });
+}
+
+/** 没拿到锁的标签页不自己同步，概要里只有持锁那边发来的冲突清单。 */
+const EMPTY_SUMMARY: LastSyncSummary = {
+  at: 0, pushed: 0, pulled: 0, deleted: 0, remoteDeleted: 0, conflicts: [], unknownDids: 0, suspendedDeletes: 0, treeTruncated: false,
+};
+
+/** 请持锁的标签页代办；等的时候锁换到了这里，就返回 `moved`（这边已经自己接上了）。 */
+async function askHolder(wait: LockWait, request: TabRequest): Promise<{ result: unknown } | "moved"> {
+  try {
+    return { result: await askLockHolder(wait.key, request, wait.over.signal) };
+  } catch (error) {
+    if (!wait.over.signal.aborted) throw error;
+    await attaching;
+    return "moved";
+  }
+}
+
+/** 等这么久还没办完，就先把没落盘的字在历史里留一份。 */
+const KEEP_BACKUP_AFTER_MS = 2000;
+
+/** `keepUnsaved` 在没拿到锁的标签页里的那一半：账本归持锁的标签页写，请它记。 */
+async function keepUnsavedThroughHolder(edit: UnsavedEdit, wait: LockWait): Promise<KeepOutcome> {
+  const sides = await edit.compare();
+  if (sides === null) return "settled";
+  const slow = setTimeout(() => void edit.backup(sides.content), KEEP_BACKUP_AFTER_MS);
+  try {
+    const answer = await askHolder(wait, { method: "keep", path: edit.path, content: sides.content });
+    if (answer === "moved") return await keepUnsaved(edit);
+    // 那边已经写过盘了；这里再写一次同样的内容，让库层记下「磁盘上是我这一版」。
+    if (answer.result === "kept") return (await edit.write(sides.content)) ? "kept" : "settled";
+    return answer.result as KeepOutcome;
+  } finally {
+    clearTimeout(slow);
+  }
+}
+
+/**
+ * 持锁的标签页：替别的标签页办事。正在接上时返回 null（对方会再问）；
+ * 接不上（云端笔记本没了、连不上）就按这个标签页自己遇到时一样答复，不能让对方一直等着存不了盘。
+ */
+function answerTab(request: TabRequest): Promise<unknown> | null {
+  const backend = currentBackend;
+  if (backend === null || binding.phase() === "attaching") return null;
+  switch (request.method) {
+    case "keep": {
+      const { path, content } = request;
+      return keepUnsaved({
+        path,
+        compare: async () => {
+          const disk = (await backend.exists(path)) ? await backend.readText(path) : null;
+          return disk === content ? null : { content, disk };
+        },
+        write: async (text) => {
+          await backend.writeText(path, text);
+          return true;
+        },
+        // 字在提问的那个标签页里，由它自己留。
+        backup: async () => undefined,
+      }).then(async (outcome) => {
+        if (outcome === "kept") await refreshOpenNotes([path]);
+        return outcome;
+      });
+    }
+    case "preview":
+      return previewConflict(request.path);
+    case "resolve":
+      return resolveConflict(request.path, request.direction);
+    case "sync":
+      return manualSync().then(() => null);
+  }
 }
 
 /* ============================================================================
@@ -566,8 +716,11 @@ async function takeBackRetired(record: WorkspaceRecord): Promise<void> {
 function waitForTurn(key: string): void {
   if (lockWait?.key === key) return;
   lockWait?.abort.abort();
+  lockWait?.over.abort();
   const abort = new AbortController();
-  lockWait = { key, abort };
+  const wait: LockWait = { key, abort, over: new AbortController() };
+  lockWait = wait;
+  listenToHolder(key);
   void waitForSyncLock(key, abort.signal).then((lock) => {
     if (!lock) return;
     const stillWanted = lockWait?.abort === abort && currentRecord !== null && lockKeyFor(currentRecord) === key;
@@ -578,7 +731,8 @@ function waitForTurn(key: string): void {
     lockWait = null;
     adoptSyncLock(lock);
     // 轮到我们了：重新接上（这次 `claimSyncLock` 会看到锁已经在手上）。
-    void binding.start();
+    void startBinding();
+    wait.over.abort();
   });
 }
 
@@ -764,7 +918,8 @@ async function attachCurrentInner(): Promise<AttachResult> {
       heartbeat();
       void (async () => {
         try {
-          const { applyExternalPaths } = await import("../data/library");
+          announceFiles(lockKeyFor(record), paths);
+          const { applyExternalPaths } = await loadLibrary();
           // 库层刷新的是**当前打开的**笔记本：切走之后，旧会话的路径不能拿去刷新新笔记本。
           await ui(applyExternalPaths)(paths);
         } catch (error) {
@@ -842,7 +997,7 @@ export async function openWorkspaceSync(record: WorkspaceRecord, backend: FileSy
   }
   subscribeWorkspaceWrites();
   await loadAccount();
-  await binding.start();
+  await startBinding();
 }
 
 /**
@@ -905,7 +1060,7 @@ function subscribeWorkspaceWrites(): void {
     if (!write.content) return;
     // 说不出路径的外部改动：没法按路径过滤，先核对本地有没有真改动再决定推不推。
     if (write.pathsUnknown) {
-      if (!activeSession && lockWait) announceLocalWrite(lockWait.key);
+      if (!activeSession && lockWait) postToTabs({ type: "local-write", key: lockWait.key });
       else void checkLocalChangesAndSchedule();
       return;
     }
@@ -915,14 +1070,16 @@ function subscribeWorkspaceWrites(): void {
      */
     if (write.paths.some((path) => normalizePath(path) === GITIGNORE_FILE)) {
       if (activeSession) activeSession.runner.scheduleAfterLocalWrite();
-      else if (lockWait) announceLocalWrite(lockWait.key);
+      else if (lockWait) postToTabs({ type: "local-write", key: lockWait.key });
       return;
     }
     // 全是忽略路径（账本 / 元数据 / 收件箱暂存）⇒ 这一批与同步范围无关。
-    if (write.paths.every((path) => shouldSkipEntry(rules, normalizePath(path), false))) return;
+    const synced = write.paths.map(normalizePath).filter((path) => !shouldSkipEntry(rules, path, false));
+    if (synced.length === 0) return;
+    announceFiles(heldLock?.key ?? lockWait?.key, synced);
     if (activeSession) activeSession.runner.scheduleAfterLocalWrite();
     // 另一个标签页在同步这个笔记本（issue #3）：本地写入照常，只是告诉它去推。
-    else if (lockWait) announceLocalWrite(lockWait.key);
+    else if (lockWait) postToTabs({ type: "local-write", key: lockWait.key });
   });
 }
 
@@ -966,9 +1123,10 @@ export function scheduleAfterLocalWrite(): void {
 
 /** 手动「立即同步」。返回值给对话框展示；错误已经落在 status 里。 */
 export async function manualSync(): Promise<SyncOnceResult | null> {
+  if (activeSession === null && lockWait !== null) return askHolder(lockWait, { method: "sync" }).then(() => null);
   // 接入失败、正等着退避重试：点「现在重试」就立刻重新接，不等定时器。
   // 云端笔记本已不存在时没有退避在等，重试也不会好：等用户决定要不要重新上传。
-  if (binding.phase() === "idle" && currentRecord !== null && sessionStatus?.phase !== "notebook-gone") await binding.start();
+  if (binding.phase() === "idle" && currentRecord !== null && sessionStatus?.phase !== "notebook-gone") await startBinding();
   return (await binding.controller()?.syncNow()) ?? null;
 }
 
@@ -977,6 +1135,10 @@ export async function manualSync(): Promise<SyncOnceResult | null> {
  * 绝不能顺手把任何一边写下去。
  */
 export async function previewConflict(path: string): Promise<ConflictPreview | null> {
+  if (activeSession === null && lockWait !== null) {
+    const answer = await askHolder(lockWait, { method: "preview", path });
+    if (answer !== "moved") return answer.result as ConflictPreview | null;
+  }
   const session = activeSession;
   if (!session) return null;
   return readConflictPreview(session, path);
@@ -990,10 +1152,11 @@ export async function previewConflict(path: string): Promise<ConflictPreview | n
  * 把另一端也带到收敛状态。任何一步失败都如实返回 `ok: false`，批量裁决据此停下。
  */
 export async function resolveConflict(path: string, direction: "remote" | "local"): Promise<ResolutionOutcome> {
+  if (activeSession === null && lockWait !== null) return resolveThroughHolder(lockWait, path, direction);
   const session = activeSession;
   if (!session) return { path, ok: false, error: "同步还没有接上" };
   const backend = currentBackend;
-  const { applyExternalPaths, flushUnsaved } = await import("../data/library");
+  const { applyExternalPaths, flushUnsaved } = await loadLibrary();
   let outcome: ResolutionOutcome;
   try {
     await flushUnsaved(path);
@@ -1004,7 +1167,10 @@ export async function resolveConflict(path: string, direction: "remote" | "local
   }
   if (!outcome.ok) return outcome;
   // 库层刷新的是当前打开的笔记本；同一个笔记本只是重新接上（会话换了）时照样要刷新。
-  if (currentBackend === backend) await applyExternalPaths([path]);
+  if (currentBackend === backend) {
+    announceFiles(heldLock?.key, [path]);
+    await applyExternalPaths([path]);
+  }
   // 裁决期间切走了笔记本：清单和「再同步一轮」都已经是另一个笔记本的，不能动。
   if (activeSession === session) {
     // 先把这一条从清单里摘掉：随后那一轮同步若失败/被跳过，界面也不该还挂着已裁决的冲突。
@@ -1031,13 +1197,27 @@ export async function resolvePendingDeletions(side: DeletionSide, paths: readonl
   await manualSync();
 }
 
+/** 没拿到锁的标签页里点了裁决：先把这边没落盘的字写下去，再请持锁的标签页裁决。 */
+async function resolveThroughHolder(wait: LockWait, path: string, direction: "remote" | "local"): Promise<ResolutionOutcome> {
+  try {
+    const { flushUnsaved } = await loadLibrary();
+    await flushUnsaved(path);
+    const answer = await askHolder(wait, { method: "resolve", path, direction });
+    if (answer === "moved") return { path, ok: false, error: "同步刚刚换到这个标签页，没有裁决，请再点一次。" };
+    await refreshOpenNotes([path]);
+    return answer.result as ResolutionOutcome;
+  } catch (error) {
+    return { path, ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 /* ============================================================================
    设置页用的笔记本动作
    ============================================================================ */
 
 /** 登录 / 退出 / 解锁之后：当前笔记本重新接上（没打开笔记本就什么都不做）。 */
 onAccountChange(() => {
-  if (currentRecord && currentBackend) void binding.start();
+  if (currentRecord && currentBackend) void startBinding();
 });
 
 /**
@@ -1076,7 +1256,7 @@ function reattachIfCurrent(updated: WorkspaceRecord, rebound: boolean): void {
     clearStatus();
     clearRoundSummary();
   }
-  void binding.start();
+  void startBinding();
 }
 
 /**

@@ -87,6 +87,9 @@ export function syncStatusBarInfo(state: SyncUiState, hasWorkspace: boolean, acc
     return { tone: "warn", label: "同步账号不一致", title: "这个笔记本绑的是另一个同步账号；点击查看" };
   }
   if (state.reason === "other-tab") {
+    // 冲突清单是持锁的标签页发来的；在这里也能点开处理。
+    const conflicts = state.last?.conflicts.length ?? 0;
+    if (conflicts > 0) return { tone: "warn", label: `${conflicts} 篇待处理`, title: "两边都改过同一篇，需要你决定保留哪一份" };
     return { tone: "warn", label: "在另一个标签页同步", title: "这个笔记本正在另一个标签页里同步；这里的改动会交给那边上传，关掉那个标签页后这里自动接手" };
   }
   if (state.reason === "gitignore-unreadable") {

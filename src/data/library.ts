@@ -835,7 +835,8 @@ function sameRoot(a: string | null, b: string | null): boolean {
  *
  * 非桌面后端（fsa/capacitor）没有监听源：窗口重新聚焦（浏览器切回标签页、手机从
  * 后台回来）时重扫一次，作为这两个端唯一可用的「外部改动」信号。opfs 除外——
- * 只有应用自己会写它（I1 已覆盖），聚焦刷新纯浪费。
+ * 只有应用自己会写它：这个标签页写的有 I1，其他标签页写的由它们广播路径过来
+ * （`appSync` 的 `announceFiles`，开着同步时），聚焦刷新纯浪费。
  */
 function startWatching(root: string): void {
   stopWatching();

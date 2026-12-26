@@ -1,64 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BroadcastChannelLike, LockManagerLike } from "./tabLock";
-
-/**
- * 一个行为与浏览器一致的最小 LockManager：排他、先来先得、`ifAvailable` 拿不到给 null、
- * 排队中 `signal` 中止 ⇒ reject。所有「标签页」共用这一个实例，就像同一个浏览器。
- */
-function fakeLocks(): LockManagerLike & { holders(name: string): number } {
-  const held = new Set<string>();
-  const queues = new Map<string, (() => void)[]>();
-  const grant = (name: string, callback: (lock: unknown) => Promise<void> | void): Promise<void> => {
-    held.add(name);
-    return Promise.resolve(callback({ name })).finally(() => {
-      held.delete(name);
-      const next = queues.get(name)?.shift();
-      if (next) next();
-    });
-  };
-  return {
-    holders: (name) => (held.has(name) ? 1 : 0),
-    request(name, options, callback) {
-      if (!held.has(name)) return grant(name, callback);
-      if (options.ifAvailable) return Promise.resolve(callback(null));
-      return new Promise<void>((resolve, reject) => {
-        const entry = () => {
-          grant(name, callback).then(resolve, reject);
-        };
-        const queue = queues.get(name) ?? [];
-        queue.push(entry);
-        queues.set(name, queue);
-        options.signal?.addEventListener("abort", () => {
-          const list = queues.get(name) ?? [];
-          const index = list.indexOf(entry);
-          if (index >= 0) list.splice(index, 1);
-          reject(new DOMException("aborted", "AbortError"));
-        });
-      });
-    },
-  };
-}
-
-/** 同名频道之间互相投递（不投给自己），与 BroadcastChannel 一致。 */
-function fakeChannels(): (name: string) => BroadcastChannelLike {
-  const all = new Set<BroadcastChannelLike & { name: string }>();
-  return (name) => {
-    const channel: BroadcastChannelLike & { name: string } = {
-      name,
-      onmessage: null,
-      postMessage(message) {
-        for (const other of all) {
-          if (other !== channel && other.name === name) queueMicrotask(() => other.onmessage?.({ data: message }));
-        }
-      },
-      close() {
-        all.delete(channel);
-      },
-    };
-    all.add(channel);
-    return channel;
-  };
-}
+import { fakeChannels, fakeLocks } from "./tabLockTestHarness";
 
 /** 每个「标签页」是一份独立加载的模块，共用同一个 LockManager / 频道总线。 */
 async function tab(locks: LockManagerLike | null, createChannel: ((name: string) => BroadcastChannelLike) | null) {
@@ -70,6 +12,59 @@ async function tab(locks: LockManagerLike | null, createChannel: ((name: string)
 
 afterEach(() => {
   vi.resetModules();
+});
+
+describe("请持锁的标签页代办", () => {
+  const request = { method: "preview", path: "a.md" } as const;
+
+  it("办好了拿到结果；办不成 reject 对方给的原因", async () => {
+    const bus = fakeChannels();
+    const holder = await tab(null, bus);
+    const follower = await tab(null, bus);
+    const seen: unknown[] = [];
+    holder.answerTabs("k", async (asked) => {
+      seen.push(asked);
+      if (seen.length > 1) throw new Error("读不到远端那一份");
+      return "结果";
+    });
+    const { signal } = new AbortController();
+    await expect(follower.askLockHolder("k", request, signal)).resolves.toBe("结果");
+    await expect(follower.askLockHolder("k", request, signal)).rejects.toThrow("读不到远端那一份");
+    expect(seen).toEqual([request, request]);
+  });
+
+  it("对方还没接上（不回答）⇒ 过一会儿再问；同一件事问几次都只办一次", async () => {
+    vi.useFakeTimers();
+    try {
+      const bus = fakeChannels();
+      const holder = await tab(null, bus);
+      const follower = await tab(null, bus);
+      let ready = false;
+      let finish: (value: string) => void = () => undefined;
+      const handle = vi.fn(() => (ready ? new Promise<string>((resolve) => (finish = resolve)) : null));
+      holder.answerTabs("k", handle);
+      const answer = follower.askLockHolder("k", request, new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(handle).toHaveBeenCalledTimes(2);
+      ready = true;
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(handle).toHaveBeenCalledTimes(3);
+      finish("好了");
+      await expect(answer).resolves.toBe("好了");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("持锁的标签页没了（调用方中止）⇒ reject AbortError，不再问", async () => {
+    const bus = fakeChannels();
+    const follower = await tab(null, bus);
+    const abort = new AbortController();
+    const answer = follower.askLockHolder("k", request, abort.signal);
+    abort.abort();
+    await expect(answer).rejects.toMatchObject({ name: "AbortError" });
+    await expect(follower.askLockHolder("k", request, abort.signal)).rejects.toMatchObject({ name: "AbortError" });
+  });
 });
 
 describe("同一笔记本只让一个标签页同步（issue #3）", () => {
@@ -161,20 +156,22 @@ describe("同一笔记本只让一个标签页同步（issue #3）", () => {
     const follower = await tab(fakeLocks(), bus);
 
     const received: string[] = [];
-    const off = holder.onRemoteTabLocalWrite((key) => received.push(key));
-    follower.announceLocalWrite("opennote:sync:opfs:a");
-    await vi.waitFor(() => expect(received).toEqual(["opennote:sync:opfs:a"]));
+    const off = holder.onTabMessage("opennote:sync:opfs:a", (message) => received.push(message.type));
+    follower.postToTabs({ type: "local-write", key: "opennote:sync:opfs:别的笔记本" });
+    follower.postToTabs({ type: "local-write", key: "opennote:sync:opfs:a" });
+    await vi.waitFor(() => expect(received).toEqual(["local-write"]));
 
     off();
-    follower.announceLocalWrite("opennote:sync:opfs:a");
+    follower.postToTabs({ type: "local-write", key: "opennote:sync:opfs:a" });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(received).toHaveLength(1);
   });
 
   it("没有 BroadcastChannel 时通知静默失败，不抛错", async () => {
     const a = await tab(fakeLocks(), null);
-    expect(() => a.announceLocalWrite("k")).not.toThrow();
-    const off = a.onRemoteTabLocalWrite(() => {});
+    expect(a.supportsTabMessages()).toBe(false);
+    expect(() => a.postToTabs({ type: "local-write", key: "k" })).not.toThrow();
+    const off = a.onTabMessage("k", () => {});
     expect(() => off()).not.toThrow();
   });
 });

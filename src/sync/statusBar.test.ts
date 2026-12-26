@@ -111,6 +111,9 @@ describe("状态栏同步位", () => {
     const info = syncStatusBarInfo(state({ reason: "other-tab" }), true);
     expect(info).toMatchObject({ tone: "warn", label: "在另一个标签页同步" });
     expect(info?.title).toContain("自动接手");
+    // 有冲突时先说冲突：在这个标签页里也能处理。
+    const last = { conflicts: [{ path: "a.md", kind: "both-modified" }] } as SyncUiState["last"];
+    expect(syncStatusBarInfo(state({ reason: "other-tab", last }), true)?.label).toBe("1 篇待处理");
   });
 
   it("根 .gitignore 读取 / 解析失败 ⇒ error（不能把同步范围静默放大）", () => {

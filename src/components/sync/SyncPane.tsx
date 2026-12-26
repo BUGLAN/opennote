@@ -760,7 +760,7 @@ function ChooseView({ workspace, onDone, onDownloadRemote }: { workspace: Worksp
 function currentStatusText(ui: ReturnType<typeof syncUiStore.get>): string | null {
   if (ui.reason === "locked") return "等待解锁加密口令";
   if (ui.reason === "other-server") return "绑的是另一台服务器";
-  if (ui.reason === "other-tab") return "正在另一个标签页里同步";
+  if (ui.reason === "other-tab") return ui.last?.conflicts.length ? `${ui.last.conflicts.length} 篇待处理` : "正在另一个标签页里同步";
   if (ui.reason === "other-account" || ui.status?.phase === "notebook-gone") return describeRebind(ui);
   const status = ui.status;
   if (!status) return ui.phase === "attaching" ? "正在连接…" : null;
@@ -795,7 +795,7 @@ function Hero({ workspace }: { workspace: WorkspaceRecord | null }): ReactNode {
     return <HeroBox attn icon="info" title="这个笔记本绑的是另一台服务器" sub={`它绑的是 ${config.baseUrl}，而这台设备登录的是 ${account.account?.server}。关掉它的同步再打开，就会改绑到当前服务器（按名字合并）。`} />;
   }
   if (ui.reason === "other-account" || ui.status?.phase === "notebook-gone") return <RebindHero workspace={workspace} ui={ui} />;
-  if (ui.reason === "other-tab") {
+  if (ui.reason === "other-tab" && conflicts.length === 0) {
     return <HeroBox icon="info" title="这个笔记本正在另一个标签页里同步" sub="同一时间只让一个标签页同步，免得重复上传、互相覆盖同步记录。这里照常编辑，改动会交给那边上传；关掉那个标签页后，这里会自动接手。" />;
   }
   if (conflicts.length > 0) {

@@ -15,6 +15,8 @@
  *   排在前面的那个，它随即接上同步。
  * - 没拿到锁的标签页本地写入照常（编辑、导入），只是不发起同步；它经 BroadcastChannel
  *   告诉持锁的标签页「有本地改动」，由那边核对后推送。
+ * - 谁往磁盘写了什么，也经同一个频道告诉其他标签页，各自按路径刷新界面。
+ * - 要动账本或远端的事（记冲突、对比、裁决），没拿到锁的标签页请持锁的那个代办（`askLockHolder`）。
  *
  * ## 不适用的环境
  *
@@ -139,17 +141,38 @@ export async function waitForSyncLock(key: string, signal: AbortSignal): Promise
   }
 }
 
-/* ------------------------------------------------- 本地改动通知（BroadcastChannel） */
+/* ------------------------------------------------- 标签页之间的消息（BroadcastChannel） */
 
+/** 名字沿用最早只有 `local-write` 一种消息时的：更新网页版之后，还没刷新的旧标签页照样能通知过来。 */
 const CHANNEL = "opennote:sync:local-writes";
 
-interface LocalWriteMessage {
-  type: "local-write";
-  key: string;
-}
+/** 请持锁的标签页代办的事。 */
+export type TabRequest =
+  /** 编辑器里有没落盘的字、磁盘上是别的版本：记成冲突，并把这份内容写进磁盘。 */
+  | { method: "keep"; path: string; content: string }
+  | { method: "preview"; path: string }
+  | { method: "resolve"; path: string; direction: "remote" | "local" }
+  | { method: "sync" };
+
+export type TabMessage =
+  /** 没拿到锁的 → 持锁的：有本地改动，核对一下要不要推。 */
+  | { type: "local-write"; key: string }
+  /** 这些路径刚在磁盘上变了（本地保存，或远端落地）。 */
+  | { type: "files"; key: string; paths: string[] }
+  /** 持锁的 → 其他：当前待处理的冲突。 */
+  | { type: "conflicts"; key: string; conflicts: { path: string; kind: string }[] }
+  /** 刚排上队的 → 持锁的：把当前待处理的冲突发一份给我。 */
+  | { type: "hello"; key: string }
+  | { type: "ask"; key: string; id: string; request: TabRequest }
+  | { type: "answer"; key: string; id: string; result?: unknown; error?: string };
 
 let channel: BroadcastChannelLike | null = null;
-const listeners = new Set<(key: string) => void>();
+const listeners = new Set<(message: TabMessage) => void>();
+
+/** 这个环境的标签页之间能不能互相发消息。 */
+export function supportsTabMessages(): boolean {
+  return currentEnv().createChannel !== null;
+}
 
 function ensureChannel(): BroadcastChannelLike | null {
   if (channel) return channel;
@@ -161,31 +184,114 @@ function ensureChannel(): BroadcastChannelLike | null {
     return null;
   }
   channel.onmessage = (event) => {
-    const data = event.data as Partial<LocalWriteMessage> | null;
-    if (!data || data.type !== "local-write" || typeof data.key !== "string") return;
-    for (const listener of [...listeners]) listener(data.key);
+    const data = event.data as Partial<TabMessage> | null;
+    if (!data || typeof data.type !== "string" || typeof data.key !== "string") return;
+    for (const listener of [...listeners]) listener(data as TabMessage);
   };
   return channel;
 }
 
-/** 没拿到锁的标签页：告诉持锁的那个「这个笔记本有本地改动」。 */
-export function announceLocalWrite(key: string): void {
+/** 发给其他标签页（自己收不到）。 */
+export function postToTabs(message: TabMessage): void {
   try {
-    ensureChannel()?.postMessage({ type: "local-write", key } satisfies LocalWriteMessage);
-  } catch {
-    /* 通知失败不影响本地写入；持锁的标签页回到前台时也会自己核对。 */
+    ensureChannel()?.postMessage(message);
+  } catch (error) {
+    // 磁盘上的内容已经写好了，通知失败不能反过来让那次写入失败。
+    console.warn("[opennote] 通知其他标签页失败", error);
   }
 }
 
-/** 持锁的标签页：收别的标签页的本地改动通知。返回退订函数。 */
-export function onRemoteTabLocalWrite(listener: (key: string) => void): () => void {
-  listeners.add(listener);
+/** 收同一个笔记本（`key`）的消息。返回退订函数。 */
+export function onTabMessage(key: string, listener: (message: TabMessage) => void): () => void {
+  const entry = (message: TabMessage): void => {
+    if (message.key === key) listener(message);
+  };
+  listeners.add(entry);
   ensureChannel();
   return () => {
-    listeners.delete(listener);
+    listeners.delete(entry);
     if (listeners.size === 0 && channel) {
       channel.close();
       channel = null;
     }
+  };
+}
+
+/** 没等到回答时多久再问一次（持锁的标签页可能还在接上，那时它不回答）。 */
+const ASK_AGAIN_MS = 1000;
+
+/**
+ * 请持锁的标签页代办一件事，等到它回答为止。
+ *
+ * 没有超时：持锁的标签页关掉时浏览器会把锁交出来，那时由调用方中止 `signal`（reject `AbortError`）。
+ * 对方办不成时 reject 它给的原因。
+ */
+export function askLockHolder(key: string, request: TabRequest, signal: AbortSignal): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const id = crypto.randomUUID();
+    const ask = (): void => postToTabs({ type: "ask", key, id, request });
+    const off = onTabMessage(key, (message) => {
+      if (message.type !== "answer" || message.id !== id) return;
+      stop();
+      if (message.error === undefined) resolve(message.result);
+      else reject(new Error(message.error));
+    });
+    const timer = setInterval(ask, ASK_AGAIN_MS);
+    const onAbort = (): void => {
+      stop();
+      reject(new DOMException("持锁的标签页换了", "AbortError"));
+    };
+    const stop = (): void => {
+      clearInterval(timer);
+      off();
+      signal.removeEventListener("abort", onAbort);
+    };
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener("abort", onAbort);
+    ask();
+  });
+}
+
+/**
+ * 持锁的标签页：答复 `askLockHolder`。
+ *
+ * `handle` 返回 `null` = 现在还办不了（同步还没接上），不回答，对方会再问。
+ * 同一个问题问几次都只办一次。返回停止函数：停了之后办完的也不再回答 —— 那时这个标签页
+ * 已经不管这个笔记本了，它的结论不算数，由接手的标签页重新办。
+ */
+export function answerTabs(key: string, handle: (request: TabRequest) => Promise<unknown> | null): () => void {
+  const running = new Set<string>();
+  const answered = new Map<string, TabMessage>();
+  let stopped = false;
+  const off = onTabMessage(key, (message) => {
+    if (message.type !== "ask" || running.has(message.id)) return;
+    const { id } = message;
+    const before = answered.get(id);
+    if (before) {
+      postToTabs(before);
+      return;
+    }
+    const work = handle(message.request);
+    if (work === null) return;
+    running.add(id);
+    void work
+      .then(
+        (result): TabMessage => ({ type: "answer", key, id, result }),
+        (error: unknown): TabMessage => ({ type: "answer", key, id, error: error instanceof Error ? error.message : String(error) }),
+      )
+      .then((answer) => {
+        running.delete(id);
+        answered.set(id, answer);
+        // 只为「回答和重问擦肩而过」留着，几份就够。
+        if (answered.size > 20) answered.delete(answered.keys().next().value!);
+        if (!stopped) postToTabs(answer);
+      });
+  });
+  return () => {
+    stopped = true;
+    off();
   };
 }
