@@ -469,6 +469,11 @@
 
 /* ============================ print ==================================== */
 @media print {
+  /* 纸张自己有页边距，只留栏宽里的那一份。 */
+  :root {
+    --column-edge: var(--column-inset);
+  }
+
   body {
     overflow: visible;
     background: #fff;
@@ -482,6 +487,7 @@
   /* 正文宽度拖拽条是纯交互外壳，不该印到纸上（同 .sidebar__resizer）。 */
   .content-resize,
   .outline,
+  .scrim--drawer,
   .tabbar,
   .statusbar,
   .overlay-root,
