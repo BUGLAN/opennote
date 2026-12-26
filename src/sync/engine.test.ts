@@ -20,7 +20,7 @@
 import { describe, expect, it } from "vitest";
 import { idForPath } from "../../shared/paths";
 import { PULL_BATCH_BYTES, PULL_SINGLE_BYTES, fetchWholeTree, hasPendingLocalChanges, runBounded, syncOnce, syncOnceIncremental, type EngineLocalFile, type SyncEngineDeps } from "./engine";
-import type { SyncProvider } from "./provider-types";
+import { SyncProviderError, type SyncProvider } from "./provider-types";
 import { createSyncLedger, type SyncLedger } from "./state";
 import { createMemoryProvider, type MemoryProvider } from "./providers/memory";
 
@@ -471,11 +471,43 @@ describe("CAS 撞车：远端在我们列树之后前进了", () => {
 });
 
 describe("检查点与日志", () => {
-  it("每次同步都提交检查点，且提交的是 provider 给的 cursor（原样）", async () => {
+  it("全树轮的检查点是**开始时**列树拿到的 cursor（原样），不是推完之后的", async () => {
     const harness = await makeHarness({ seedLocal: { "notes/a.md": "# a" } });
+    const before = harness.provider.currentCursor();
     const result = await syncOnce({ provider: harness.provider, ledger: harness.ledger, deps: harness.deps });
-    expect(harness.provider.checkpoints()).toEqual([harness.provider.currentCursor()]);
-    expect(result.checkpoint).toBe(harness.provider.currentCursor());
+    expect(result.pushed).toBe(1);
+    expect(harness.provider.currentCursor()).not.toBe(before);
+    expect(harness.provider.checkpoints()).toEqual([before]);
+    expect(result.checkpoint).toBe(before);
+  });
+
+  it("增量轮的检查点是**开始时** `changes` 回来的 cursor，推拉之后不再列树", async () => {
+    const harness = await makeHarness({ seedLocal: { "notes/a.md": "# a" } });
+    await syncOnce({ provider: harness.provider, ledger: harness.ledger, deps: harness.deps });
+    const before = harness.provider.currentCursor();
+    await harness.writeLocalFile("notes/a.md", "# a2");
+    let trees = 0;
+    const provider: SyncProvider = {
+      ...harness.provider,
+      tree: (options) => {
+        trees += 1;
+        return harness.provider.tree(options);
+      },
+    };
+    const result = await syncOnceIncremental({ provider, ledger: harness.ledger, deps: harness.deps, since: before });
+    expect(result.pushed).toBe(1);
+    expect(result.checkpoint).toBe(before);
+    expect(trees).toBe(0);
+  });
+
+  it("提交检查点失败 ⇒ 结果带上原因、`checkpoint` 为 null，已经做完的事照常返回", async () => {
+    const harness = await makeHarness({ seedLocal: { "notes/a.md": "# a" } });
+    const failure = new SyncProviderError("forbidden", "不能写检查点", 403);
+    const provider: SyncProvider = { ...harness.provider, checkpoint: () => Promise.reject(failure) };
+    const result = await syncOnce({ provider, ledger: harness.ledger, deps: harness.deps });
+    expect(result.checkpointError).toBe(failure);
+    expect(result.checkpoint).toBeNull();
+    expect(result.pushedPaths).toEqual(["notes/a.md"]);
   });
 
   it("§4.11 · 日志能回答「同步是否正常」的四个计数", async () => {
@@ -996,6 +1028,8 @@ describe("★ M2 · 整页被过滤干净时仍能翻页", () => {
 
     expect(tree.truncated).toBe(false);
     expect(tree.entries.map((entry) => entry.did)).toEqual(["f:b"]);
+    // 游标是第一页的：翻页期间前面几页又变了，要靠它在下一轮问回来。
+    expect(tree.cursor).toBe("c1");
     // 第二次请求用的是服务端给的锚点（不是「可见条目的最后一条」——那条根本不存在）。
     expect(startKeys).toEqual([undefined, "f:page-2"]);
   });

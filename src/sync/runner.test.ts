@@ -220,6 +220,25 @@ describe("§5.4 第 2 条 · 拉取落地之后**按路径**刷新", () => {
   });
 });
 
+describe("检查点提交失败", () => {
+  it("先刷新界面、写账本，再显示同步出错；可重试的照常排重试", async () => {
+    const events: string[] = [];
+    const retries: number[] = [];
+    const runner = createSyncRunner({
+      syncOnce: async () => result({ appliedPaths: ["a.md"], checkpoint: null, checkpointError: new SyncProviderError("server", "检查点写不进去", 500) }),
+      onApplied: () => void events.push("applied"),
+      onSynced: () => void events.push("synced"),
+      onStatus: (status) => void events.push(status.phase),
+      setTimeoutFn: (_fn, ms) => retries.push(ms),
+      clearTimeoutFn: () => undefined,
+    });
+    expect(await runner.request("manual")).toBeNull();
+    expect(events).toEqual(["syncing", "applied", "synced", "error"]);
+    expect(runner.status()).toMatchObject({ phase: "error", error: "检查点写不进去" });
+    expect(retries).toHaveLength(1);
+  });
+});
+
 /* ============================================================================
    本地写之后的去抖
    ============================================================================ */

@@ -236,6 +236,8 @@ export function createSyncRunner(deps: SyncRunnerDeps): SyncRunner {
       if (result.appliedPaths.length > 0) deps.onApplied?.(result.appliedPaths);
       // 每一轮成功都通知（见 deps.onSynced 的说明：账本落盘不能只盯「有落地」的那几轮）。
       deps.onSynced?.(result);
+      // 落地的刷完、账本也写了，再报检查点提交失败：游标没推进，这一轮不能算「已同步」。
+      if (result.checkpointError !== undefined) throw result.checkpointError;
       // 成功 ⇒ 退避计数归零，挂着的重试也没必要了。
       retryAttempt = 0;
       clearRetry();

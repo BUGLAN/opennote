@@ -3,7 +3,8 @@
  * （路由用例与置备用例都要它；两份拷贝一旦漂移，测出来的是夹具而不是产品）。
  *
  * 它只实现我们**真正用到**的端点：建库/删库/存在性、`_security`、`_revs_limit`、
- * 文档 GET/PUT（带 `?rev=` 的 CAS）。**故意不实现**更多 —— 假实现越多，
+ * 文档 GET/PUT（带 `?rev=` 的 CAS）、`_all_docs`、`_changes`（`since` / `limit` / `pending`）。
+ * **故意不实现**更多 —— 假实现越多，
  * 越容易让「真实 CouchDB 不这么干」这件事被掩盖过去。
  */
 
@@ -57,6 +58,13 @@ export class FakeCouch {
   /** 删库真正生效前的钩子（见 `FakeCouchOptions`）。 */
   beforeDeleteDatabase: ((dbName: string) => Promise<void> | void) | null;
   private counter = 0;
+  /**
+   * 每个库自己的变更序号（`update_seq` / `_changes` 的 `seq`）：文档 id → 最近一次变更的序号与 `_rev`。
+   *
+   * 与 `_rev` 的计数器分开：`_local/` 文档有 `_rev`、但不占序号。混在一起的话，客户端每写一次
+   * 检查点，游标就前进一格，实时流会把它当成「远端变了」，一轮接一轮停不下来。
+   */
+  private readonly sequences = new Map<string, { last: number; byDoc: Map<string, { seq: number; rev: string }> }>();
   private readonly deleteRequiresUser: string | null;
 
   constructor(options: FakeCouchOptions = {}) {
@@ -67,6 +75,26 @@ export class FakeCouch {
   private rev(): string {
     this.counter += 1;
     return `${this.counter}-fake`;
+  }
+
+  /**
+   * 取一个库当前的变更序号。
+   *
+   * 顺带给「`_rev` 变了但还没排过号」的文档排号 —— 用例常常直接往 `databases` 里塞文档，
+   * 那些写入不经过 PUT，也要能从 `_changes` 里看见。
+   */
+  private sequenceOf(dbName: string): { last: number; byDoc: Map<string, { seq: number; rev: string }> } {
+    let sequence = this.sequences.get(dbName);
+    if (sequence === undefined) {
+      sequence = { last: 0, byDoc: new Map() };
+      this.sequences.set(dbName, sequence);
+    }
+    for (const [id, doc] of this.databases.get(dbName) ?? []) {
+      if (id.startsWith("_local/") || sequence.byDoc.get(id)?.rev === doc._rev) continue;
+      sequence.last += 1;
+      sequence.byDoc.set(id, { seq: sequence.last, rev: doc._rev });
+    }
+    return sequence;
   }
 
   /** 一个 `fetch` 形状的实现，够 `CouchClient` 用。 */
@@ -107,6 +135,7 @@ export class FakeCouch {
         // 与真实 CouchDB 一致：库已存在是 412（不是 409）。
         if (docs) return json(412, { error: "file_exists", reason: "The database could not be created, the file already exists." });
         this.databases.set(dbName, new Map());
+        this.sequences.delete(dbName);
         return json(201, { ok: true });
       }
       if (method === "DELETE") {
@@ -117,6 +146,7 @@ export class FakeCouch {
         if (!docs) return json(404, { error: "not_found" });
         if (this.beforeDeleteDatabase) await this.beforeDeleteDatabase(dbName);
         this.databases.delete(dbName);
+        this.sequences.delete(dbName);
         return json(200, { ok: true });
       }
       /*
@@ -130,7 +160,7 @@ export class FakeCouch {
       return json(200, {
         doc_count: docs?.size ?? 0,
         sizes: { file: 0 },
-        update_seq: `${this.counter}-fake`,
+        update_seq: `${this.sequenceOf(dbName).last}-fake`,
       });
     }
 
@@ -189,26 +219,36 @@ export class FakeCouch {
     }
 
     /*
-     * `_changes`（`/v1/changes` 的数据源）。只实现到「够路由用例摆几条文档」的程度：
-     * `since` 在这里不参与过滤，`pending` 恒为 0。这不是假装完整的复制协议 ——
-     * 真实 CouchDB 的 `_changes` 语义（部分有序、游标回溯）仍由上游负责。
-     *
-     * 认不出的 `since`（不是 `now`，也不以序号开头）回 400，与真实 CouchDB 一致：
-     * 服务端靠它判断游标过期。
+     * `_changes`（`/v1/changes` 与 `/v1/events` 的数据源）。与真实 CouchDB 一致的几条：
+     * - 只给 `since` 之后变过的，每个文档只出现一次（最近那次），按序号排；
+     * - `_local/` 文档不出现；墓碑出现，带 `deleted: true`；
+     * - `limit` 装不下时 `last_seq` 停在这一页最后一条，`pending` 是剩下的条数；
+     * - 认不出的 `since`（不是 `now`，也不以序号开头）回 400：服务端靠它判断游标过期。
      */
     if (rest[0] === "_changes") {
-      const since = url.searchParams.get("since");
-      if (since !== null && !/^(now$|\d+(-|$))/.test(since)) {
+      const sinceParam = url.searchParams.get("since") ?? "0";
+      if (!/^(now$|\d+(-|$))/.test(sinceParam)) {
         return json(400, { error: "bad_request", reason: "Malformed sequence supplied in 'since' parameter." });
       }
       const includeDocs = url.searchParams.get("include_docs") === "true";
-      const results = [...docs.values()].map((doc) => ({
-        seq: doc._rev,
+      const limitParam = url.searchParams.get("limit");
+      const sequence = this.sequenceOf(dbName);
+      const since = sinceParam === "now" ? sequence.last : Number.parseInt(sinceParam, 10);
+      const changed = [...docs.values()]
+        .flatMap((doc) => {
+          const seq = sequence.byDoc.get(doc._id)?.seq;
+          return seq === undefined || seq <= since ? [] : [{ seq, doc }];
+        })
+        .sort((left, right) => left.seq - right.seq);
+      const page = limitParam === null ? changed : changed.slice(0, Number.parseInt(limitParam, 10));
+      const results = page.map(({ seq, doc }) => ({
+        seq: `${seq}-fake`,
         id: doc._id,
         ...(doc._deleted === true ? { deleted: true } : {}),
         ...(includeDocs ? { doc } : {}),
       }));
-      return json(200, { results, last_seq: `${this.counter}-fake`, pending: 0 });
+      const lastSeq = page.length < changed.length ? (page.at(-1)?.seq ?? since) : sequence.last;
+      return json(200, { results, last_seq: `${lastSeq}-fake`, pending: changed.length - page.length });
     }
 
     /*
@@ -244,6 +284,7 @@ export class FakeCouch {
         revisions.set(written._rev, bytes);
         this.attachmentRevisions.set(key, revisions);
         docs.set(docId, written);
+        this.sequenceOf(dbName);
         return json(201, { ok: true, rev: written._rev });
       }
       if (method === "GET") {
@@ -266,7 +307,9 @@ export class FakeCouch {
 
     if (method === "GET") {
       const doc = docs.get(docId);
-      return doc ? json(200, doc) : json(404, { error: "not_found" });
+      // 墓碑读出来是 404（真实 CouchDB 的 `reason` 是 `deleted`），与「从没有过」的区别只在 reason。
+      if (doc?._deleted === true) return json(404, { error: "not_found", reason: "deleted" });
+      return doc ? json(200, doc) : json(404, { error: "not_found", reason: "missing" });
     }
     if (method === "PUT") {
       if (this.beforePutDoc) await this.beforePutDoc({ dbName, docId });
@@ -280,7 +323,9 @@ export class FakeCouch {
        * 测出来的是夹具的脾气，不是产品的行为。
        */
       const baseRev = rev ?? (typeof payload._rev === "string" ? payload._rev : null);
-      if (existing && baseRev !== existing._rev) return json(409, { error: "conflict" });
+      // 墓碑上可以不带 rev 直接重建（真实 CouchDB 也收）。
+      const recreating = existing?._deleted === true && baseRev === null;
+      if (existing && !recreating && baseRev !== existing._rev) return json(409, { error: "conflict" });
       if (!existing && baseRev !== null) return json(409, { error: "conflict" });
       const written = { ...payload, _id: docId, _rev: this.rev() };
       /*
@@ -307,6 +352,7 @@ export class FakeCouch {
         }
       }
       docs.set(docId, written);
+      this.sequenceOf(dbName); // 立刻排号：两次写之间没人读游标时，先后顺序也不能乱。
       for (const [key, bytes] of writtenAttachments) {
         const revisions = this.attachmentRevisions.get(key) ?? new Map<string, Uint8Array>();
         revisions.set(written._rev, bytes);

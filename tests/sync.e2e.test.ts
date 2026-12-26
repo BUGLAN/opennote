@@ -37,7 +37,7 @@
  * 8. （真实 CouchDB 模式）置备验收：`_design`/`_security`/`_revs_limit` 真实落在库上；
  * 9. （真实 CouchDB 模式）`/v1/events` SSE：另一设备写入 → 本设备收到 `change` 信号。
  *
- * `FakeCouch` 刻意不实现 `_changes`，所以 SSE 场景只在真实 CouchDB 模式下跑。
+ * SSE 场景（第 9 条）要验证的是真实 `_changes` 的中继，只在真实 CouchDB 模式下跑。
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { mkdtemp, rm, readdir, readFile } from "node:fs/promises";

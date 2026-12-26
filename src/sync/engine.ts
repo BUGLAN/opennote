@@ -221,8 +221,16 @@ export interface SyncOnceResult {
    * 明文模式下它基本不会出现（did 可逆）。
    */
   unknownDids: string[];
-  /** 交到远端的检查点（`_local/device-<deviceId>`）；`null` 表示这次没提。 */
+  /**
+   * 交到远端的检查点（`_local/device-<deviceId>`），也是下一轮的 `since`：本轮**开始时**的游标。
+   * `null` 表示这次没提（远端没给游标，或者提交失败，见 `checkpointError`）。
+   */
   checkpoint: string | null;
+  /**
+   * 提交检查点失败的原因。文件和账本都已经处理完，只有「拉到哪了」没记上：
+   * 调用方照常刷新界面、写账本，然后把它当成这一轮的同步错误报出来（见 `runner.ts`）。
+   */
+  checkpointError?: unknown;
 }
 
 export interface SyncOnceInput {
@@ -256,7 +264,7 @@ export interface SyncOnceInput {
    * 不能凭「我上次刚同步过」猜 —— 猜错的方向是**漏拉**，那是数据丢失。
    */
   remoteUnchanged?: boolean;
-  /** `remoteUnchanged` 时可以顺带把已有游标直接当检查点，省掉一次列树。 */
+  /** `changes` 回来的游标（= 本轮开始时的位置），直接当这一轮的检查点。 */
   cursorHint?: string | null;
   /**
    * **变更驱动**：只拿这一批「远端变了的路径」去比对，不列整棵树。
@@ -1301,38 +1309,25 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
   /* ---------------------------------------------------------------- 检查点 */
 
   /*
-   * 检查点：**必须重新取一次当前游标**，不能用 `tree.cursor`。
+   * 检查点只用本轮**开始时**的游标：增量轮是 `changes` 回来的那个，全树轮是第一页列树的那个。
    *
-   * `tree.cursor` 是「列树那一刻」的序号，早于我们刚刚做的写入；直接拿它当检查点等于
-   * 告诉远端「我读到这里为止」，而实际上我们**已经产生了**后面的写入 ——
-   * 下一次 `changes(since: 那个 cursor)` 会把我们自己的写当成「别人的变更」再拉一遍。
-   * （第一版就是这么写的，测试断言 `checkpoints()` 期望新游标、实得旧游标时抓到。）
+   * 不能在推拉做完之后重新取「此刻」的游标：这一轮进行中别的设备推的改动，序号落在
+   * 「开始」和「此刻」之间，而本轮的树里没有它们 —— 拿「此刻」当下一轮的 `since`，
+   * 它们就永远收不到了，界面还显示「已同步」。
    *
-   * 重新 `tree({ limit: 1 })` 取一次是最省事的做法：它只读一条，且 provider 保证
-   * 返回「此刻」的游标。真实 `/v1/tree` 上是同一件事（服务端返回当前 `last_seq`）。
+   * 代价是自己推上去的那几条下一轮会再看见一次；它们的标识与账本相同，不会引起任何动作。
    */
-  let checkpoint: string | null = null;
-  try {
-    /*
-     * 远端没变、而且这一轮**什么都没写上去** ⇒ `cursorHint` 就是最新游标，
-     * 直接用它，省掉一次列树。写了一点点的话它已经过期，只能重新问一次。
-     */
-    if (input.cursorHint && pushed === 0 && remoteDeleted === 0) {
-      checkpoint = input.cursorHint;
+  const checkpoint = input.cursorHint || tree.cursor || null;
+  let checkpointError: unknown;
+  if (checkpoint !== null) {
+    try {
       await provider.checkpoint(checkpoint);
-      log("checkpoint", { cursor: checkpoint, reused: true });
-    } else {
-      const after = await provider.tree({ limit: 1 });
-      if (after.cursor !== null) {
-        await provider.checkpoint(after.cursor);
-        checkpoint = after.cursor;
-        log("checkpoint", { cursor: after.cursor });
-      }
+      log("checkpoint", { cursor: checkpoint });
+    } catch (error) {
+      // 不在这里抛：文件已经落盘、账本也改了，得先让调用方刷新界面、写下账本，再把这个错误报出来。
+      checkpointError = error;
+      log("checkpoint", { failed: true });
     }
-  } catch (error) {
-    // 检查点失败不该让整次同步失败：数据已经同步完了，游标下次再提。
-    console.warn("[opennote] 同步：提交检查点失败", error);
-    log("checkpoint", { failed: true });
   }
 
   return {
@@ -1357,7 +1352,8 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
     ledger,
     appliedPaths,
     unknownDids,
-    checkpoint,
+    checkpoint: checkpointError === undefined ? checkpoint : null,
+    ...(checkpointError === undefined ? {} : { checkpointError }),
   };
 }
 
@@ -1515,7 +1511,8 @@ export async function fetchWholeTree(
 
   for (let page = 0; page < TREE_MAX_PAGES; page += 1) {
     const tree = await provider.tree({ limit, ...(startKey === undefined ? {} : { startKey }) });
-    cursor = tree.cursor;
+    // 只记第一页的游标：翻页期间别人改了前面已经列过的条目，用后面几页的游标会漏掉它们。
+    if (page === 0) cursor = tree.cursor;
     for (const entry of tree.entries) byDid.set(entry.did, entry);
 
     if (!tree.truncated) return { entries: [...byDid.values()], truncated: false, cursor };
