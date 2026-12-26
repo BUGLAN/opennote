@@ -38,8 +38,11 @@ export type StreamPhase = "idle" | "connecting" | "open" | "reconnecting" | "sto
 export interface SyncStreamOptions {
   /** 完整的 `/v1/events` URL（**令牌在查询串里** —— `EventSource` 不能设置请求头）。 */
   url: string;
-  /** 收到「远端脏了」的信号（参数是远端游标，可能为 null）。 */
-  onSignal: (cursor: string | null) => void;
+  /**
+   * 收到「远端脏了」的信号（参数是远端游标，可能为 null）。
+   * `live` = 同一条连接里陆续报来的 `change`；连上那一刻的核对（`ready`）不带它。
+   */
+  onSignal: (cursor: string | null, live?: boolean) => void;
   onPhase?: (phase: StreamPhase) => void;
   /** 开一条流（注入：网页/移动用 `EventSource`，桌面走主进程）。 */
   open: (url: string) => EventStreamLike;
@@ -258,7 +261,7 @@ export function createSyncStream(options: SyncStreamOptions): SyncStream {
         // 事件体坏了不影响「脏了」这个事实 —— 照常触发同步。
         cursor = null;
       }
-      options.onSignal(cursor);
+      options.onSignal(cursor, true);
     });
     stream.addEventListener("error", () => {
       /*

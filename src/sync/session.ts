@@ -127,6 +127,11 @@ export interface SyncSession {
    * `true` = 没有，不用为它再同步一轮；`false` 也包括「说不准」（见 `ownWrites.ts`）。
    */
   coversCursor(cursor: string): boolean;
+  /**
+   * `cursor` 比本机已经拉到的还早。只能用来判断同一条实时连接里的 `change` 事件（见 `controller.ts`）：
+   * 重连时远端更早可能是库被还原了，那时必须同步。
+   */
+  isPastCursor(cursor: string): boolean;
   /** 账本（引擎原地更新同一对象；裁决动作也要更新它，所以一并交出）。 */
   readonly ledger: SyncLedger;
   /** 手动同步一次（`enabled: false` 时直接返回 `null`）。 */
@@ -344,6 +349,10 @@ export function createSyncSession(options: SyncSessionOptions): SyncSession {
     coversCursor(cursor) {
       const saved = options.cursorStore === undefined ? null : cursorForLedger(options.cursorStore, cursorKey, options.ledger);
       return saved !== null && tracked.covers(saved, cursor);
+    },
+    isPastCursor(cursor) {
+      const saved = options.cursorStore === undefined ? null : cursorForLedger(options.cursorStore, cursorKey, options.ledger);
+      return saved !== null && tracked.behind(saved, cursor);
     },
     async syncNow() {
       if (!options.config.enabled) return null;

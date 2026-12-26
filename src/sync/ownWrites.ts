@@ -29,6 +29,8 @@ export interface OwnWriteTracker {
    * `false` 也包括「说不准」。
    */
   covers(saved: string, remote: string): boolean;
+  /** 远端游标 `remote` 是不是比已保存的 `saved` 还早。算不出来当作不是。 */
+  behind(saved: string, remote: string): boolean;
 }
 
 export function trackOwnWrites(target: SyncProvider): OwnWriteTracker {
@@ -89,6 +91,9 @@ export function trackOwnWrites(target: SyncProvider): OwnWriteTracker {
       const between = target.writesBetween?.(saved, remote) ?? null;
       // 小于 W 时是推到一半的事件：剩下那几次写入一定还会再来一个事件，到那时再判。
       return between !== null && between >= 0 && between <= origin.writes;
+    },
+    behind(saved, remote) {
+      return (target.writesBetween?.(saved, remote) ?? 0) < 0;
     },
   };
 }

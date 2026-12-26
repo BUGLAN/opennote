@@ -90,4 +90,13 @@ describe("trackOwnWrites", () => {
     expect(tracked.covers(saved, saved)).toBe(true);
     expect(tracked.covers(saved, remote.currentCursor())).toBe(false);
   });
+
+  it("behind：只有明确更早才算；算不出来、相同、更新都不算", async () => {
+    const { tracked } = await setup();
+    expect(tracked.behind("10", "9")).toBe(true);
+    expect(tracked.behind("10", "10")).toBe(false);
+    expect(tracked.behind("10", "11")).toBe(false);
+    const blind = trackOwnWrites({ ...createMemoryProvider(), writesBetween: () => null });
+    expect(blind.behind("10", "9")).toBe(false);
+  });
 });

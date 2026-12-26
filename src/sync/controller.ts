@@ -34,7 +34,7 @@ export interface SyncControllerOptions {
    * 返回 `null` = 这个宿主不订阅实时（用户关了实时 / 宿主没有流）。
    */
   openStream: (
-    onSignal: (cursor: string | null) => void,
+    onSignal: (cursor: string | null, live?: boolean) => void,
     onUpToDate: () => void,
   ) => SyncStream | null;
   /**
@@ -56,6 +56,13 @@ export interface SyncControllerOptions {
    * 不给就每个信号都同步一轮。
    */
   coversCursor?: (cursor: string) => boolean;
+  /**
+   * 这个游标比本机已经拉到的还早。
+   *
+   * 事件流是分批报的（服务端每 2 秒最多 100 条变更），批量上传之后要滞后好一阵：
+   * 后到的 `change` 说的是早就看过的内容，不认出来就会为每一个再跑一轮。
+   */
+  isPastCursor?: (cursor: string) => boolean;
   /**
    * 流多久还没连上，就退回「启动先同步一轮」。默认 5000ms。
    *
@@ -104,13 +111,13 @@ export function createSyncController(options: SyncControllerOptions): SyncContro
       if (running) return;
       running = true;
       stream = options.openStream(
-        (cursor) => {
+        (cursor, live) => {
           // 游标是**不透明的 base64 长串**：整段打进日志只会把界面撑爆，
           // 前 12 个字符足够定位（前面那段是序号）。
           const short = cursor === null ? "未知" : cursor.length > 16 ? `${cursor.slice(0, 12)}…` : cursor;
           options.log?.(`[sync] 收到远端信号（游标 ${short}）`);
           void options.runner.request("signal", () => {
-            const needed = cursor === null || options.coversCursor?.(cursor) !== true;
+            const needed = cursor === null || !(options.coversCursor?.(cursor) === true || (live === true && options.isPastCursor?.(cursor) === true));
             if (!needed) options.log?.(`[sync] 远端信号（游标 ${short}）是本机自己推的或已经拉过，不再同步`);
             return needed;
           });

@@ -142,4 +142,26 @@ describe("别的设备的改动照样收得到", () => {
     await vi.waitFor(async () => expect(await a.read("b.md")).toBe("B 的"), { timeout: 10_000 });
     a.controller.stop();
   }, 30_000);
+
+  it("一次推很多篇、事件分批滞后报来 ⇒ 之后改一篇仍然只有一轮", async () => {
+    const { accountId, notebookId, b } = await world.pair();
+    const a = await world.openDevice(accountId, notebookId, { openEventStream: openNodeEventStream });
+    // 服务端一次最多报 100 条变更、每 2 秒一次：300 篇要分三批，后两批到的时候本机早就往前走了。
+    for (let index = 0; index < 300; index += 1) await a.write(`n${index}.md`, `${index}`);
+    a.controller.start();
+    await vi.waitFor(() => expect(Object.keys(a.ledger.files)).toHaveLength(300), { timeout: 20_000 });
+    await a.session.runner.exclusive(async () => undefined);
+    a.requests.length = 0;
+    await a.write("n0.md", "改");
+    await a.session.runner.request("local-write");
+    // 最后一批（改的这一篇）也报到了，才能断言「中间没有多跑」。
+    await vi.waitFor(() => expect(a.logs.at(-1)).toMatch(/游标 303-.*不再同步/), { timeout: 20_000 });
+    expect(a.requests.filter((request) => request === "GET /v1/changes")).toHaveLength(1);
+
+    await b.sync();
+    await b.write("b.md", "B 的");
+    await b.sync();
+    await vi.waitFor(async () => expect(await a.read("b.md")).toBe("B 的"), { timeout: 20_000 });
+    a.controller.stop();
+  }, 60_000);
 });

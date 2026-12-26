@@ -56,13 +56,14 @@ function make(
     phase?: StreamPhase;
     checked?: boolean;
     coversCursor?: (cursor: string) => boolean;
+  isPastCursor?: (cursor: string) => boolean;
   } = {},
 ) {
   /** 手动定时器：用例自己决定「兜底超时」什么时候到点。 */
   const timers: { fn: () => void; ms: number }[] = [];
   const runner = fakeRunner();
   const created: { stream: SyncStream; stop: ReturnType<typeof vi.fn> }[] = [];
-  let onSignal: ((cursor: string | null) => void) | null = null;
+  let onSignal: ((cursor: string | null, live?: boolean) => void) | null = null;
   let onUpToDate: (() => void) | null = null;
 
   const controller = createSyncController({
@@ -80,6 +81,7 @@ function make(
       return made.stream;
     },
     ...(overrides.coversCursor === undefined ? {} : { coversCursor: overrides.coversCursor }),
+    ...(overrides.isPastCursor === undefined ? {} : { isPastCursor: overrides.isPastCursor }),
     ...(overrides.syncOnStart === undefined ? {} : { syncOnStart: overrides.syncOnStart }),
     setTimeoutFn: (fn: () => void, ms: number) => {
       timers.push({ fn, ms });
@@ -93,7 +95,7 @@ function make(
     ...runner,
     created,
     /** 模拟服务端推来一个信号。 */
-    signal: (cursor: string | null = "42") => onSignal?.(cursor),
+    signal: (cursor: string | null = "42", live?: boolean) => onSignal?.(cursor, live),
     /** 模拟「连上后核对：已经是最新」。 */
     upToDate: () => onUpToDate?.(),
     /** 让所有已排队的定时器到点。 */
@@ -117,6 +119,16 @@ describe("远端信号值不值得同步", () => {
     expect(world.triggers).toEqual([]);
     world.signal("43");
     world.signal(null);
+    expect(world.triggers).toEqual(["signal", "signal"]);
+  });
+
+  it("滞后报来的旧变更不同步；重连核对时远端更早（库被还原了）仍然同步", () => {
+    const world = make({ reconciles: true, coversCursor: () => false, isPastCursor: (cursor) => Number(cursor) < 42 });
+    world.controller.start();
+    world.signal("41", true);
+    expect(world.triggers).toEqual([]);
+    world.signal("41");
+    world.signal("43", true);
     expect(world.triggers).toEqual(["signal", "signal"]);
   });
 });
