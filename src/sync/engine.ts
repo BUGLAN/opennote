@@ -65,6 +65,8 @@ import {
 import { renamePath, type SyncLedger } from "./state";
 import {
   SyncProviderError,
+  type ProviderPutInput,
+  type ProviderPutOutcome,
   type ProviderReadResult,
   type ProviderTreeEntry,
   type SyncProvider,
@@ -1168,16 +1170,22 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
   }
   // ★ 先落盘、再发请求：响应丢了 / 中途关窗时，下一次要靠它认出「远端那版就是自己推的」。
   if (pushItems.length > 0) await persistLedger();
-  await runBounded(pushItems, concurrency, async (file) => {
-    const did = deps.didOf(file.path);
-    let bytes: Uint8Array;
+  /** 读出要发的那一份；读不出来记到它自己头上，返回 `null`。 */
+  const readPush = async (file: EngineLocalFile): Promise<ProviderPutInput | null> => {
     try {
-      bytes = await deps.readLocal(file.path);
+      const bytes = await deps.readLocal(file.path);
+      // CAS 依据 = 上次同步时**远端**那一版；`null` 表示本地认为远端还没有这一条。
+      return { did: deps.didOf(file.path), bytes, hash: file.hash, baseHash: ledger.files[file.path]?.remoteHash ?? null };
     } catch (error) {
       forgetPendingPush(ledger, file.path, file.hash);
       failItem(file.path, "push", error, file.hash);
-      return;
+      return null;
     }
+  };
+  const pushOne = async (file: EngineLocalFile): Promise<void> => {
+    // 先读出内容再动远端：读不出来时，旧名不能先被删掉。
+    const put = await readPush(file);
+    if (put === null) return;
     const renamedFrom = localRenames.get(file.path);
     if (renamedFrom !== undefined) {
       let removed: boolean;
@@ -1194,12 +1202,15 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
         return;
       }
     }
-    // CAS 依据 = 上次同步时**远端**那一版；`null` 表示本地认为远端还没有这一条。
-    const put = (): ReturnType<SyncProvider["put"]> =>
-      provider.put({ did, bytes, hash: file.hash, baseHash: ledger.files[file.path]?.remoteHash ?? null });
+    // 删旧名会改账本，CAS 依据以删完之后的为准。
+    await settlePush(file, { ...put, baseHash: ledger.files[file.path]?.remoteHash ?? null });
+  };
+  /** 处理一条的答复。`answered` = 批量里已经拿到的结果；没给就现在单独发。 */
+  const settlePush = async (file: EngineLocalFile, put: ProviderPutInput, answered?: ProviderPutOutcome): Promise<void> => {
     let result: Awaited<ReturnType<SyncProvider["put"]>>;
     try {
-      result = await put();
+      if (answered !== undefined && "error" in answered) throw answered.error;
+      result = answered ?? (await provider.put(put));
       const current = "conflict" in result ? result.conflict.current : null;
       if (current !== null && current.hash !== file.hash && isOwnPendingPush(ledger, file.path, current.hash)) {
         // 409 撞上的是**自己**上一次推的（那次没等到响应）：以它为基准再推一次。
@@ -1207,7 +1218,7 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
         notePendingPush(ledger, file.path, file.hash);
         await persistLedger();
         log("push", { path: file.path, confirmedLate: 1 });
-        result = await put();
+        result = await provider.put({ ...put, baseHash: current.hash });
       }
     } catch (error) {
       /*
@@ -1310,7 +1321,52 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
     pushedPaths.push(file.path);
     finishOne();
     log("push", { path: file.path, bytes: file.bytes });
-  });
+  };
+  /** 发一批；整批被拒（太大 / 形状不对）就对半拆，拆到单条走 `put` 拿到它自己的原因。 */
+  const pushChunk = async (files: EngineLocalFile[]): Promise<void> => {
+    const batch: { file: EngineLocalFile; put: ProviderPutInput }[] = [];
+    for (const file of files) {
+      const put = await readPush(file);
+      if (put !== null) batch.push({ file, put });
+    }
+    if (batch.length === 0) return;
+    let outcomes: ProviderPutOutcome[];
+    try {
+      outcomes = await provider.putMany!(batch.map((item) => item.put));
+    } catch (error) {
+      if (!(error instanceof SyncProviderError)) throw error;
+      if (error.status === 413 || error.status === 400) {
+        if (batch.length === 1) return settlePush(batch[0]!.file, batch[0]!.put);
+        log("push", { batchSplit: batch.length });
+        const middle = Math.ceil(batch.length / 2);
+        await pushChunk(batch.slice(0, middle).map((item) => item.file));
+        return pushChunk(batch.slice(middle).map((item) => item.file));
+      }
+      // 只读成员：整批都是同一个答复，不用再逐条去问。
+      if (!isItemError(error)) throw error;
+      outcomes = batch.map(() => ({ error }));
+    }
+    // 某一条撞上影响全局的错误（例如 5xx）时，先把同一批里已经写成的记完账，再抛。
+    let fatal: { error: unknown } | null = null;
+    for (const [index, { file, put }] of batch.entries()) {
+      try {
+        await settlePush(file, put, outcomes[index]!);
+      } catch (error) {
+        fatal ??= { error };
+      }
+    }
+    if (fatal !== null) throw fatal.error;
+  };
+  if (typeof provider.putMany === "function" && pushItems.length > PUSH_BATCH_MIN) {
+    // 只改了大小写的改名要先删旧名再推新名，不进批量。
+    const { chunks, singles } = splitBatches(pushItems.filter((file) => !localRenames.has(file.path)), (file) => file.bytes);
+    // 先小后大，大文件同时只传两个：与下载同一个理由。
+    await runBounded(chunks, concurrency, pushChunk);
+    await runBounded(pushItems.filter((file) => localRenames.has(file.path)), concurrency, pushOne);
+    await runBounded(singles, Math.min(2, concurrency), pushOne);
+  } else {
+    await runBounded(pushItems, concurrency, pushOne);
+  }
 
   /* --------------------------------------- 推送删除（本地删了 → 远端墓碑） */
 
@@ -1484,22 +1540,7 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
      * 真碰上大的，传输层的「无进展才超时」也能让它传完。
      */
     const sizeOf = (path: string): number => treeEntryByPath.get(path)?.size ?? 0;
-    const singles = pullPlan.download.filter((item) => sizeOf(item.path) > PULL_SINGLE_BYTES);
-    const batchable = pullPlan.download.filter((item) => sizeOf(item.path) <= PULL_SINGLE_BYTES);
-    const chunks: typeof pullPlan.download[] = [];
-    let current: typeof pullPlan.download = [];
-    let currentBytes = 0;
-    for (const item of batchable) {
-      const size = sizeOf(item.path);
-      if (current.length > 0 && (current.length >= PULL_BATCH_SIZE || currentBytes + size > PULL_BATCH_BYTES)) {
-        chunks.push(current);
-        current = [];
-        currentBytes = 0;
-      }
-      current.push(item);
-      currentBytes += size;
-    }
-    if (current.length > 0) chunks.push(current);
+    const { chunks, singles } = splitBatches(pullPlan.download, (item) => sizeOf(item.path));
     if (singles.length > 0) log("pull", { large: singles.length });
     // 先小后大：几百篇小笔记先落地，界面上先「有东西」，大文件慢慢来。
     type PullItem = (typeof pullPlan.download)[number];
@@ -1889,6 +1930,36 @@ export const PULL_BATCH_BYTES = 512 * 1024;
 
 /** 超过这个大小的单条不进批量，走 `read()` 单独取（二进制直传，不经 base64）。 */
 export const PULL_SINGLE_BYTES = 256 * 1024;
+
+/**
+ * 要推的不超过这个数，就照旧一篇一个请求：并发本来就能一起发完，批量省不出时间。
+ * 等于默认并发数。
+ */
+export const PUSH_BATCH_MIN = 4;
+
+/** 分批：大文件单独走；其余按「≤ PULL_BATCH_SIZE 条且 ≤ PULL_BATCH_BYTES 字节」装批。上传下载共用。 */
+function splitBatches<T>(items: readonly T[], sizeOf: (item: T) => number): { chunks: T[][]; singles: T[] } {
+  const singles: T[] = [];
+  const chunks: T[][] = [];
+  let current: T[] = [];
+  let currentBytes = 0;
+  for (const item of items) {
+    const size = sizeOf(item);
+    if (size > PULL_SINGLE_BYTES) {
+      singles.push(item);
+      continue;
+    }
+    if (current.length > 0 && (current.length >= PULL_BATCH_SIZE || currentBytes + size > PULL_BATCH_BYTES)) {
+      chunks.push(current);
+      current = [];
+      currentBytes = 0;
+    }
+    current.push(item);
+    currentBytes += size;
+  }
+  if (current.length > 0) chunks.push(current);
+  return { chunks, singles };
+}
 
 /**
  * 变更超过这个条数，就不走「变更驱动」而直接列整树。

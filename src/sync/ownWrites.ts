@@ -46,14 +46,16 @@ export function trackOwnWrites(target: SyncProvider): OwnWriteTracker {
     return result;
   };
 
+  // 冲突、「早就没了」、被拒都没有写进去；抛错的也不计（写没写进去不知道，按没写算）。
+  const written = (result: object): boolean => !("conflict" in result) && !("gone" in result) && !("error" in result);
+
   const write = async <T extends object>(call: () => Promise<T>): Promise<T> => {
     writesInFlight += 1;
     activity += 1;
     try {
       const result = await call();
-      // 冲突、「早就没了」都没有写进去；抛错的也不计（写没写进去不知道，按没写算）。
-      const written = !("conflict" in result) && !("gone" in result);
-      if (written && origin !== null && origin.writes !== null) origin.writes += 1;
+      const count = (Array.isArray(result) ? result : [result]).filter(written).length;
+      if (origin !== null && origin.writes !== null) origin.writes += count;
       return result;
     } finally {
       writesInFlight -= 1;
@@ -66,6 +68,8 @@ export function trackOwnWrites(target: SyncProvider): OwnWriteTracker {
     // 翻页列树只有第一页的游标是检查点（见 `fetchWholeTree`）。
     tree: (options) => (options?.startKey === undefined ? acquire(() => target.tree(options)) : target.tree(options)),
     put: (input) => write(() => target.put(input)),
+    // 一批里写成几条就算几次。
+    ...(target.putMany === undefined ? {} : { putMany: (inputs) => write(() => target.putMany!(inputs)) }),
     delete: (input) => write(() => target.delete(input)),
   };
   const provider = new Proxy(target, {

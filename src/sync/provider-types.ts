@@ -165,6 +165,9 @@ export interface ProviderConflict {
   current: { hash: string; rev: string } | null;
 }
 
+/** 批量写里某一条的结果。 */
+export type ProviderPutOutcome = ProviderPutResult | { conflict: ProviderConflict } | { error: SyncProviderError };
+
 export interface ProviderDeleteInput {
   did: string;
   baseHash: string | null;
@@ -219,6 +222,12 @@ export interface SyncProvider {
 
   /** 写一条（CAS，见 `ProviderPutInput.baseHash`）。 */
   put(input: ProviderPutInput): Promise<ProviderPutResult | { conflict: ProviderConflict }>;
+
+  /**
+   * 一次写多条（可选）。逐条的规则与 `put` 相同，结果顺序与输入一致：
+   * 某一条被拒放在它自己的 `error` 里，整个请求没成才抛。
+   */
+  putMany?(inputs: ProviderPutInput[]): Promise<ProviderPutOutcome[]>;
 
   /** 逻辑删除一条（**墓碑**；`deleted` 优先于「树里没有」，§6.4 规则 3）。 */
   delete(input: ProviderDeleteInput): Promise<{ rev: string } | { conflict: ProviderConflict } | { gone: true }>;

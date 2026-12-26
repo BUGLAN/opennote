@@ -618,16 +618,20 @@ export class HttpTransport {
 
   /** 把响应转成 `SyncProviderError`（含服务端的 `{error, code}` 文案）。 */
   errorFrom(response: HttpResponse): SyncProviderErrorType {
-    let message = `同步服务返回 ${response.status}`;
-    let serverCode: string | undefined;
+    let body: { error?: string; code?: string } = {};
     try {
-      const parsed = JSON.parse(textDecoder.decode(response.bytes)) as { error?: string; code?: string };
-      if (typeof parsed?.error === "string") message = parsed.error;
-      if (typeof parsed?.code === "string") serverCode = parsed.code;
+      body = (JSON.parse(textDecoder.decode(response.bytes)) as { error?: string; code?: string } | null) ?? {};
     } catch {
       // 不是 JSON（例如反代返回的 HTML 错误页）：保留默认文案。
     }
-    return new SyncProviderError(codeForStatus(response.status, serverCode), message, response.status, serverCode);
+    return this.errorFor(response.status, body);
+  }
+
+  /** 状态码 + 服务端的 `{error, code}` → `SyncProviderError`（批量接口的逐条结果也用它）。 */
+  errorFor(status: number, body: { error?: string; code?: string }): SyncProviderErrorType {
+    const message = typeof body.error === "string" ? body.error : `同步服务返回 ${status}`;
+    const serverCode = typeof body.code === "string" ? body.code : undefined;
+    return new SyncProviderError(codeForStatus(status, serverCode), message, status, serverCode);
   }
 
   /** 解析 JSON 响应体。 */

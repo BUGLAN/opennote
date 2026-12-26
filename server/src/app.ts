@@ -198,7 +198,7 @@ export function createApp(options: AppOptions): BuiltApp {
 
   /*
    * 请求体闸门必须在**所有路由之前**：登录等未认证入口也会被超大流打满内存。
-   * 二进制上传只有两条路径，其余按 JSON 的小上限处理；`Content-Length` 与
+   * 二进制上传只有两条路径，批量写另有上限，其余按 JSON 的小上限处理；`Content-Length` 与
    * 实际流都会检查，避免分块请求绕过。
    */
   app.use(
@@ -208,7 +208,10 @@ export function createApp(options: AppOptions): BuiltApp {
         const rawUpload =
           (c.req.method === "PUT" && c.req.path === "/v1/file") ||
           (c.req.method === "POST" && c.req.path === "/v1/shares");
-        return rawUpload ? config.maxFileBytes : config.maxJsonBodyBytes;
+        if (rawUpload) return config.maxFileBytes;
+        // 批量写：正文是 base64（×4/3），再给路径和标识留出余量。
+        if (c.req.method === "PUT" && c.req.path === "/v1/files") return config.filesBatchMaxBytes * 2;
+        return config.maxJsonBodyBytes;
       },
     }),
   );

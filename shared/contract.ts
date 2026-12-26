@@ -537,6 +537,51 @@ export type FilesBatchRequest = z.infer<typeof filesBatchRequestSchema>;
  */
 export const FILES_BATCH_MAX_BYTES = 8 * 1024 * 1024;
 
+/** `PUT /v1/files` 一次最多多少条。 */
+export const FILES_WRITE_MAX_ITEMS = 50;
+
+/**
+ * `PUT /v1/files` 的请求体：**一次写多条正文**。
+ *
+ * 逐条的规则与 `PUT /v1/file` 完全相同（CAS、内容标识、配额、上限）；字段形状刻意放宽，
+ * 某一条的标识或路径不合法由那一条自己的结果说明，不让整批失败。
+ */
+export const filesWriteRequestSchema = z.object({
+  files: z
+    .array(
+      z.object({
+        did: z.string(),
+        /** 明文模式的工作区相对路径；E2EE 不给。 */
+        path: z.string().optional(),
+        hash: z.string(),
+        /** CAS 依据：上次同步时远端那一版的内容标识；`null` = 远端还没有这一条。 */
+        baseHash: z.string().nullable(),
+        /** 正文的 base64（带填充）。 */
+        data: z.string(),
+      }),
+    )
+    .min(1)
+    .max(FILES_WRITE_MAX_ITEMS),
+});
+export type FilesWriteRequest = z.infer<typeof filesWriteRequestSchema>;
+
+/** 逐条结果，顺序与请求一致。`status` 就是单条接口会回的 HTTP 状态（200 / 201 / 409 / 413 / 400 / 5xx）。 */
+export const filesWriteResponseSchema = z.object({
+  results: z.array(
+    z.object({
+      did: z.string(),
+      status: z.number().int(),
+      hash: contentIdSchema.optional(),
+      rev: z.string().optional(),
+      /** 409：远端当前那一版（已删除时为 `null`）。 */
+      current: z.object({ hash: z.string().nullable(), rev: z.string().nullable() }).nullable().optional(),
+      error: z.string().optional(),
+      code: z.string().optional(),
+    }),
+  ),
+});
+export type FilesWriteResponse = z.infer<typeof filesWriteResponseSchema>;
+
 /** `POST /v1/account/rotate` 之后旧 `authToken` **立即失效** —— 客户端要能给明确文案（§1.5 代价 2）。 */
 export const authErrorSchema = z.object({
   error: z.string(),

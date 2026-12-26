@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { trackOwnWrites } from "./ownWrites";
+import { SyncProviderError } from "./provider-types";
 import { createMemoryProvider } from "./providers/memory";
 
 const bytes = new Uint8Array([1]);
@@ -47,6 +48,22 @@ describe("trackOwnWrites", () => {
     await tracked.provider.delete({ did: "f:none", baseHash: null });
     remote.seed("f:other", "9", bytes);
     expect(covers()).toBe(false);
+  });
+
+  it("批量写：写成几条算几次，冲突和被拒的不算", async () => {
+    const remote = createMemoryProvider();
+    remote.seed("f:old", "0", bytes);
+    const tracked = trackOwnWrites({
+      ...remote,
+      putMany: async (inputs) => Promise.all(inputs.map(async (input) => (input.did === "f:bad" ? { error: new SyncProviderError("rejected", "不行", 400) } : remote.put(input)))),
+    });
+    const saved = (await tracked.provider.changes({ since: null })).cursor!;
+    const put = (did: string) => ({ did, bytes, hash: "1", baseHash: null });
+    await tracked.provider.putMany!([put("f:a"), put("f:bad"), put("f:old"), put("f:b")]);
+    expect(tracked.covers(saved, remote.currentCursor())).toBe(true);
+    remote.seed("f:other", "9", bytes);
+    expect(tracked.covers(saved, remote.currentCursor())).toBe(false);
+    expect(trackOwnWrites(remote).provider.putMany).toBeUndefined();
   });
 
   it("取游标时正好有写入在途 ⇒ 说不清算在哪边，不认", async () => {

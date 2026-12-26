@@ -41,6 +41,8 @@ import {
   didSchema,
   filesBatchRequestSchema,
   filesBatchResponseSchema,
+  filesWriteRequestSchema,
+  filesWriteResponseSchema,
   parseContract,
   treeResponseSchema,
   type CryptoMode,
@@ -730,12 +732,11 @@ export function createV1Routes(deps: V1RoutesDeps): Hono {
    * 内部转成 CouchDB 的 `?rev=<baseRev>` —— 所以客户端仍然要持有并回传 `rev`
    * （放在基线里），Node 只是把「内容标识」翻译成「rev」。
    */
-  routes.put("/file", async (c) => {
-    const resolved = resolveNotebook(c, "write");
-    if (resolved instanceof Response) return resolved;
-    const { notebook, account } = resolved;
-    const did = c.req.query("did");
-    if (!did) return json({ error: "缺少 did 参数", code: "bad-request" }, 400);
+  const writeFile = async (
+    { notebook, account }: { notebook: NotebookRow; account: AccountRow },
+    input: { did: string; path: string | null; declaredHash: string | null; ifMatch: string | null; readBody: () => Promise<Uint8Array> },
+  ): Promise<Response> => {
+    const { did, declaredHash, ifMatch } = input;
     const problem = didProblem(did);
     if (problem !== null) return json({ error: `did 不合法：${problem}`, code: "bad-request" }, 400);
     // 一次写 = 一次**推送**（哪怕随后冲突，客户端也确实推了）。
@@ -747,7 +748,6 @@ export function createV1Routes(deps: V1RoutesDeps): Hono {
      * 会让 tree 过滤掉文档、changes 过不了契约，最终成为「写入成功但从树里消失」的孤儿。
      * 这里只校验线上格式，不重算、也不比较 E2EE 的摘要内容（红线 3）。
      */
-    const declaredHash = c.req.header("x-opennote-hash") ?? null;
     if (declaredHash !== null) {
       const declaredHashProblem = contentIdProblem(declaredHash);
       if (declaredHashProblem !== null) {
@@ -755,13 +755,12 @@ export function createV1Routes(deps: V1RoutesDeps): Hono {
       }
     }
 
-    const bytes = new Uint8Array(await c.req.arrayBuffer());
+    const bytes = await input.readBody();
     if (bytes.byteLength > deps.config.maxFileBytes) {
       return json({ error: `文件超过上限（${deps.config.maxFileBytes} 字节）`, code: "too-large" }, 413);
     }
-    const ifMatch = c.req.header("if-match") ?? null;
     // 模式 A 的明文路径由客户端给；模式 B **忽略**它（红线 3：服务端看不到明文路径）。
-    const pathFromQuery = cryptoMode === "none" ? (c.req.query("path") ?? null) : null;
+    const pathFromQuery = cryptoMode === "none" ? input.path : null;
     if (pathFromQuery !== null) {
       const pathIssue = pathProblem(pathFromQuery);
       if (pathIssue !== null) return json({ error: `path 不合法：${pathIssue}`, code: "bad-request" }, 400);
@@ -943,6 +942,69 @@ export function createV1Routes(deps: V1RoutesDeps): Hono {
       }
       return couchError(error, { accountId: account.id, notebookId: notebook.id });
     }
+  };
+
+  routes.put("/file", async (c) => {
+    const resolved = resolveNotebook(c, "write");
+    if (resolved instanceof Response) return resolved;
+    const did = c.req.query("did");
+    if (!did) return json({ error: "缺少 did 参数", code: "bad-request" }, 400);
+    return writeFile(resolved, {
+      did,
+      path: c.req.query("path") ?? null,
+      declaredHash: c.req.header("x-opennote-hash") ?? null,
+      ifMatch: c.req.header("if-match") ?? null,
+      readBody: async () => new Uint8Array(await c.req.arrayBuffer()),
+    });
+  });
+
+  /**
+   * `PUT /v1/files?nb=` —— **一次写多条**，逐条回结果。
+   *
+   * 每一条走的就是 `PUT /v1/file` 的同一个 `writeFile`：CAS、内容标识、配额、上限都一样，
+   * 某一条冲突或被拒不影响其余的。整个请求只有形状不对或整批太大时才失败，那时一条都没写。
+   */
+  routes.put("/files", async (c) => {
+    const resolved = resolveNotebook(c, "write");
+    if (resolved instanceof Response) return resolved;
+    let payload: unknown;
+    try {
+      payload = await c.req.json();
+    } catch {
+      return json({ error: "请求体不是合法 JSON", code: "bad-request" }, 400);
+    }
+    const checked = filesWriteRequestSchema.safeParse(payload);
+    if (!checked.success) {
+      return json({ error: `files 不合法：${checked.error.issues[0]?.message ?? "形状不对"}`, code: "bad-request" }, 400);
+    }
+    const items = checked.data.files;
+    const total = items.reduce((sum, item) => sum + Buffer.byteLength(item.data, "base64"), 0);
+    if (total > deps.config.filesBatchMaxBytes) {
+      return json({ error: `这一批正文超过上限（${deps.config.filesBatchMaxBytes} 字节）；请减少条数后分批写`, code: "too-large" }, 413);
+    }
+
+    // 有界并发，结果按输入下标写回（与批量取同一个理由：别让 50 条同时压向 CouchDB）。
+    const results: unknown[] = new Array(items.length);
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      while (next < items.length) {
+        const index = next;
+        next += 1;
+        const item = items[index]!;
+        const response = await writeFile(resolved, {
+          did: item.did,
+          path: item.path ?? null,
+          declaredHash: item.hash,
+          ifMatch: item.baseHash,
+          readBody: async () => new Uint8Array(Buffer.from(item.data, "base64")),
+        });
+        const { ehash, hash, ...rest } = (await response.json()) as { ehash?: string; hash?: string };
+        const contentId = hash ?? ehash;
+        results[index] = { did: item.did, status: response.status, ...rest, ...(contentId === undefined ? {} : { hash: contentId }) };
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(Math.max(1, deps.config.filesBatchConcurrency), items.length) }, worker));
+    return json(parseContract(filesWriteResponseSchema, { results }, "PUT /v1/files"), 200);
   });
 
   /**

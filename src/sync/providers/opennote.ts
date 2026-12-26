@@ -33,7 +33,7 @@
  * 分页取完是**调用方**（引擎）的事，它需要知道每一页的全不全。
  */
 
-import type { CryptoMode } from "../../../shared/contract";
+import type { CryptoMode, FilesWriteResponse } from "../../../shared/contract";
 import { pathFromLegacyId } from "../../../shared/paths";
 import { HttpTransport, type HttpTransportOptions } from "../http";
 import {
@@ -41,6 +41,7 @@ import {
   type ProviderChanges,
   type ProviderDeleteInput,
   type ProviderPutInput,
+  type ProviderPutOutcome,
   type ProviderPutResult,
   type ProviderReadResult,
   type ProviderTree,
@@ -84,6 +85,13 @@ function base64ToBytes(text: string): Uint8Array {
   const out = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index += 1) out[index] = binary.charCodeAt(index);
   return out;
+}
+
+/** 字节 → base64（带填充）。分段拼，免得一次展开太多参数。 */
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let index = 0; index < bytes.length; index += 0x8000) binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+  return btoa(binary);
 }
 
 export class OpenNoteProvider implements SyncProvider {
@@ -262,6 +270,44 @@ export class OpenNoteProvider implements SyncProvider {
 
     const parsed = HttpTransport.json<{ rev?: string; hash?: string | null }>(response);
     return { hash: parsed.hash ?? input.hash, rev: parsed.rev ?? "" };
+  }
+
+  /**
+   * 一次写多条（`PUT /v1/files`）。
+   *
+   * 服务端没有这个接口（版本太旧）时明确报「版本不匹配」，不悄悄退回一篇一个请求：
+   * 那会让首次上传慢几十倍，而用户看不出原因。
+   */
+  async putMany(inputs: ProviderPutInput[]): Promise<ProviderPutOutcome[]> {
+    const response = await this.transport.send({
+      method: "PUT",
+      path: "/v1/files",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        files: inputs.map((input) => {
+          const path = this.pathOf(input.did);
+          return { did: input.did, ...(path === undefined ? {} : { path }), hash: input.hash, baseHash: input.baseHash, data: bytesToBase64(input.bytes) };
+        }),
+      }),
+    });
+    if (response.status === 404) {
+      // 404 也可能是笔记本不在了：能列树就说明笔记本还在，缺的是这个接口。
+      await this.tree({ limit: 1 });
+      throw new SyncProviderError("protocol", "同步服务的版本太旧，不支持批量上传。请先把同步服务升级到与应用一致的版本", 404);
+    }
+    if (response.status < 200 || response.status >= 300) throw this.transport.errorFrom(response);
+
+    const { results } = HttpTransport.json<FilesWriteResponse>(response);
+    if (results.length !== inputs.length) throw new SyncProviderError("server", `批量上传发了 ${inputs.length} 条，只收到 ${results.length} 条结果`, response.status);
+    return inputs.map((input, index) => {
+      const result = results[index]!;
+      if (result.status === 409) {
+        const current = result.current ?? null;
+        return { conflict: { did: input.did, current: current === null || current.hash === null ? null : { hash: current.hash, rev: current.rev ?? "" } } };
+      }
+      if (result.status < 200 || result.status >= 300) return { error: this.transport.errorFor(result.status, result) };
+      return { hash: result.hash ?? input.hash, rev: result.rev ?? "" };
+    });
   }
 
   async delete(input: ProviderDeleteInput): Promise<{ rev: string } | { conflict: { did: string; current: { hash: string; rev: string } | null } } | { gone: true }> {
