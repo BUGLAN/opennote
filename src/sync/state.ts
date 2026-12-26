@@ -130,6 +130,13 @@ export interface SyncLedger {
   cursorVersion?: string;
   /** 删除保护拦下、还没执行的删除。没有时整个字段不出现。 */
   pendingDeletions?: PendingDeletion[];
+  /**
+   * `path → 磁盘上的真名`，只记与 `path` 差大小写的那些（见 `caseRename.ts` 的 `diskPaths` 一节）。
+   *
+   * 大小写不敏感的磁盘上一个目录只有一种写法：跟着别的设备给目录改了名，里面还没轮到改名的
+   * 文件也换了写法。记下来才分得清「这是我们改的」和「用户改的」—— 后者要推，前者不能推。
+   */
+  diskPaths?: Record<string, string>;
 }
 
 export interface CreateLedgerInput {
@@ -229,6 +236,7 @@ export async function readSyncLedger(target: FileSystemBackend): Promise<SyncLed
       ...(parsed.pendingPushes === undefined ? {} : { pendingPushes: parsed.pendingPushes }),
       ...(typeof parsed.cursorVersion === "string" ? { cursorVersion: parsed.cursorVersion } : {}),
       ...(pendingDeletions.length > 0 ? { pendingDeletions } : {}),
+      ...(parsed.diskPaths && typeof parsed.diskPaths === "object" ? { diskPaths: parsed.diskPaths as Record<string, string> } : {}),
     };
   } catch (error) {
     console.warn("[opennote] 同步账本不是合法 JSON，按「还没开始同步」处理", error);

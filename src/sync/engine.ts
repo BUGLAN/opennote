@@ -40,6 +40,17 @@ import {
   settlePendingDeletions,
 } from "./deletionGuard";
 import { applyTruncationGuard, planPull, planPush, type BaselineLike, type PullPlan } from "./diff";
+import {
+  diskSpeller,
+  findCaseRenames,
+  foldersToAlign,
+  pruneDiskPaths,
+  recordCarriedFiles,
+  remoteIdFromLedger,
+  toLedgerPaths,
+  type CaseRename,
+  type CaseRenameView,
+} from "./caseRename";
 import type { ConflictKind } from "./conflicts";
 import { isSameUpToFormatting } from "./textDiff";
 import { isItemError, itemFailure, SyncRoundError, type ItemFailure } from "./itemFailures";
@@ -51,7 +62,7 @@ import {
   notePendingPush,
   settlePendingPushes,
 } from "./pendingPush";
-import type { SyncLedger } from "./state";
+import { renamePath, type SyncLedger } from "./state";
 import {
   SyncProviderError,
   type ProviderReadResult,
@@ -149,6 +160,13 @@ export interface SyncEngineDeps {
   removeLocal: (path: string, expected: string | null) => Promise<{ applied: true } | LocalChanged>;
   /** 冲突裁决前，把将被放弃的那一份**明文**存进这条路径的历史；存不上就抛。引擎自己不用它。 */
   saveDiscarded?: (path: string, plain: Uint8Array) => Promise<void>;
+  /**
+   * 本机的一条改成**只差大小写**的另一个名字（见 `caseRename.ts`）。
+   * 没给 = 这个后端做不到，这种改名按大小写碰撞列出来。
+   */
+  renameLocalCase?: (from: string, to: string) => Promise<void>;
+  /** 磁盘上已有的目录若只与 `dir` 差大小写，就改成 `dir` 的写法。 */
+  alignLocalFolderCase?: (dir: string) => Promise<void>;
   /** 日志（结构化字段，便于控制台统计）。 */
   log?: (kind: SyncLogEvent["kind"], detail: SyncLogEvent["detail"]) => void;
 }
@@ -344,6 +362,15 @@ async function scanLocal(deps: SyncEngineDeps): Promise<LocalScan> {
   };
 }
 
+/** 扫描结果换成账本里的名字（只有目录大小写可能不同，见 `caseRename.ts` 的 `diskPaths`）。 */
+function nameLocal(ledger: SyncLedger, scan: LocalScan): { localFiles: EngineLocalFile[]; unreadableFiles: Set<string> } {
+  const named = toLedgerPaths<{ path: string }>(ledger, [...scan.files, ...scan.failed]);
+  return {
+    localFiles: scan.files.map((file, index) => ({ ...file, path: named[index]!.path })),
+    unreadableFiles: new Set(named.slice(scan.files.length).map((item) => item.path)),
+  };
+}
+
 /** 折叠碰撞组里的**每一条**路径。改名是用户的事，这里只负责把整组隔离。 */
 function caseFoldCollisionPaths(paths: readonly string[]): Set<string> {
   const out = new Set<string>();
@@ -410,13 +437,15 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
     return value;
   };
   /** 这一轮**没扫全**（有目录读不到）⇒ 禁止推断删除（H3）。 */
-  const scanIncomplete = scan.unreadable.length > 0;
-  const localFiles = scan.files;
-  const localByPath = new Map(localFiles.map((file) => [file.path, file]));
+  let scanIncomplete = scan.unreadable.length > 0;
+  /** 磁盘上的真名；`localFiles` 则是账本里的名字，两者只在目录大小写上可能不同（见 `diskPaths`）。 */
+  let onDisk = new Set([...scan.files, ...scan.failed].map((file) => file.path));
+  if (!scanIncomplete) pruneDiskPaths(ledger, onDisk);
+  let { localFiles, unreadableFiles } = nameLocal(ledger, scan);
+  let localByPath = new Map(localFiles.map((file) => [file.path, file]));
   /** 这一轮没同步成的单个文件；有拉取 / 删除没完成时游标不前进。 */
-  const failures: ItemFailure[] = [...scan.failed];
+  let failures: ItemFailure[] = [...scan.failed];
   let pullIncomplete = false;
-  const unreadableFiles = new Set(scan.failed.map((item) => item.path));
   /** 单条失败记进清单、接着做别的；影响全部文件的错误原样往上抛。 */
   const failItem = (path: string, stage: ItemFailure["stage"], error: unknown, hash?: string): void => {
     if (!isItemError(error)) throw error;
@@ -577,15 +606,97 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
     if (localByPath.has(path) || treeEntryByPath.has(path)) continue;
     // `remoteUnchanged` 没有树可看，只能信冲突发现时记下的远端身份：
     // `remoteId === null` 才说明它当时只存在于本地。
-    const remoteAbsenceKnown = (remoteFullyKnown && !tree.truncated) || (remoteUnchanged && pending.remoteId === null);
+    const remoteAbsenceKnown = (remoteFullyKnown && !tree.truncated) || (remoteUnchanged && remoteIdFromLedger(file) === null);
     if (remoteAbsenceKnown) delete ledger.files[path];
   }
+
+  /*
+   * ★ **只改大小写的改名不是碰撞**（判据见 `caseRename.ts`）。
+   *
+   * 1. 别的设备改了名：先让本机文件和账本跟着改名，再重新扫描 —— 后面的计划只看改名之后的样子，
+   *    于是「顺带改了内容」「本机还有没推的修改」都落回普通的单边 / 两边修改；
+   * 2. 本机改了名：记进 `localRenames`，推送时先删远端旧名、再推新名。
+   */
+  const caseView = (): CaseRenameView => ({
+    local: new Set([...localByPath.keys(), ...unreadableFiles]),
+    remote: remoteUnchanged
+      ? new Map(Object.entries(ledger.files).flatMap(([path, file]) => {
+          const id = remoteIdFromLedger(file);
+          return id === null ? [] : [[path, id] as const];
+        }))
+      : new Map(remoteTree.entries.map((entry) => [entry.path, entry.hash])),
+    remoteComplete: !tree.truncated,
+    localComplete: !scanIncomplete,
+    ignored,
+  });
+  let caseRenames = findCaseRenames(ledger, caseView());
+  const toFollow = deps.renameLocalCase === undefined ? [] : caseRenames.remote;
+  const followed: CaseRename[] = [];
+  /** 本机没改成名的：这一轮两个名字都不动，下一轮再试。 */
+  const stalled: (CaseRename & { failure: ItemFailure })[] = [];
+  /** 跟着改名之后，本机多出来和不见了的路径（目录整个改名时不止 `followed` 那几条）。 */
+  const recasedPaths: string[] = [];
+  /** 跟着改名的那几条在远端的标识：没列树的那一轮也要拿它判断内容有没有变。 */
+  const followedRemoteIds = new Map<string, string>();
+  if (toFollow.length > 0) {
+    const before = onDisk;
+    const remoteIds = caseView().remote;
+    for (const { from, to } of toFollow) {
+      try {
+        await deps.renameLocalCase!(ledger.diskPaths?.[from] ?? from, to);
+      } catch (error) {
+        if (!isItemError(error)) throw error;
+        stalled.push({ from, to, failure: itemFailure(to, "pull", error) });
+        log("error", { path: to, stage: "pull", renamedFrom: from, message: error instanceof Error ? error.message : String(error) });
+        continue;
+      }
+      followed.push({ from, to });
+      followedRemoteIds.set(to, remoteIds.get(to)!);
+      delete ledger.diskPaths?.[from];
+      renamePath(ledger, from, to);
+      delete ledger.files[to]!.pendingConflict;
+      log("pull", { path: to, renamedFrom: from });
+    }
+    const rescan = await scanLocal(deps);
+    scanIncomplete = rescan.unreadable.length > 0;
+    onDisk = new Set([...rescan.files, ...rescan.failed].map((file) => file.path));
+    recordCarriedFiles(ledger, before, onDisk);
+    ({ localFiles, unreadableFiles } = nameLocal(ledger, rescan));
+    failures = [...rescan.failed, ...stalled.map((item) => item.failure)];
+    for (const { from, to } of stalled) {
+      localFiles = localFiles.filter((file) => file.path !== from);
+      unreadableFiles.add(from).add(to);
+    }
+    localByPath = new Map(localFiles.map((file) => [file.path, file]));
+    recasedPaths.push(...[...before].filter((path) => !onDisk.has(path)), ...[...onDisk].filter((path) => !before.has(path)));
+    caseRenames = findCaseRenames(ledger, caseView());
+  }
+  for (const { from, to } of caseRenames.settled) {
+    followedRemoteIds.set(to, caseView().remote.get(to)!);
+    renamePath(ledger, from, to);
+    delete ledger.files[to]!.pendingConflict;
+  }
+  const spellOnDisk = diskSpeller(onDisk);
+  for (const path of caseRenames.stale) delete ledger.files[path];
+  /** 新名 → 旧名。 */
+  const localRenames = new Map(caseRenames.local.map(({ from, to }) => [to, from]));
+  for (const { from, to } of caseRenames.local) {
+    delete ledger.files[from]!.pendingConflict;
+    delete ledger.files[to]; // 以前误报碰撞时补的占位
+  }
+
   const caseFoldPaths = caseFoldCollisionPaths([
     ...remoteTree.entries.map((entry) => entry.path),
     ...localFiles.map((file) => file.path),
     ...unreadableFiles,
     ...Object.keys(ledger.files).filter((path) => !ignored(path)),
   ]);
+  // 没改成名的已经列在失败清单里，不再报成碰撞；以前就挂着碰撞的留着，那条记录是「远端有新名」的唯一依据。
+  const notCollisions = [...caseRenames.local, ...stalled.filter(({ to }) => ledger.files[to] === undefined)];
+  for (const { from, to } of notCollisions) {
+    caseFoldPaths.delete(from);
+    caseFoldPaths.delete(to);
+  }
 
   /*
    * ★★ **还没裁决的冲突**（N1）：它们只该被"列出来"，绝不能被推/拉/删。
@@ -600,7 +711,7 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
    */
   const blockedPaths = new Set<string>();
   /** 本轮因改名/删除而解除的折叠冲突里，仍然存在于远端的路径。 */
-  const resolvedCaseFoldRemote = new Map<string, string>();
+  const resolvedCaseFoldRemote = new Map<string, string>(followedRemoteIds);
   for (const [path, file] of Object.entries(ledger.files)) {
     const pending = file.pendingConflict;
     if (pending === undefined) continue;
@@ -789,7 +900,7 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
 
   const conflicts: EngineConflict[] = [];
   const pushConflicts: EngineConflict[] = [];
-  const appliedPaths: string[] = [];
+  const appliedPaths: string[] = [...recasedPaths];
   const pushedPaths: string[] = [];
   const pulledPaths: string[] = [];
   const deletedPaths: string[] = [];
@@ -866,7 +977,7 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
   const conflictedPaths = new Set([...effectiveConflicts.map((item) => item.path), ...caseFoldPaths]);
   // 刚在账本里收敛掉的路径这一轮也不推：本地那份与远端只差格式，推上去只会把对方的字节换掉。
   const pushAdded = pushPlan.added.filter(
-    (file) => !conflictedPaths.has(file.path) && !settledPaths.has(file.path) && !ignored(file.path) && !blockedPaths.has(file.path),
+    (file) => !(scanIncomplete && localRenames.has(file.path)) && !conflictedPaths.has(file.path) && !settledPaths.has(file.path) && !ignored(file.path) && !blockedPaths.has(file.path),
   );
   const pushModified = pushPlan.modified.filter(
     (file) => !conflictedPaths.has(file.path) && !settledPaths.has(file.path) && !ignored(file.path) && !blockedPaths.has(file.path),
@@ -878,8 +989,9 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
    *
    * 忽略路径同理：它们在同步里双向不存在（红线 8），既不推删除也不进 diff。
    */
+  const renamedAway = new Set(scanIncomplete ? [] : localRenames.values()); // 旧名由推送新名那一步删，不占删除保护的额度
   const pushDeleted = pushPlan.deleted.filter(
-    (path) => !conflictedPaths.has(path) && !ignored(path) && !blockedPaths.has(path),
+    (path) => !renamedAway.has(path) && !conflictedPaths.has(path) && !ignored(path) && !blockedPaths.has(path),
   );
 
   /*
@@ -957,7 +1069,8 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
       path,
       kind: "case-fold-collision",
       localId: local?.hash ?? null,
-      remoteId: remote?.hash ?? null,
+      // 没列树的那一轮不知道远端有什么，写成 null 会被下一轮当成「远端没有」。
+      remoteId: remote?.hash ?? (remoteUnchanged ? remoteIdFromLedger(ledger.files[path]) : null),
     };
     conflicts.push(entry);
     recordPendingConflict(path, entry.kind, entry.localId, entry.remoteId);
@@ -1005,6 +1118,42 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
    */
   const concurrency = Math.max(1, Math.floor(input.concurrency ?? DEFAULT_SYNC_CONCURRENCY));
   const rejectedPushes: RejectedPush[] = [];
+  /** 在远端删一条（留墓碑）。最后一次推送其实成功了、只是没等到响应时，以它为基准再删一次。 */
+  const removeRemote = async (path: string): ReturnType<SyncProvider["delete"]> => {
+    const did = deps.didOf(path);
+    const remove = (): ReturnType<SyncProvider["delete"]> =>
+      provider.delete({ did, baseHash: ledger.files[path]?.remoteHash ?? null });
+    const result = await remove();
+    const unconfirmed = "conflict" in result ? result.conflict.current : null;
+    if (unconfirmed === null || !isOwnPendingPush(ledger, path, unconfirmed.hash)) return result;
+    confirmPendingPush(ledger, path, unconfirmed, { now: now(), allocateBid: (item) => allocateBid(ledger, item) });
+    return remove();
+  };
+  /**
+   * 本机改了大小写的那一条：推新名之前先删远端旧名。
+   *
+   * 远端旧名在列树之后又被别人改过 ⇒ 返回 false：两个名字都留着、列为碰撞，新名也不推。
+   */
+  const removeRenamedRemote = async (from: string, file: EngineLocalFile): Promise<boolean> => {
+    const result = await removeRemote(from);
+    if ("conflict" in result) {
+      const remoteId = result.conflict.current?.hash ?? null;
+      recordPendingConflict(from, "case-fold-collision", null, remoteId);
+      recordPendingConflict(file.path, "case-fold-collision", file.hash, null);
+      pushConflicts.push(
+        { path: from, kind: "case-fold-collision", localId: null, remoteId },
+        { path: file.path, kind: "case-fold-collision", localId: file.hash, remoteId: null },
+      );
+      log("delete", { path: from, renamedTo: file.path, conflict: true });
+      return false;
+    }
+    delete ledger.files[from];
+    clearPendingPush(ledger, from);
+    remoteDeleted += 1;
+    remoteDeletedPaths.push(from);
+    log("delete", { path: from, renamedTo: file.path, remote: true });
+    return true;
+  };
   const pushItems: EngineLocalFile[] = [];
   for (const file of [...pushAdded, ...pushModified]) {
     const skip = input.skipPush?.(file.path, file.hash) ?? null;
@@ -1028,6 +1177,22 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
       forgetPendingPush(ledger, file.path, file.hash);
       failItem(file.path, "push", error, file.hash);
       return;
+    }
+    const renamedFrom = localRenames.get(file.path);
+    if (renamedFrom !== undefined) {
+      let removed: boolean;
+      try {
+        removed = await removeRenamedRemote(renamedFrom, file);
+      } catch (error) {
+        if (isItemError(error)) forgetPendingPush(ledger, file.path, file.hash);
+        failItem(file.path, "push", error, file.hash);
+        return;
+      }
+      if (!removed) {
+        forgetPendingPush(ledger, file.path, file.hash); // 新名没有发出去
+        finishOne();
+        return;
+      }
     }
     // CAS 依据 = 上次同步时**远端**那一版；`null` 表示本地认为远端还没有这一条。
     const put = (): ReturnType<SyncProvider["put"]> =>
@@ -1162,18 +1327,9 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
    * `remoteHash`：远端在我们列树之后被别人改过 → 返回冲突 → 不删，交用户裁决。
    */
   await runBounded(pushDeletesToRun, concurrency, async (path) => {
-    const did = deps.didOf(path);
-    const remove = (): ReturnType<SyncProvider["delete"]> =>
-      provider.delete({ did, baseHash: ledger.files[path]?.remoteHash ?? null });
     let result: Awaited<ReturnType<SyncProvider["delete"]>>;
     try {
-      result = await remove();
-      const unconfirmed = "conflict" in result ? result.conflict.current : null;
-      if (unconfirmed !== null && isOwnPendingPush(ledger, path, unconfirmed.hash)) {
-        // 删之前最后一次推送其实成功了，只是没等到响应：以它为基准再删。
-        confirmPendingPush(ledger, path, unconfirmed, { now: now(), allocateBid: (item) => allocateBid(ledger, item) });
-        result = await remove();
-      }
+      result = await removeRemote(path);
     } catch (error) {
       failItem(path, "delete-remote", error);
       return;
@@ -1281,6 +1437,9 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
       imported: true,
       syncedAt: now(),
     };
+    if (!localByPath.has(item.path) && spellOnDisk(item.path) !== item.path) {
+      (ledger.diskPaths ??= {})[item.path] = spellOnDisk(item.path);
+    }
     appliedPaths.push(item.path);
     pulledPaths.push(item.path);
     pulled += 1;
@@ -1300,6 +1459,18 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
    * 拆几次就回到上限内），拆到单条仍超限才走 `read()` 拿到准确的错误。
    * 绝不让整轮同步因为批量失败 —— 批量只是优化。
    */
+  if (deps.alignLocalFolderCase !== undefined) {
+    const fresh = pullPlan.download.filter((item) => !localByPath.has(item.path)).map((item) => item.path);
+    for (const dir of foldersToAlign(fresh, new Set([...localByPath.keys(), ...unreadableFiles]))) {
+      try {
+        await deps.alignLocalFolderCase(dir);
+      } catch (error) {
+        // 目录没改成：里面的先不写，写进去会落在旧写法的目录里、被当成本机改了名。
+        for (const item of pullPlan.download.filter((entry) => entry.path.startsWith(`${dir}/`))) failItem(item.path, "pull", error);
+        pullPlan.download = pullPlan.download.filter((entry) => !entry.path.startsWith(`${dir}/`));
+      }
+    }
+  }
   if (typeof provider.readMany === "function" && pullPlan.download.length > 1) {
     /*
      * ★ 分批按**字节**，不只按条数；大文件单独取。
@@ -1382,6 +1553,15 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
     await runBounded(singles, Math.min(2, concurrency), pullOne);
   } else {
     await runBounded(pullPlan.download, concurrency, pullOne);
+  }
+
+  // 跟着改了名、内容不用再下载的那几条：对用户来说同样是「收到了一次改名」。
+  for (const { from, to } of followed) {
+    deletedPaths.push(from);
+    deleted += 1;
+    if (pulledPaths.includes(to)) continue;
+    pulledPaths.push(to);
+    pulled += 1;
   }
 
   /* -------------------------------------------------------------- 删除（拉取侧） */
@@ -1493,7 +1673,7 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
     rejectedPushes,
     failures,
     ledger,
-    appliedPaths,
+    appliedPaths: appliedPaths.map((path) => ledger.diskPaths?.[path] ?? path),
     unknownDids,
     checkpoint: checkpointError === undefined ? checkpoint : null,
     ...(checkpointError === undefined ? {} : { checkpointError }),
@@ -1513,9 +1693,7 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
  */
 export async function hasPendingLocalChanges(ledger: SyncLedger, deps: SyncEngineDeps): Promise<boolean> {
   const isIgnored = deps.isIgnored ?? (() => false);
-  const scan = await scanLocal(deps);
-  const localFiles = scan.files;
-  const unreadableFiles = new Set(scan.failed.map((item) => item.path));
+  const { localFiles, unreadableFiles } = nameLocal(ledger, await scanLocal(deps));
   const baselineView: BaselineLike = {
     files: Object.fromEntries(Object.entries(ledger.files).filter(([path]) => !isIgnored(path))),
   };

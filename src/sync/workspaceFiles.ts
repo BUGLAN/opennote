@@ -86,6 +86,13 @@ export interface SyncFileBackend extends SyncFileAccess {
    */
   listWithIssues?(): Promise<{ entries: LocalEntry[]; unreadable: { path: string; message: string }[] }>;
   /**
+   * 把一个文件改成**只差大小写**的另一个名字，磁盘上的真名（含各级目录）也要变过去。
+   * 没给（测试替身 / 老适配器）= 做不到，引擎会把这种改名留作大小写碰撞。
+   */
+  renameCase?(from: string, to: string): Promise<void>;
+  /** 磁盘上已有的目录若只与 `dir` 的最后一段差大小写，就改成 `dir` 的写法；没有这个目录就什么都不做。 */
+  alignFolderCase?(dir: string): Promise<void>;
+  /**
    * 占住这条路径再执行 `run`：「核对磁盘 + 写」期间应用自己的保存插不进来。
    * 没给（测试替身：没有别人会同时写）= 直接执行。
    */
@@ -364,6 +371,24 @@ export function createWorkspaceEngineDeps(options: WorkspaceEngineOptions): Sync
     ...(options.backend.saveDiscarded === undefined
       ? {}
       : { saveDiscarded: (path: string, plain: Uint8Array) => options.backend.saveDiscarded!(normalizeNfc(normalizePath(path)), plain) }),
+    ...(options.backend.renameCase === undefined
+      ? {}
+      : {
+          renameLocalCase: async (from: string, to: string) => {
+            const source = normalizeNfc(normalizePath(from));
+            const target = normalizeNfc(normalizePath(to));
+            await options.backend.renameCase!(source, target);
+            // 缓存跟着走：内容没变，不必为改个名字重读一遍（mtime 变了的后端会自己重算）。
+            const cached = cache?.entries[source];
+            if (cache !== undefined && cached !== undefined) {
+              delete cache.entries[source];
+              cache.entries[target] = cached;
+            }
+          },
+        }),
+    ...(options.backend.alignFolderCase === undefined
+      ? {}
+      : { alignLocalFolderCase: (dir: string) => options.backend.alignFolderCase!(normalizeNfc(normalizePath(dir))) }),
     ...(options.log === undefined ? {} : { log: options.log }),
   };
 }

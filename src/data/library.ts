@@ -6,12 +6,14 @@ import {
   TRASH_DIR,
   baseName,
   extName,
+  findCaseFoldCollisions,
   isCanvasPath,
   isHiddenPath,
   isHtmlPath,
   isImagePath,
   isMarkdownPath,
   joinPath,
+  normalizeNfc,
   normalizePath,
   parentPath,
   sameBytes,
@@ -75,6 +77,7 @@ import { activeWorkspaceRecord, resolveBackend, setActiveWorkspace, type Workspa
  * 所以「有字节落盘」这件事在那一层统一报告，而不是在四个产地各加一行。
  * 见 `src/fs/writeLog.ts` 模块头（含本次缺陷的完整证据链）。
  */
+import { moveCaseOnly } from "../fs/caseMove";
 import { observeWrites, withPathExclusive } from "../fs/writeObserver";
 import { pruneSnapshotFiles, snapshotFileName } from "../fs/history";
 import { reportUnknownWorkspaceWrite, reportWorkspaceWrite } from "../fs/writeLog";
@@ -1017,6 +1020,24 @@ async function isDirectoryEntry(target: FileSystemBackend, path: string): Promis
   return entries?.some((entry) => entry.name === name && entry.kind === "directory") ?? false;
 }
 
+/** 这一批里「只差大小写」的路径：别的设备只改了大小写的改名会同时带来旧名和新名。 */
+function caseVariantPaths(paths: readonly string[]): Set<string> {
+  const out = new Set<string>();
+  for (const { a, b } of findCaseFoldCollisions(paths)) out.add(a).add(b);
+  return out;
+}
+
+/** 逐级核对目录列表里的真名：大小写也一致才算这条路径存在。 */
+async function isExactPath(target: FileSystemBackend, path: string): Promise<boolean> {
+  let parent = "";
+  for (const segment of path.split("/")) {
+    const entries = await target.list(parent);
+    if (!entries.some((entry) => normalizeNfc(entry.name) === normalizeNfc(segment))) return false;
+    parent = joinPath(parent, segment);
+  }
+  return true;
+}
+
 async function refreshPaths(target: FileSystemBackend, changes: WorkspaceFileChange[]): Promise<void> {
   const myGen = generation;
   if (backend !== target) return;
@@ -1045,11 +1066,14 @@ async function refreshPaths(target: FileSystemBackend, changes: WorkspaceFileCha
     await rescanWorkspace();
     return;
   }
+  const recased = caseVariantPaths(md.map((change) => change.path));
   for (const change of md) {
     if (myGen !== generation || backend !== target) return;
     const id = change.path;
     const known = libraryStore.get().notes[id] ?? libraryStore.get().trash[id];
-    const exists = await target.exists(id).catch(() => false);
+    // 大小写不敏感的磁盘上，改名后旧名仍然「存在」（就是新名那一份）：这种路径要看目录里的真名。
+    const exists =
+      (await target.exists(id).catch(() => false)) && (!recased.has(id) || (await isExactPath(target, id)));
     if (!exists) {
       // 远端删了它，而编辑器里还有没落盘的字：和「远端改了」一样保留，不能连字一起出树。
       if (known && libraryStore.get().dirty[id] && (await keepUnsavedBuffer(id)) !== "disk-wins") continue;
@@ -1109,6 +1133,15 @@ async function refreshPaths(target: FileSystemBackend, changes: WorkspaceFileCha
       expandFolder(ancestor);
     }
     fileStates.adoptFromDisk(id, onDisk, stat);
+  }
+  // 文件夹只改了大小写：旧写法的节点要去掉，磁盘上已经没有它（目录里的真名换了）。
+  const staleFolders: string[] = [];
+  for (const folder of new Set([...recased].flatMap((path) => ancestorPaths(path)))) {
+    if (libraryStore.get().folders[folder] && !(await isExactPath(target, folder))) staleFolders.push(folder);
+  }
+  if (myGen !== generation || backend !== target) return;
+  if (staleFolders.length > 0) {
+    patchFolders((folders) => Object.fromEntries(Object.entries(folders).filter(([id]) => !staleFolders.includes(id))));
   }
   // 非 md 的新增目录（外部建了个空文件夹）：补个节点，树里看得见。目录删除不处理
   //（纯装饰性，下一次全量重扫自会清）。
@@ -2156,19 +2189,6 @@ export function updateNoteContent(id: Id, content: string, options: { immediate?
   // 回收站里的笔记不参与（`shouldAutoRename` 的条件 1 会拦掉）。
   scheduleAutoRename(id);
   maybeSnapshot(previous, next);
-}
-
-/** Case-only rename: away to a hidden temp name and back (D07). */
-async function moveCaseOnly(target: FileSystemBackend, id: Id, nextPath: Id): Promise<void> {
-  const token = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-  const temp = joinPath(parentPath(id), `.opennote-tmp-${token}${extName(id)}`);
-  await target.move(id, temp);
-  try {
-    await target.move(temp, nextPath);
-  } catch (error) {
-    await target.move(temp, id).catch(() => undefined);
-    throw error;
-  }
 }
 
 interface LegacyAssetsMovePlan {

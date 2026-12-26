@@ -23,6 +23,8 @@
  * 静默截断意味着「一部分文件永远不同步」，而用户看不出为什么。
  */
 
+import { normalizeNfc } from "../../shared/paths";
+import { caseMoveTempPath, moveCaseOnly } from "../fs/caseMove";
 import { saveDiscardedVersion } from "../fs/history";
 import type { FileSystemBackend } from "../fs/types";
 import { silenceWrites } from "../fs/writeLog";
@@ -119,6 +121,72 @@ async function listAll(options: BackendSyncFilesOptions): Promise<ScanResult> {
 }
 
 /**
+ * 只改大小写的移动；三个路径（旧、临时、新）都静默，理由同下面的写方法。
+ *
+ * 两步之间占住路径：应用自己的保存插进来的话，旧名会重新出现，第二步就落不回去了。
+ */
+async function moveCaseSilently(backend: FileSystemBackend, from: string, to: string): Promise<void> {
+  const temp = caseMoveTempPath(from);
+  await withPathExclusive(backend, [from, temp, to], (files) =>
+    silenceWrites([from, temp, to], () => moveCaseOnly(files, from, to, temp)),
+  );
+}
+
+/** 目录里的真名（不存在的目录 = 空）。 */
+async function namesIn(backend: FileSystemBackend, dir: string): Promise<Set<string>> {
+  if (dir !== "" && !(await backend.exists(dir))) return new Set();
+  return new Set((await backend.list(dir)).map((entry) => normalizeNfc(entry.name)));
+}
+
+/**
+ * 把 `from` 改成只差大小写的 `to`，逐级让磁盘上的真名变过去。
+ *
+ * 目录这一级分两种磁盘：
+ * - **不敏感**（macOS / Windows）：`dir` 与 `Dir` 是同一个目录，只能整个改名 ——
+ *   只搬文件的话它会落回旧写法的目录里，扫描出来还是旧名；
+ * - **敏感**（Linux / 浏览器本地）：那是两个目录，只搬这一个文件。
+ */
+async function renameCase(backend: FileSystemBackend, from: string, to: string): Promise<void> {
+  const source = from.split("/");
+  const target = to.split("/");
+  let parent = "";
+  for (let index = 0; index < target.length; index += 1) {
+    const oldName = source[index]!;
+    const newName = target[index]!;
+    const wanted = joinPath(parent, newName);
+    if (oldName !== newName) {
+      const names = await namesIn(backend, parent);
+      const isFile = index === target.length - 1;
+      if (names.has(oldName)) {
+        const sameEntry = !names.has(newName) && (await backend.exists(wanted));
+        if (!isFile && !sameEntry) {
+          await moveCaseSilently(backend, joinPath(parent, source.slice(index).join("/")), to);
+          return;
+        }
+        if (names.has(newName)) throw new Error(`目标路径已存在：${wanted}`);
+        await moveCaseSilently(backend, joinPath(parent, oldName), wanted);
+      } else if (!names.has(newName)) {
+        throw new Error(`找不到：${from}`);
+      }
+      // 只剩新名：这一级已经改好了（同一个目录里的上一篇顺带改的）。
+    }
+    parent = wanted;
+  }
+}
+
+/** 见 `SyncFileBackend.alignFolderCase`。只在大小写不敏感的磁盘上才会真的动。 */
+async function alignFolderCase(backend: FileSystemBackend, dir: string): Promise<void> {
+  if (!(await backend.exists(dir))) return;
+  const slash = dir.lastIndexOf("/");
+  const parent = slash < 0 ? "" : dir.slice(0, slash);
+  const name = dir.slice(slash + 1);
+  const names = await namesIn(backend, parent);
+  if (names.has(name)) return;
+  const actual = [...names].find((item) => item.toLowerCase() === name.toLowerCase());
+  if (actual !== undefined) await moveCaseSilently(backend, joinPath(parent, actual), dir);
+}
+
+/**
  * 造一个给同步用的后端。
  *
  * `remove()` 用 `recursive: true`：远端确认删除一条路径时，本地那一侧可能
@@ -153,5 +221,7 @@ export function createBackendSyncFiles(options: BackendSyncFilesOptions): SyncFi
     // 与应用自己的保存排同一个队（`observeWrites`），核对和写入之间插不进用户的保存。
     exclusive: (path, run) => withPathExclusive(options.backend, [path], (files) => run(access(files))),
     saveDiscarded: (path, bytes) => saveDiscardedVersion(options.backend, path, bytes),
+    renameCase: (from, to) => renameCase(options.backend, from, to),
+    alignFolderCase: (dir) => alignFolderCase(options.backend, dir),
   };
 }

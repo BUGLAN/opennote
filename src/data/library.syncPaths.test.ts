@@ -111,3 +111,29 @@ describe("applyExternalPaths · 非笔记文件", () => {
     }
   });
 });
+
+describe("applyExternalPaths · 别的设备只改了大小写的改名", () => {
+  it("大小写不敏感的磁盘上旧名仍「存在」⇒ 侧栏也只剩新名，旧文件夹节点一并去掉", async () => {
+    const backend = harness.scenario("A", (b) => {
+      b.seed("docs/Readme.md", "# v1");
+      b.seed("docs/b.md", "# b");
+    });
+    await openWorkspace(records.get("A")!, { silent: true });
+
+    await backend.move("docs/Readme.md", "Docs/README.md");
+    await backend.move("docs/b.md", "Docs/b.md");
+    backend.dirs.delete("docs");
+    // 从这里起磁盘不分大小写：用旧名去问，答的是新名那一份。
+    const fold = (path: string): string => backend.paths().find((item) => item.toLowerCase() === path.toLowerCase()) ?? path;
+    const { exists, stat, readText } = backend;
+    backend.exists = (path) => exists.call(backend, fold(path));
+    backend.stat = (path) => stat.call(backend, fold(path));
+    backend.readText = (path) => readText.call(backend, fold(path));
+    const done = applyExternalPaths(["docs/Readme.md", "docs/b.md", "Docs/README.md", "Docs/b.md"]);
+    await drainTimers();
+    await done;
+
+    expect(Object.keys(getLibrary().notes).sort()).toEqual(["Docs/README.md", "Docs/b.md"]);
+    expect(Object.keys(getLibrary().folders).filter((path) => path.toLowerCase() === "docs")).toEqual(["Docs"]);
+  });
+});
