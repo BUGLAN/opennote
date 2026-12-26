@@ -204,13 +204,29 @@
 
 /* ---- 卡内 Markdown（文本卡正文、文件卡里的笔记正文）--------------------
  * 排版沿用 .prose（与阅读视图 / 导出同一套），这里只把它压成卡片尺度：
- * 字号跟卡片正文走、标题与段落的外边距收紧、首尾不留白。内容溢出时卡内滚动
- * （滚轮是否让给画布由 nodes.tsx 按是否溢出挂 nowheel 决定）。 */
+ * 字号跟卡片正文走、标题与段落的外边距收紧、首尾不留白。
+ *
+ * 平时 `overflow: hidden`，只有悬停或选中的那张卡是 `auto`：可滚动的容器每个都要单独
+ * 合成，缩小后视口里有几百张卡，拖动时浏览器每帧重新分层，单帧超过 100 ms。多选时不算
+ * 「选中的那张」，否则全选又回到几百个滚动容器。hidden 会保留滚动位置，移开指针不回到顶部。
+ *
+ * `scrollbar-gutter: stable`：滚动条占位的系统（Windows）上，悬停时滚动条冒出来会让
+ * 正文重新折行，所以把那一条一直留着；滚动条浮在内容上的系统（macOS 默认）不受影响。
+ *
+ * 滚轮与触摸归卡片还是归画布，由 nodes.tsx 按是否溢出挂 nowheel / nodrag 决定。 */
 .canvas-md.prose {
   font-size: calc(var(--doc-fs) * 0.82);
   white-space: normal;
-  overflow: auto;
+  overflow: hidden;
+  scrollbar-gutter: stable;
   overscroll-behavior: contain;
+  /* 双指缩放归画布，不让浏览器放大整页 */
+  touch-action: pan-x pan-y;
+}
+
+.react-flow__node:hover .canvas-md.prose,
+.canvas-root:not(.is-multi-select) .react-flow__node.selected .canvas-md.prose {
+  overflow: auto;
 }
 
 .canvas-md > :first-child {

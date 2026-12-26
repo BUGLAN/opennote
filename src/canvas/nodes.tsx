@@ -117,7 +117,9 @@ function dirOf(path: string): string {
  * - **点击链接**：`[[双链]]` 交给宿主跟随，网址走外部浏览器，相对的 `.md` 打开那篇笔记；
  *   一律拦下默认行为 —— 卡片里的 `<a>` 真跳走会把整个应用导航掉；
  * - **滚轮**：内容溢出时在滚轮事件冒泡到画布之前挂上 `nowheel`，于是卡内滚动、
- *   而不是缩放画布；没溢出时不挂，滚轮照常缩放 / 平移画布。
+ *   而不是缩放画布；没溢出时不挂，滚轮照常缩放 / 平移画布；
+ * - **触摸**：单独选中的卡内容溢出时挂上 `nodrag`，手指在正文上滑动是滚动而不是拖卡片
+ *   （标题行和卡片边距仍能拖）；没选中、多选、没溢出、用鼠标时都不挂。
  */
 function CardMarkdown({
   html,
@@ -156,9 +158,23 @@ function CardMarkdown({
     const host = ref.current;
     if (!host) return;
     // 原生监听：React 的事件委托挂在根节点上，晚于画布自己的滚轮处理，来不及挂类。
-    const onWheel = () => host.classList.toggle("nowheel", host.scrollHeight > host.clientHeight + 1);
+    const overflows = () => host.scrollHeight > host.clientHeight + 1;
+    const onWheel = () => host.classList.toggle("nowheel", overflows());
+    // pointerdown 先于 touchstart / mousedown，画布判断要不要拖动时类已经是对的。
+    const onPointerDown = (event: PointerEvent) => {
+      const soleSelected = host.closest(".canvas-root:not(.is-multi-select) .react-flow__node.selected") !== null;
+      // 浏览器会把落在卡片边距上的手指归到旁边的文字上，所以按坐标判断是不是真按在正文里。
+      const box = host.getBoundingClientRect();
+      const inside =
+        event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
+      host.classList.toggle("nodrag", event.pointerType === "touch" && soleSelected && inside && overflows());
+    };
     host.addEventListener("wheel", onWheel);
-    return () => host.removeEventListener("wheel", onWheel);
+    host.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      host.removeEventListener("wheel", onWheel);
+      host.removeEventListener("pointerdown", onPointerDown);
+    };
   }, []);
 
   const onClick = (event: React.MouseEvent) => {
