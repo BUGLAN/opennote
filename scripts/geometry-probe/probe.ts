@@ -751,8 +751,21 @@ function topVisibleLine(v: EditorView) {
   };
 }
 
-function viewportSnapshot(v: EditorView) {
-  return { ...snapshot(v), topLine: topVisibleLine(v), internals: internalsOf(v) };
+/**
+ * 改动之后**同一行**在哪：按它应当在的文档位置去找，而不是重新挑一次「第一条可见行」。
+ *
+ * 重新挑会误报：上一行的底边正好压在判定线上时，视口只要挪零点几像素，挑到的就换了一行
+ * （实测：真实位移 +0.33px，报成 −117px）。找不到这一行说明视口已经被甩走，
+ * 那就如实给出现在的顶行，由判定那边报「换了一行」。
+ */
+function lineAtOrTop(v: EditorView, pos: number | null) {
+  const el = pos === null ? null : linesOf(v).find((l) => v.posAtDOM(l) === pos) ?? null;
+  if (!el) return topVisibleLine(v);
+  return { text: (el.textContent ?? "").slice(0, 40), pos, rect: rectOf(el) };
+}
+
+function viewportSnapshot(v: EditorView, topLine = topVisibleLine(v)) {
+  return { ...snapshot(v), topLine, internals: internalsOf(v) };
 }
 
 /** 800px ≈ 真实阅读高度：视口里只放得下十来行，大部分文档都在「没量过」的区域里。 */
@@ -792,9 +805,11 @@ async function measureExternalReplace() {
   for (const kind of ["below", "above"] as const) {
     await withReadingView(async (v) => {
       const before = viewportSnapshot(v);
+      /** 上方插进去多少字符，那一行就应当后移多少。 */
+      const insertedAbove = kind === "above" ? longDoc({ above: true }).length - longDoc().length : 0;
       applyExternalReplace(v, longDoc({ [kind]: true }));
       await settle();
-      const after = viewportSnapshot(v);
+      const after = viewportSnapshot(v, lineAtOrTop(v, before.topLine.pos === null ? null : before.topLine.pos + insertedAbove));
 
       rows.push({
         kind,
@@ -812,7 +827,7 @@ async function measureExternalReplace() {
         topLinePosBefore: before.topLine.pos,
         topLinePosAfter: after.topLine.pos,
         /** 参照量：`above` 在开头插进去的那 12 行一共多少字符（锚点位置应当正好后移这么多）。 */
-        insertedAbove: kind === "above" ? longDoc({ above: true }).length - longDoc().length : 0,
+        insertedAbove,
         /** 参照量：`above` 那 12 行一共多高（`scrollTop` 应当正好后移这么多）。 */
         contentHeightDelta: r2(after.contentHeight - before.contentHeight),
       });
