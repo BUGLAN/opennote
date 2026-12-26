@@ -893,6 +893,22 @@
   gap: 1px;
 }
 
+/*
+ * 只渲染可视区的树（侧栏文件树）：总高写在行内样式上，行按序号绝对定位。
+ * 行高固定，数值与 `components/virtualRows.ts` 的 `ROW_HEIGHT` / `ROW_GAP` 是同一份。
+ */
+.tree--virtual {
+  display: block;
+  position: relative;
+}
+
+.tree__slot {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 27px;
+}
+
 .tree__row {
   display: flex;
   align-items: center;
@@ -1011,6 +1027,11 @@
   animation: tree-icon-open var(--dur) var(--ease-out);
 }
 
+/* 行滚进可视区时才挂载：没有真的开合过，就不弹。 */
+.tree__icon--toggle.is-open.is-still:not(.tree__icon--hash) {
+  animation: none;
+}
+
 /*
  * 合上 / 打开两张图在 14px 下只差两三个像素，单靠轮廓分不清（实测截图）。
  * 合上的文件夹再给一层浅填充：一眼看上去是「实心的一块」，打开的则是空心、前片外翻。
@@ -1084,6 +1105,14 @@
   letter-spacing: var(--tracking-wide);
   text-transform: uppercase;
   color: var(--ink-3);
+}
+
+/* 树里的「未归档」也占一整行的高度，字沉在下沿，和下面的笔记挨着。 */
+.tree--virtual .tree__group {
+  align-items: flex-end;
+  height: 100%;
+  margin: 0;
+  padding-bottom: 2px;
 }
 
 .tree__group::after {

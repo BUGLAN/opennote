@@ -1359,6 +1359,8 @@ hover：--paper-3 底 + --ink 字 + 图标转 --accent
 | 面板条目 | `.palette__item` | `gap: 12px`（留给图标），双行：`.palette__item-title` + `.palette__item-sub`（`--fs-xs` + `--ink-3`），右侧 `.palette__kind` |
 | 设置行 | `.setting` | **132px 标签列 + 1fr 控件列**，行间 1px `--rule`；长控件 / 窄屏时用 `.setting--stack` 改成上下堆叠 |
 
+**侧栏文件树只渲染可视区**：行先拍平成数组（`components/fileTreeRows.ts`，平时和搜索同一份），再由 `components/virtualRows.ts` 按序号绝对定位，每行套一层 `.tree__slot`。前提是**行高固定**（27px + 1px 间隔，CSS 与 `ROW_HEIGHT` / `ROW_GAP` 两处一起改，有测试守着）：树里不要放会变高的行，「未归档」小标题也占一整行。行滚进来才挂载，所以挂载时不放动效（`.is-still`），需要留住的状态也不能只存在行组件里。
+
 **共通的实现约定**：行元素一律是 `<button>`（或 `role="button"`）而不是 `<div onclick>`；文字列一律 `min-width: 0` + `overflow: hidden` + `text-overflow: ellipsis` + `white-space: nowrap` 三件套。
 
 ### 面板与浮层
@@ -1502,7 +1504,7 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 1. **不写 hover 文档**。写规范时只记 `S-C1` 与选中 / 激活态，hover 是实现细节，全项目只有 `S-C2` 一种写法。
 2. **视觉与读屏用同一个状态**。选中 / 按下类控件一律用 `aria-pressed` / `aria-checked` / `aria-current` 驱动样式（例：`.clip__pick .btn[aria-pressed="true"]`），不要另加一个 `.is-selected` 类再让它们各写一套。
 3. **两个反例**：`.is-active`（视觉选中）与 `:active`（鼠标按下）是两件事，**不要混用**；`.tab.is-active` 用的是前者。
-4. **`is-*` 是状态类的唯一前缀**。现有状态类：`is-active`、`is-open`、`is-collapsed`、`is-current`、`is-on`、`is-dirty`、`is-error`、`is-drop`、`is-dim`、`is-missing`、`is-loading`、`is-dropping`、`is-gone`、`is-danger`、`is-quiet`、`is-busy`、`is-sidebar-open`。**不要新增 `active` / `selected` / `opened` 这类不带前缀的写法。**
+4. **`is-*` 是状态类的唯一前缀**。现有状态类：`is-active`、`is-open`、`is-collapsed`、`is-current`、`is-on`、`is-dirty`、`is-error`、`is-drop`、`is-dim`、`is-missing`、`is-loading`、`is-dropping`、`is-gone`、`is-danger`、`is-quiet`、`is-busy`、`is-still`、`is-sidebar-open`。**不要新增 `active` / `selected` / `opened` 这类不带前缀的写法。**
 
 ---
 

@@ -1,6 +1,5 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
-  childFolders,
   collapseFolder,
   deleteFolder,
   descendantFolderIds,
@@ -8,11 +7,9 @@ import {
   expandFolder,
   folderChoiceList,
   folderPathLabel,
-  folderStats,
   getLibrary,
   moveFolder,
   moveNote,
-  notesInFolder,
   purgeNote,
   renameFolder,
   renameNote,
@@ -40,6 +37,8 @@ import type { UpdateAction, UpdateView } from "../lib/updateView";
 import { cn, excerpt, formatRelativeTime } from "../lib/utils";
 import { Icon, type IconName } from "./Icons";
 import { openMenu, type MenuItem } from "./Overlays";
+import { createTreeRows, folderRowKey, noteRowKey, type TreeFilter, type TreeRow } from "./fileTreeRows";
+import { listHeight, ROW_PITCH, useVirtualRows } from "./virtualRows";
 import { openShareDialog, type ShareMode } from "../lib/share";
 import { syncAccountStore } from "../sync/account";
 
@@ -191,7 +190,7 @@ export function Sidebar(rawProps: SidebarProps): ReactNode {
   /*
    * 搜索走**同一棵树 + 一个可见集合**（用户原话「直接使用原来的那一份加个筛选就行了」）：
    * 集合由 `treeFilterFor()` 算（命中笔记 + 祖先目录 + 文件夹名命中），
-   * 树本身（`TreeBody`/`FolderBranch`）一行都没改样式 —— 目录行照旧能展开能收缩。
+   * 树本身（`TreeBody`，行数组见 `fileTreeRows.ts`）一行都没改样式 —— 目录行照旧能展开能收缩。
    * 设置里关掉「搜索时显示文件夹」时走平铺的结果列表（`SearchBody`）。
    */
   const searchFilter = useMemo(
@@ -618,15 +617,6 @@ function workspaceLocation(record: WorkspaceRecord): string {
 
 /* =============================== tree body ============================== */
 
-/**
- * 过滤（搜索 / 筛选）时树里可见的东西：命中的笔记 + 要显示的目录（含祖先）。
- * `null` = 不过滤（渲染整棵树）。集合由 `treeFilterFor()` 算，组件只负责「照它渲染」。
- */
-export interface TreeFilter {
-  notes: Set<Id>;
-  folders: Set<Id>;
-}
-
 interface TreeProps extends SidebarProps {
   dropTarget: string | null;
   setDropTarget: (key: string | null) => void;
@@ -635,186 +625,209 @@ interface TreeProps extends SidebarProps {
   filter?: TreeFilter | null;
 }
 
-function TreeBody(props: TreeProps): ReactNode {
-  const { library, ui, activeId } = props;
-  const filter = props.filter ?? null;
-  const roots = childFolders(library, null).filter((folder) => !filter || filter.folders.has(folder.id));
-  const loose = notesInFolder(library, null, { sort: ui.sort }).filter((note) => !filter || filter.notes.has(note.id));
-
-  const dropZoneProps = (key: string, folderId: Id | null) => ({
+/** 拖放的落点：文件夹行 = 移进那个文件夹，整棵树的空白处 = 移到根目录。 */
+function dropZoneProps(latest: RefObject<TreeProps>, key: string, folderId: Id | null) {
+  return {
     onDragOver: (event: React.DragEvent) => {
       if (!dragPayload) return;
       event.preventDefault();
       event.stopPropagation();
-      props.setDropTarget(key);
+      latest.current.setDropTarget(key);
     },
     onDrop: (event: React.DragEvent) => {
       event.preventDefault();
       event.stopPropagation();
-      void folderId;
-      props.onDropOn(folderId);
+      latest.current.onDropOn(folderId);
     },
+  };
+}
+
+/**
+ * 文件树。先拍平成行数组（`fileTreeRows.ts`），再只渲染可视区里的行（`virtualRows.ts`）：
+ * 全部展开的大笔记本有几千行，都挂在 DOM 里会拖慢打字、切换和启动。
+ */
+function TreeBody(props: TreeProps): ReactNode {
+  const { library, ui, scope, activeId } = props;
+  const filter = props.filter ?? null;
+  /*
+   * 行组件都是 memo 的，回调一律从这里取最新的 props —— 直接往下传的话，App 每敲一个字
+   * 都递来一批新的箭头函数，可视区里的每一行都要跟着重渲染。
+   */
+  const latest = useRef(props);
+  latest.current = props;
+
+  const [treeRows] = useState(createTreeRows);
+  const rows = treeRows({ library, sort: ui.sort, expanded: ui.expanded, collapsed: ui.collapsed, filter });
+  const { listRef, indices, holdProps } = useVirtualRows(rows, {
+    scroller: ".sidebar__body",
+    editingKey: activeId === null ? null : noteRowKey(activeId),
   });
 
+  const renderRow = (row: TreeRow): ReactNode => {
+    if (row.kind === "group") return <div className="tree__group">{row.label}</div>;
+    if (row.kind === "folder") {
+      return (
+        <FolderBranch
+          folder={row.folder}
+          depth={row.depth}
+          open={row.open}
+          hasChildren={row.hasChildren}
+          count={row.count}
+          current={scope.kind === "folder" && scope.id === row.folder.id}
+          drop={props.dropTarget === row.key}
+          latest={latest}
+        />
+      );
+    }
+    return (
+      <NoteRow
+        note={library.notes[row.id]}
+        depth={row.depth}
+        dirty={Boolean(library.dirty[row.id])}
+        active={activeId === row.id}
+        onOpen={props.onOpenNote}
+        dropTarget={props.dropTarget}
+        setDropTarget={props.setDropTarget}
+      />
+    );
+  };
+
   return (
-    <div className={cn("tree", props.dropTarget === "root" && "is-drop")} {...dropZoneProps("root", null)}>
+    <div
+      ref={listRef}
+      className={cn("tree", "tree--virtual", props.dropTarget === "root" && "is-drop")}
+      style={rows.length ? { height: listHeight(rows.length) } : undefined}
+      {...holdProps}
+      {...dropZoneProps(latest, "root", null)}
+    >
       {/*
        * 这里原本有一行 `全部笔记 {counts.all}`。删掉它：它不是筛选项，而是一个**什么也不筛**的
        * 高亮行 —— 文件树本身就把所有笔记都摊在这里了，点它只是把 scope 设回 `all`，
        * 让「当前文件夹」变回空。真正需要「新建到哪里」的行为由文件夹行承担：那行挂
        * `is-current` 记号（左侧强调条 + 强调色图标，**没有底色**，见 `app.css`），
        * 而不是选中态 —— 整棵树里的选中底色只属于编辑器里打开的那篇笔记。
-       * 整棵树的空白处依旧是拖到根目录的投放区（见上面的 `dropZoneProps("root", null)`）。
+       * 整棵树的空白处依旧是拖到根目录的投放区（见上面的 `dropZoneProps(latest, "root", null)`）。
        */}
       {/* 「文件夹」这几个字由分区标题说（`SectionHeader`）；树里只在有散放笔记时标一行「未归档」。 */}
-      {roots.map((folder) => (
-        <FolderBranch key={folder.id} folder={folder} depth={0} {...props} dropZoneProps={dropZoneProps} />
+      {indices.map((index) => (
+        <div key={rows[index].key} className="tree__slot" data-row-key={rows[index].key} style={{ top: index * ROW_PITCH }}>
+          {renderRow(rows[index])}
+        </div>
       ))}
 
-      {loose.length ? (
-        <>
-          {roots.length ? <div className="tree__group">未归档</div> : null}
-          {loose.map((note) => (
-            <NoteRow
-              key={note.id}
-              note={note}
-              depth={0}
-              dirty={Boolean(library.dirty[note.id])}
-              active={activeId === note.id}
-              onOpen={props.onOpenNote}
-              dropTarget={props.dropTarget}
-              setDropTarget={props.setDropTarget}
-            />
-          ))}
-        </>
-      ) : null}
-
-      {!filter && !roots.length && !loose.length ? (
+      {!filter && !rows.length ? (
         <p className="tree__empty">
           这个文件夹里还没有 Markdown 文件。
           <br />
           按 Ctrl/⌘ + N 写下第一篇。
         </p>
       ) : null}
-
     </div>
   );
 }
 
-interface BranchProps extends TreeProps {
+interface BranchProps {
   folder: Folder;
   depth: number;
-  dropZoneProps: (key: string, folderId: Id | null) => Record<string, unknown>;
-}
-
-function FolderBranch({ folder, depth, dropZoneProps, ...props }: BranchProps): ReactNode {
-  const { library, ui, scope, activeId } = props;
-  const filter = props.filter ?? null;
-  // 过滤时：只留可见集合里的子目录与笔记（祖先目录由 `treeFilterFor` 一并放进集合）。
-  const children = childFolders(library, folder.id).filter((child) => !filter || filter.folders.has(child.id));
-  const notes = notesInFolder(library, folder.id, { sort: ui.sort }).filter((note) => !filter || filter.notes.has(note.id));
-  const hasChildren = children.length > 0 || notes.length > 0;
-  /*
-   * 过滤时**默认展开**：命中路径要一眼看得见（否则用户还得一层层点开才知道结果在哪）。
-   * 但**仍然可以手动收起** —— 复用现成的 `ui.collapsed` 列表：`expandFolder/collapseFolder`
-   * 两个动作原样生效，目录行的 caret 也是树上那一枚（这是上一版手写行样式缺的东西）。
-   */
-  const open = filter ? !ui.collapsed.includes(folder.id) : ui.expanded.includes(folder.id);
-  const stats = folderStats(library, folder.id);
+  open: boolean;
+  hasChildren: boolean;
+  /** 收起时行尾的笔记数；0 = 不显示。 */
+  count: number;
   /*
    * 文件夹行不是「选中」那一行 —— 它承载的是「新建笔记的落点」（`scope`），
    * 所以走 `is-current`（左侧强调条 + 强调色图标，**没有底色**），
    * 把整棵树里唯一的选中底色（`is-active`）留给编辑器里打开的那篇笔记。
    * 两件事以前共用 `is-active`，看起来就是「文件夹和笔记被同时选中了」。
    */
-  const current = scope.kind === "folder" && scope.id === folder.id;
+  current: boolean;
+  drop: boolean;
+  latest: RefObject<TreeProps>;
+}
+
+/** 文件夹那一行。它下面的子文件夹和笔记是行数组里的后续行，不在这里渲染。 */
+const FolderBranch = memo(function FolderBranch({
+  folder,
+  depth,
+  open,
+  hasChildren,
+  count,
+  current,
+  drop,
+  latest,
+}: BranchProps): ReactNode {
+  /*
+   * 图标的「轻轻一弹」只属于开合的那一下。行滚进可视区时才挂载，
+   * 不拦着的话滚动途中每个打开的文件夹都会弹一次。
+   */
+  const [mountedOpen] = useState(open);
+  const toggled = useRef(false);
+  if (open !== mountedOpen) toggled.current = true;
+
+  const toggle = (): void => {
+    latest.current.onScope({ kind: "folder", id: folder.id });
+    // 过滤时和平时用的是同一对动作：收起记进 `ui.collapsed`，展开记进 `ui.expanded`。
+    if (open) collapseFolder(folder.id);
+    else expandFolder(folder.id);
+  };
 
   return (
-    <>
-      <div
-        role="treeitem"
-        tabIndex={0}
-        aria-expanded={hasChildren ? open : undefined}
-        aria-selected={false}
-        aria-current={current ? "true" : undefined}
-        draggable
-        className={cn("tree__row", current && "is-current", props.dropTarget === `folder:${folder.id}` && "is-drop")}
-        style={{ paddingLeft: 6 + depth * TREE_INDENT }}
-        onClick={() => {
-          props.onScope({ kind: "folder", id: folder.id });
-          if (open) collapseFolder(folder.id);
-          else expandFolder(folder.id);
-        }}
-        onKeyDown={(event) => {
-          // The row itself is the tree item; the inner "more" button owns its own keys.
-          if (event.target !== event.currentTarget) return;
-          if (event.key !== "Enter" && event.key !== " ") return;
-          event.preventDefault();
-          props.onScope({ kind: "folder", id: folder.id });
-          if (open) collapseFolder(folder.id);
-          else expandFolder(folder.id);
-        }}
-        onContextMenu={(event) => {
-          event.preventDefault();
-          openMenu(event.clientX, event.clientY, folderMenu(folder, props));
-        }}
-        onDragStart={() => {
-          dragPayload = { kind: "folder", id: folder.id };
-        }}
-        onDragEnd={() => {
-          dragPayload = null;
-          props.setDropTarget(null);
-        }}
-        {...dropZoneProps(`folder:${folder.id}`, folder.id)}
-      >
-        {/*
-          没有单独的展开箭头：文件夹图标本身就是开合的记号（合上 / 打开两张图，切换时轻轻一弹），
-          以前「箭头 + 文件夹图标」两样东西说的是同一件事。
-        */}
-        <span className={cn("tree__icon", "tree__icon--toggle", open && "is-open")}>
-          <Icon name={open ? "folderOpen" : "folder"} size={14} />
-        </span>
-        <span className="tree__label">{folder.name}</span>
-        <span className="tree__extra">
-          <button
-            type="button"
-            className="icon-btn"
-            style={{ width: 20, height: 20 }}
-            title="更多"
-            onClick={(event) => {
-              event.stopPropagation();
-              const rect = (event.target as HTMLElement).getBoundingClientRect();
-              openMenu(rect.left, rect.bottom, folderMenu(folder, props));
-            }}
-          >
-            <Icon name="more" size={13} />
-          </button>
-        </span>
-        {!open && stats.notes ? <span className="tree__meta">{stats.notes}</span> : null}
-      </div>
-
-      {open ? (
-        <>
-          {children.map((child) => (
-            <FolderBranch key={child.id} folder={child} depth={depth + 1} dropZoneProps={dropZoneProps} {...props} />
-          ))}
-          {notes.map((note) => (
-            <NoteRow
-              key={note.id}
-              note={note}
-              depth={depth + 1}
-              dirty={Boolean(library.dirty[note.id])}
-              active={activeId === note.id}
-              onOpen={props.onOpenNote}
-              dropTarget={props.dropTarget}
-              setDropTarget={props.setDropTarget}
-            />
-          ))}
-        </>
-      ) : null}
-    </>
+    <div
+      role="treeitem"
+      tabIndex={0}
+      aria-expanded={hasChildren ? open : undefined}
+      aria-selected={false}
+      aria-current={current ? "true" : undefined}
+      draggable
+      className={cn("tree__row", current && "is-current", drop && "is-drop")}
+      style={{ paddingLeft: 6 + depth * TREE_INDENT }}
+      onClick={toggle}
+      onKeyDown={(event) => {
+        // The row itself is the tree item; the inner "more" button owns its own keys.
+        if (event.target !== event.currentTarget) return;
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        toggle();
+      }}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        openMenu(event.clientX, event.clientY, folderMenu(folder, latest.current));
+      }}
+      onDragStart={() => {
+        dragPayload = { kind: "folder", id: folder.id };
+      }}
+      onDragEnd={() => {
+        dragPayload = null;
+        latest.current.setDropTarget(null);
+      }}
+      {...dropZoneProps(latest, folderRowKey(folder.id), folder.id)}
+    >
+      {/*
+        没有单独的展开箭头：文件夹图标本身就是开合的记号（合上 / 打开两张图，切换时轻轻一弹），
+        以前「箭头 + 文件夹图标」两样东西说的是同一件事。
+      */}
+      <span className={cn("tree__icon", "tree__icon--toggle", open && "is-open", !toggled.current && "is-still")}>
+        <Icon name={open ? "folderOpen" : "folder"} size={14} />
+      </span>
+      <span className="tree__label">{folder.name}</span>
+      <span className="tree__extra">
+        <button
+          type="button"
+          className="icon-btn"
+          style={{ width: 20, height: 20 }}
+          title="更多"
+          onClick={(event) => {
+            event.stopPropagation();
+            const rect = (event.target as HTMLElement).getBoundingClientRect();
+            openMenu(rect.left, rect.bottom, folderMenu(folder, latest.current));
+          }}
+        >
+          <Icon name="more" size={13} />
+        </button>
+      </span>
+      {count ? <span className="tree__meta">{count}</span> : null}
+    </div>
   );
-}
+});
 
 function folderMenu(folder: Folder, props: SidebarProps): MenuItem[] {
   return [
