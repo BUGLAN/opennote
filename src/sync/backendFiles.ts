@@ -23,6 +23,7 @@
  * 静默截断意味着「一部分文件永远不同步」，而用户看不出为什么。
  */
 
+import { saveDiscardedVersion } from "../fs/history";
 import type { FileSystemBackend } from "../fs/types";
 import { silenceWrites } from "../fs/writeLog";
 import { withPathExclusive } from "../fs/writeObserver";
@@ -151,5 +152,6 @@ export function createBackendSyncFiles(options: BackendSyncFilesOptions): SyncFi
     ...access(options.backend),
     // 与应用自己的保存排同一个队（`observeWrites`），核对和写入之间插不进用户的保存。
     exclusive: (path, run) => withPathExclusive(options.backend, [path], (files) => run(access(files))),
+    saveDiscarded: (path, bytes) => saveDiscardedVersion(options.backend, path, bytes),
   };
 }

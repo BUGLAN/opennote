@@ -43,6 +43,7 @@ vi.mock("../data/library", () => ({
   applyExternalPaths: async (paths: string[]) => {
     h.applied.push(paths);
   },
+  flushUnsaved: async () => undefined,
 }));
 
 import { createHandleBackend } from "../fs/handleBackend";
@@ -259,8 +260,14 @@ describe("切换笔记本时旧笔记本还有一轮没跑完", () => {
     const next = notebook("next");
     await openIdle(old);
     const outcome = deferred<unknown>();
-    h.resolve = () => outcome.promise;
+    const entered = deferred<void>();
+    h.resolve = () => {
+      entered.resolve();
+      return outcome.promise;
+    };
     const resolving = resolveConflict("一.md", "local");
+    // 裁决前要先把编辑器里没落盘的字写下去；等它真的开始裁决了再切走。
+    await entered.promise;
     void closeWorkspaceSync();
     await openIdle(next);
     const before = syncUiStore.get();
@@ -270,6 +277,7 @@ describe("切换笔记本时旧笔记本还有一轮没跑完", () => {
     await resolving;
     expect(syncUiStore.get()).toBe(before);
     expect(next.sessions[0]!.round).toBe(round);
+    expect(h.applied).toEqual([]);
   });
 });
 

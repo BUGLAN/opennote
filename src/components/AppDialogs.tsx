@@ -828,7 +828,9 @@ export function HistoryDialog({ noteId, onClose }: { noteId: Id; onClose(): void
                       ? "手动记录"
                       : snapshot.reason === "before-disk"
                         ? "被磁盘版本覆盖前的改动"
-                        : "恢复前的备份"} ·{" "}
+                        : snapshot.reason === "conflict"
+                          ? "冲突中放弃的版本"
+                          : "恢复前的备份"} ·{" "}
                   {formatBytes(snapshot.size)}
                 </time>
               </button>

@@ -8,7 +8,8 @@
  *    当前值重试一次，因为用户的意图就是覆盖）；
  * 3. 裁决只改**这一端**的事实：另一端仍处于冲突，要它自己裁决后才收敛；
  * 4. 一边已经删了（删除类冲突）⇒ 按用户选的那一边把删除执行到底，并清掉待裁决标记。
- *    引擎会挡住挂着冲突的路径，所以任何一个出口「如实失败」都等于永久卡死。
+ *    引擎会挡住挂着冲突的路径，所以任何一个出口「如实失败」都等于永久卡死；
+ * 5. 四条路都先把放弃的那一份存进历史；存不上就不裁决，两边原样不动。
  */
 import { describe, expect, it } from "vitest";
 import { idForPath } from "../../shared/paths";
@@ -21,11 +22,22 @@ import type { LocalEntry, SyncFileBackend } from "./workspaceFiles";
 
 const NOTEBOOK = "11111111-2222-4333-8444-555555555555";
 
-function memoryBackend(files: Record<string, string> = {}): SyncFileBackend & { snapshot(): Record<string, string> } {
+interface TestBackend extends SyncFileBackend {
+  snapshot(): Record<string, string>;
+  /** 裁决时存进历史的每一份（按先后）。 */
+  history: { path: string; text: string }[];
+}
+
+function memoryBackend(files: Record<string, string> = {}): TestBackend {
   const store = new Map(Object.entries(files));
   const encoder = new TextEncoder();
+  const history: TestBackend["history"] = [];
   return {
+    history,
     snapshot: () => Object.fromEntries(store),
+    async saveDiscarded(path, bytes) {
+      history.push({ path, text: new TextDecoder().decode(bytes) });
+    },
     async list(): Promise<LocalEntry[]> {
       const out: LocalEntry[] = [];
       for (const path of store.keys()) {
@@ -63,13 +75,14 @@ function sessionFor(backend: SyncFileBackend, provider: ReturnType<typeof create
  * 造一个**真实的**两端冲突：base → 两边各改 → A 推成功、B 撞 409/三方冲突。
  * 返回 B（冲突方）与 A（对侧）。
  */
-async function conflictedPair(): Promise<{ a: SyncSession; b: SyncSession; backendA: SyncFileBackend }> {
+async function conflictedPair(): Promise<{ a: SyncSession; b: SyncSession; backendA: TestBackend; backendB: TestBackend }> {
   const provider = createMemoryProvider();
   const backendA = memoryBackend({ "notes/x.md": "base" });
   const a = sessionFor(backendA, provider);
   await a.syncNow();
 
-  const b = sessionFor(memoryBackend({}), provider);
+  const backendB = memoryBackend({});
+  const b = sessionFor(backendB, provider);
   await b.syncNow();
 
   await backendA.write("notes/x.md", new TextEncoder().encode("A 的版本"));
@@ -77,7 +90,7 @@ async function conflictedPair(): Promise<{ a: SyncSession; b: SyncSession; backe
   await a.syncNow();
   const conflicted = await b.syncNow();
   expect(conflicted!.conflicts.length + conflicted!.pushConflicts.length).toBeGreaterThan(0);
-  return { a, b, backendA };
+  return { a, b, backendA, backendB };
 }
 
 describe("采用远端", () => {
@@ -189,8 +202,8 @@ describe("保留本地 · 远端已删", () => {
 
     const outcome = await resolveConflictWithLocal(b, "notes/x.md");
     expect(outcome.ok).toBe(true);
-    // 第一次以旧基线撞上「远端已删」，第二次才是用户点头后的显式重建。
-    expect(putBases).toEqual([staleBase, null]);
+    // 裁决前先读过远端（要存前像），已经知道它删了：不再拿旧基线去撞一次，直接是用户点头后的显式重建。
+    expect(putBases).toEqual([null]);
 
     const remote = await provider.read(b.deps.didOf("notes/x.md"));
     expect(remote).not.toBeNull();
@@ -264,6 +277,113 @@ describe("保留本地 · 本地已删", () => {
     const settledA = await a.syncNow();
     expect(settledA!.deleted).toBe(1);
     expect(backendA.snapshot()["notes/x.md"]).toBeUndefined();
+  });
+});
+
+describe("★ 放弃的那一份先进历史，再裁决", () => {
+  const bytesOf = (text: string) => new TextEncoder().encode(text);
+
+  /** 造「一边删了、另一边改过」的冲突；`deleted` = 删掉的是哪一边（站在 B 的角度）。 */
+  async function deletedPair(deleted: "local" | "remote") {
+    const provider = createMemoryProvider();
+    const backendA = memoryBackend({ "notes/x.md": "base" });
+    const a = sessionFor(backendA, provider);
+    await a.syncNow();
+    const backendB = memoryBackend({});
+    const b = sessionFor(backendB, provider);
+    await b.syncNow();
+    if (deleted === "remote") {
+      await backendA.remove("notes/x.md");
+      await backendB.write("notes/x.md", bytesOf("B 改过"));
+    } else {
+      await backendA.write("notes/x.md", bytesOf("A 改过"));
+      await backendB.remove("notes/x.md");
+    }
+    await a.syncNow();
+    await b.syncNow();
+    expect(b.ledger.files["notes/x.md"]?.pendingConflict).toBeDefined();
+    return { provider, b, backendB };
+  }
+
+  it("「用远端」留下本机那份，「用我的」留下远端那份", async () => {
+    const remote = await conflictedPair();
+    expect((await resolveConflictWithRemote(remote.b, "notes/x.md")).ok).toBe(true);
+    expect(remote.backendB.history).toEqual([{ path: "notes/x.md", text: "B 的最终版" }]);
+
+    const local = await conflictedPair();
+    expect((await resolveConflictWithLocal(local.b, "notes/x.md")).ok).toBe(true);
+    expect(local.backendB.history).toEqual([{ path: "notes/x.md", text: "A 的版本" }]);
+  });
+
+  it("一边删一边改：被删掉的那份改动同样留下；没有东西被放弃时不存", async () => {
+    const keepDeletion = await deletedPair("remote");
+    expect((await resolveConflictWithRemote(keepDeletion.b, "notes/x.md")).ok).toBe(true);
+    expect(keepDeletion.backendB.snapshot()["notes/x.md"]).toBeUndefined();
+    expect(keepDeletion.backendB.history).toEqual([{ path: "notes/x.md", text: "B 改过" }]);
+
+    const pushDeletion = await deletedPair("local");
+    expect((await resolveConflictWithLocal(pushDeletion.b, "notes/x.md")).ok).toBe(true);
+    expect(await pushDeletion.provider.read(idForPath("notes/x.md"))).toBeNull();
+    expect(pushDeletion.backendB.history).toEqual([{ path: "notes/x.md", text: "A 改过" }]);
+
+    // 选了还在的那一边：另一边本来就没有内容。
+    const restored = await deletedPair("local");
+    expect((await resolveConflictWithRemote(restored.b, "notes/x.md")).ok).toBe(true);
+    expect(restored.backendB.snapshot()["notes/x.md"]).toBe("A 改过");
+    expect(restored.backendB.history).toEqual([]);
+  });
+
+  it("历史写不进去 ⇒ 不裁决：四条路都报错，两边内容和待裁决标记原样不动", async () => {
+    const cases = [
+      { setup: conflictedPair, resolve: resolveConflictWithRemote },
+      { setup: conflictedPair, resolve: resolveConflictWithLocal },
+      { setup: () => deletedPair("remote"), resolve: resolveConflictWithRemote },
+      { setup: () => deletedPair("local"), resolve: resolveConflictWithLocal },
+    ];
+    for (const { setup, resolve } of cases) {
+      const { b, backendB } = await setup();
+      const diskBefore = backendB.snapshot();
+      const remoteBefore = await b.provider.read(idForPath("notes/x.md"));
+      backendB.saveDiscarded = async () => {
+        throw new Error("磁盘满了");
+      };
+      await expect(resolve(b, "notes/x.md")).rejects.toThrow("没有裁决：磁盘满了");
+      expect(backendB.snapshot()).toEqual(diskBefore);
+      expect(await b.provider.read(idForPath("notes/x.md"))).toEqual(remoteBefore);
+      expect(b.ledger.files["notes/x.md"]?.pendingConflict).toBeDefined();
+    }
+  });
+
+  it("本机那份在、却读不出来 ⇒ 不当成「没有」，不覆盖", async () => {
+    const { b, backendB } = await conflictedPair();
+    const read = backendB.read.bind(backendB);
+    let broken = true;
+    backendB.read = async (path) => {
+      if (broken) {
+        broken = false;
+        throw new Error("文件被占用");
+      }
+      return read(path);
+    };
+    await expect(resolveConflictWithRemote(b, "notes/x.md")).rejects.toThrow("文件被占用");
+    expect(backendB.snapshot()["notes/x.md"]).toBe("B 的最终版");
+    expect(backendB.history).toEqual([]);
+  });
+
+  it("存完历史、覆盖远端之前远端又变了 ⇒ 新的那一版也先进历史再覆盖", async () => {
+    const { a, b, backendA, backendB } = await conflictedPair();
+    const save = backendB.saveDiscarded!.bind(backendB);
+    let raced = false;
+    backendB.saveDiscarded = async (path, bytes) => {
+      await save(path, bytes);
+      if (raced) return;
+      raced = true;
+      await backendA.write("notes/x.md", bytesOf("A 又改了"));
+      await a.syncNow();
+    };
+    expect((await resolveConflictWithLocal(b, "notes/x.md")).ok).toBe(true);
+    expect(await providerReadText(b, "notes/x.md")).toBe("B 的最终版");
+    expect(backendB.history.map((item) => item.text)).toEqual(["A 的版本", "A 又改了"]);
   });
 });
 
@@ -361,6 +481,10 @@ describe("★ M8 · E2EE 下冲突预览必须是明文", () => {
     const preview = await previewConflict(b, "notes/x.md");
     expect(preview.local).toBe("B 的最终版");
     expect(preview.remote).toBe("A 的版本");
+
+    // 放弃的远端那份进历史时也必须是明文，否则历史里是一份谁都读不了的密文。
+    expect((await resolveConflictWithLocal(b, "notes/x.md")).ok).toBe(true);
+    expect(backendB.history).toEqual([{ path: "notes/x.md", text: "A 的版本" }]);
   });
 });
 

@@ -802,10 +802,6 @@ export function manualSync(): Promise<SyncOnceResult | null> {
 }
 
 /**
- * 冲突裁决：用户点「采用远端」或「保留我的版本」之后调用。
- * 裁决成功后**自动再同步一轮**，把另一端也带到收敛状态。
- */
-/**
  * 读一份冲突的**两边正文**（界面画 diff 用）。只读 —— 在用户还没决定之前，
  * 绝不能顺手把任何一边写下去。
  */
@@ -815,12 +811,31 @@ export async function previewConflict(path: string): Promise<ConflictPreview | n
   return readConflictPreview(session, path);
 }
 
+/**
+ * 冲突裁决：用户点「采用远端」或「保留我的版本」之后调用。
+ *
+ * 先把编辑器里没落盘的字写下去（「我的版本」是用户眼前那一份），裁决完按路径刷新打开的笔记
+ * —— 否则编辑器还停在被放弃的旧文上，接着写的字会被换掉。成功后**自动再同步一轮**，
+ * 把另一端也带到收敛状态。任何一步失败都如实返回 `ok: false`，批量裁决据此停下。
+ */
 export async function resolveConflict(path: string, direction: "remote" | "local"): Promise<ResolutionOutcome> {
   const session = activeSession;
   if (!session) return { path, ok: false, error: "同步还没有接上" };
-  const outcome = direction === "remote" ? await resolveConflictWithRemote(session, path) : await resolveConflictWithLocal(session, path);
+  const backend = currentBackend;
+  const { applyExternalPaths, flushUnsaved } = await import("../data/library");
+  let outcome: ResolutionOutcome;
+  try {
+    await flushUnsaved(path);
+    if (activeSession !== session) return { path, ok: false, error: "同步刚刚重新接上，没有裁决，请再点一次。" };
+    outcome = direction === "remote" ? await resolveConflictWithRemote(session, path) : await resolveConflictWithLocal(session, path);
+  } catch (error) {
+    return { path, ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+  if (!outcome.ok) return outcome;
+  // 库层刷新的是当前打开的笔记本；同一个笔记本只是重新接上（会话换了）时照样要刷新。
+  if (currentBackend === backend) await applyExternalPaths([path]);
   // 裁决期间切走了笔记本：清单和「再同步一轮」都已经是另一个笔记本的，不能动。
-  if (outcome.ok && activeSession === session) {
+  if (activeSession === session) {
     // 先把这一条从清单里摘掉：随后那一轮同步若失败/被跳过，界面也不该还挂着已裁决的冲突。
     syncUiStore.set((prev) =>
       prev.last === null ? prev : { ...prev, last: { ...prev.last, conflicts: prev.last.conflicts.filter((item) => item.path !== path) } },

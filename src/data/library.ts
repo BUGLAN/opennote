@@ -78,6 +78,7 @@ import { activeWorkspaceRecord, resolveBackend, setActiveWorkspace, type Workspa
  * 见 `src/fs/writeLog.ts` 模块头（含本次缺陷的完整证据链）。
  */
 import { observeWrites, withPathExclusive } from "../fs/writeObserver";
+import { pruneSnapshotFiles, snapshotFileName } from "../fs/history";
 import { reportUnknownWorkspaceWrite, reportWorkspaceWrite } from "../fs/writeLog";
 
 /* ============================================================================
@@ -202,7 +203,6 @@ const snapshotFailures = new Set<Id>();
 /** In-flight snapshot writes; `flushAll` waits for them so closing cannot drop one (D22). */
 const pendingSnapshots = new Set<Promise<void>>();
 const SNAPSHOT_INTERVAL = 3 * 60_000;
-const SNAPSHOT_KEEP = 60;
 /** Per-note memory of handed-out names; the on-disk check still catches recycled ones. */
 const SNAPSHOT_NAME_MEMORY = 200;
 /** Backend calls a workspace scan keeps in flight — the walk used to be one IPC call at a time (D25). */
@@ -1465,6 +1465,16 @@ function persistNoteSoon(id: Id, delay = autoSaveDelayMs()): void {
   const existing = writeTimers.get(id);
   if (existing) clearTimeout(existing);
   writeTimers.set(id, setTimeout(() => { void flushNote(id).catch(() => undefined); }, delay));
+}
+
+/**
+ * 这一篇还有没落盘的改动就立刻写下去（没有就什么都不做）；写不下去就抛。
+ *
+ * 冲突裁决前要先走一遍：用户眼里「我的版本」是编辑器里那一份，不是盘上的旧稿。
+ */
+export async function flushUnsaved(id: Id): Promise<void> {
+  if (!libraryStore.get().dirty[id] && !writeTimers.has(id) && !pendingWrites.has(id)) return;
+  await flushNote(id);
 }
 
 export async function flushAll(): Promise<void> {
@@ -3537,20 +3547,6 @@ export function treeFilterFor(query: string): { notes: Set<Id>; folders: Set<Id>
 /* ----------------------------------------------------------------- snapshots */
 
 /**
- * Milliseconds, not minutes: `formatStamp` stops at the minute, so two manual
- * snapshots inside the same minute used to share one name and the second one
- * silently replaced the first (D14).
- */
-function snapshotStamp(at: number): string {
-  const date = new Date(at);
-  const pad = (value: number, width = 2): string => String(value).padStart(width, "0");
-  return (
-    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
-    `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}`
-  );
-}
-
-/**
  * Reserve a file name before writing it. The session-level set covers two
  * clicks inside the same millisecond; the `exists()` loop in `writeSnapshot`
  * covers a name an earlier session (or another process) already took.
@@ -3558,10 +3554,7 @@ function snapshotStamp(at: number): string {
 function reserveSnapshotName(noteId: Id, reason: SnapshotReason): string {
   const used = snapshotNames.get(noteId) ?? new Set<string>();
   snapshotNames.set(noteId, used);
-  // 扩展名跟随源文件：画布的历史是 .canvas（别的历史工具能按扩展名认出它），
-  // 笔记的历史保持 .md。extName 对无扩展名路径回退 ".md"（与 isMarkdownPath 家族一致）。
-  const ext = extName(noteId) || ".md";
-  const name = uniquePath(`${snapshotStamp(Date.now()).replace(/[: ]/g, "-")}-${reason}${ext}`, used, { foldCase: true });
+  const name = snapshotFileName(noteId, reason, used);
   used.add(name);
   if (used.size > SNAPSHOT_NAME_MEMORY) {
     used.clear();
@@ -3589,7 +3582,7 @@ async function writeSnapshot(
       if (guard > 20) break;
     }
     await target.writeText(file, content);
-    await pruneSnapshots(noteId);
+    await pruneSnapshotFiles(target, noteId);
     return true;
   } catch (error) {
     // One toast per failing streak beats one per keystroke; the failure stays
@@ -3627,22 +3620,12 @@ function maybeSnapshot(previous: Note, next: Note): void {
   void work.then(() => pendingSnapshots.delete(work));
 }
 
-async function pruneSnapshots(noteId: Id): Promise<void> {
-  const target = backend;
-  if (!target) return;
-  const dir = joinPath(HISTORY_DIR, noteId);
-  const entries = await listOptionalDirectory(target, dir);
-  const files = entries.filter((entry) => entry.kind === "file").sort((a, b) => b.mtimeMs - a.mtimeMs);
-  for (const entry of files.slice(SNAPSHOT_KEEP)) {
-    await target.remove(joinPath(dir, entry.name)).catch(() => undefined);
-  }
-}
-
 /** 快照文件名里带着写入原因；列表和正文读取共用这一份判定。 */
 function snapshotReason(name: string): SnapshotReason {
   if (name.includes("-manual")) return "manual";
   if (name.includes("-restore")) return "restore";
   if (name.includes("-before-disk")) return "before-disk";
+  if (name.includes("-conflict")) return "conflict";
   return "auto";
 }
 

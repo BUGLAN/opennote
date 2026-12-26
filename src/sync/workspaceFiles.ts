@@ -88,6 +88,8 @@ export interface SyncFileBackend extends SyncFileAccess {
    * 没给（测试替身：没有别人会同时写）= 直接执行。
    */
   exclusive?<T>(path: string, run: (files: SyncFileAccess) => Promise<T>): Promise<T>;
+  /** 把冲突裁决中放弃的那一份存进这条路径的历史（见 `fs/history.ts`）；存不上就抛。 */
+  saveDiscarded?(path: string, bytes: Uint8Array): Promise<void>;
 }
 
 export interface WorkspaceEngineOptions {
@@ -322,6 +324,9 @@ export function createWorkspaceEngineDeps(options: WorkspaceEngineOptions): Sync
         return { applied: true };
       });
     },
+    ...(options.backend.saveDiscarded === undefined
+      ? {}
+      : { saveDiscarded: (path: string, plain: Uint8Array) => options.backend.saveDiscarded!(normalizeNfc(normalizePath(path)), plain) }),
     ...(options.log === undefined ? {} : { log: options.log }),
   };
 }

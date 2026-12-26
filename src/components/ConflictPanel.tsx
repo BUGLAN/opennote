@@ -125,21 +125,29 @@ export function ConflictPanel({ conflicts }: { conflicts: ConflictItem[] }): Rea
           : { k: "不会", v: "删任何文件" },
         ...(renameCount > 0 ? [{ k: "保留", v: `${renameCount} 条大小写冲突，需改名后单独处理` }] : []),
         { k: "不会", v: "动其余的笔记" },
-        { k: "可撤销", v: "每篇都有前像，可以从「历史」逐篇恢复" },
+        {
+          k: "可撤销",
+          v: deletes > 0
+            ? "放弃的内容都会进「历史」；被删的那几篇，新建同名笔记就能看到"
+            : "放弃的内容都会进「历史」，可以逐篇恢复",
+        },
       ],
       confirmLabel: direction === "local" ? "全部用我的" : "全部用远端",
       danger: true,
     });
     if (!ok) return;
     setError(null);
+    setNotice(null);
     // 逐条裁决：`resolveConflict` 一次只处理一条，串行避免把限流桶打满。
     for (const item of resolvable) {
       setBusy(item.path);
       // eslint-disable-next-line no-await-in-loop
       const outcome = await resolveConflict(item.path, direction);
       if (!outcome.ok) {
+        // 停在这一条：后面的都还没动。
         setError(`${item.path}：${outcome.error ?? "处理失败"}`);
-        break;
+        setBusy(null);
+        return;
       }
     }
     setBusy(null);

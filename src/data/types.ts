@@ -75,7 +75,7 @@ export function isReadOnlyKind(note: Pick<Note, "kind">): boolean {
   return noteKind(note) === "html";
 }
 
-export type SnapshotReason = "auto" | "manual" | "restore" | "before-disk";
+export type SnapshotReason = "auto" | "manual" | "restore" | "before-disk" | "conflict";
 
 /** 自动保存模式（VSCode 式三档，无 off——本产品默认永远自动保存）。 */
 export type AutoSaveMode = "afterDelay" | "onFocusChange" | "onWindowChange";
