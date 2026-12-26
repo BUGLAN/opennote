@@ -255,8 +255,7 @@ function isLatinWordCode(code: number): boolean {
 /**
  * Mixed CJK/latin counting — what a Chinese writer expects from a word count.
  *
- * 每次按键都会在 `refresh()` 里同步跑一遍（长笔记 25 万字符时曾占一次按键的 ~4ms），
- * 所以去掉 Markdown 之后只做**一次**逐字扫描，不再是五遍全文正则；口径与原来逐字相同：
+ * 去掉 Markdown 之后只做**一次**逐字扫描，不再是五遍全文正则；口径与原来逐字相同：
  * 字符 = 非空白字符数，字 = CJK 单字数 + 拉丁词数（CJK 字本身也会切断拉丁词）。
  */
 export function countText(md: string): Counts {

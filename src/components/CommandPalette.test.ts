@@ -30,8 +30,6 @@ function note(i: number): Note {
     openedAt: 0,
     starred: false,
     tags: i % 10 ? [] : [`标签${i % 30}`],
-    chars: 0,
-    words: 0,
     trashed: false,
     trashedAt: null,
   };

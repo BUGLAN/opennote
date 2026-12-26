@@ -19,8 +19,6 @@ function makeNote(tags: string[], extra: Partial<Note> = {}): Note {
     openedAt: seq,
     starred: false,
     tags,
-    chars: 0,
-    words: 0,
     trashed: false,
     trashedAt: null,
     ...extra,

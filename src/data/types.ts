@@ -48,8 +48,6 @@ export interface Note {
   openedAt: number;
   starred: boolean;
   tags: string[];
-  chars: number;
-  words: number;
   trashed: boolean;
   trashedAt: number | null;
   /**

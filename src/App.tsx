@@ -1465,9 +1465,6 @@ export default function App(): ReactNode {
   /* ---------------------------------------------------------------- render */
 
   const locationLabel = activeNote ? folderPathLabel(activeNote.folderId, library.folders) : "—";
-  const counts = activeNote
-    ? { chars: activeNote.chars, words: activeNote.words, minutes: Math.max(1, Math.round(activeNote.words / 300)) }
-    : { chars: 0, words: 0, minutes: 0 };
   const workspaceName = library.workspace?.name ?? "";
 
   return (
@@ -1767,7 +1764,8 @@ export default function App(): ReactNode {
         />
 
         <StatusBar
-          counts={counts}
+          note={activeNote}
+          workspaceId={activeWorkspaceId}
           canvas={canvasStats}
           htmlPage={activeIsHtml}
           settings={ui}

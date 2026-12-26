@@ -23,7 +23,6 @@ import {
 } from "../fs";
 import { createStore, useStore } from "../lib/store";
 import {
-  countText,
   derivePlaceholderTitle,
   deriveTags,
   isPlaceholderName,
@@ -361,7 +360,7 @@ function titleOf(path: Id): string {
 
 function makeNote(path: string, content: string, mtimeMs: number, options: { starred?: boolean; trashed?: boolean } = {}): Note {
   const stamp = mtimeMs || Date.now();
-  // 画布不是 Markdown：不按正文派生标签/字数，正文也**不归一化行尾** ——
+  // 画布不是 Markdown：不按正文派生标签，正文也**不归一化行尾** ——
   // JSON Canvas 是机器读写的格式，content 必须永远是磁盘原文的镜像，
   // 否则「外部工具改一字节 → 重扫 → 行尾全变」会制造无穷无尽的伪冲突。
   // HTML 页面同一套口径（无标签、正文是磁盘原文镜像）：它是
@@ -378,14 +377,11 @@ function makeNote(path: string, content: string, mtimeMs: number, options: { sta
       openedAt: stamp,
       starred: Boolean(options.starred),
       tags: [],
-      chars: content.length,
-      words: 0,
       trashed: Boolean(options.trashed),
       trashedAt: options.trashed ? stamp : null,
     };
   }
   const text = normalizeEol(content);
-  const counts = countText(text);
   return {
     id: path,
     folderId: parentPath(path) || null,
@@ -397,35 +393,32 @@ function makeNote(path: string, content: string, mtimeMs: number, options: { sta
     openedAt: stamp,
     starred: Boolean(options.starred),
     tags: deriveTags(text),
-    chars: counts.chars,
-    words: counts.words,
     trashed: Boolean(options.trashed),
     trashedAt: options.trashed ? stamp : null,
   };
 }
 
+/**
+ * 换正文，**每次按键都会走**：全文统计（字数）不放这里，由状态栏停笔后自己算
+ * （`src/components/noteCounts.ts`）。
+ */
 function refresh(note: Note, content: string): Note {
-  // 画布：与 makeNote 的画布分支同一套口径（tags 空、words 0、content 原样）。
+  // 画布：与 makeNote 的画布分支同一套口径（tags 空、content 原样）。
   if (noteKind(note) !== "note") {
     return {
       ...note,
       content,
       title: titleOf(note.id),
       tags: [],
-      chars: content.length,
-      words: 0,
     };
   }
   const text = normalizeEol(content);
-  const counts = countText(text);
   return {
     ...note,
     content: text,
     // 正文怎么改都不影响显示名：标题就是文件名。
     title: titleOf(note.id),
     tags: deriveTags(text),
-    chars: counts.chars,
-    words: counts.words,
   };
 }
 
@@ -1242,8 +1235,6 @@ export async function rescanWorkspace(): Promise<void> {
         ...disk,
         content: local.content,
         tags: local.tags,
-        words: local.words,
-        chars: local.chars,
         updatedAt: local.updatedAt,
         starred: local.starred || disk.starred,
       };

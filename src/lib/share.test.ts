@@ -40,8 +40,6 @@ function note(partial: Partial<Note> = {}): Note {
     openedAt: 0,
     starred: false,
     tags: [],
-    chars: 0,
-    words: 0,
     trashed: false,
     trashedAt: null,
     ...partial,

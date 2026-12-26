@@ -164,14 +164,12 @@ describe("扫描与身份", () => {
     await open();
   });
 
-  it(".canvas 收进 notes：kind=canvas、title=stem、tags 空、words 0、chars=全文长度、content 是磁盘原文镜像", () => {
+  it(".canvas 收进 notes：kind=canvas、title=stem、tags 空、content 是磁盘原文镜像", () => {
     const note = getLibrary().notes["看板.canvas"];
     expect(note).toBeDefined();
     expect(note?.kind).toBe("canvas");
     expect(note?.title).toBe("看板");
     expect(note?.tags).toEqual([]);
-    expect(note?.words).toBe(0);
-    expect(note?.chars).toBe('{\r\n  "nodes": [],\r\n  "edges": []\r\n}\r\n'.length);
     // CRLF 不被归一化 —— 磁盘原文镜像。
     expect(note?.content).toBe('{\r\n  "nodes": [],\r\n  "edges": []\r\n}\r\n');
     // 对照组：.md 仍是 note。

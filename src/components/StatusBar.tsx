@@ -1,12 +1,15 @@
-import type { ReactNode } from "react";
-import type { UiSettings } from "../data/types";
+import { useLayoutEffect, useState, type ReactNode } from "react";
+import type { Note, UiSettings } from "../data/types";
 import { useStore } from "../lib/store";
 import { cn } from "../lib/utils";
 import { cursorStore } from "./cursorStore";
 import { Icon } from "./Icons";
+import { createNoteCountsTracker } from "./noteCounts";
 
 interface StatusBarProps {
-  counts: { chars: number; words: number; minutes: number };
+  /** 活跃笔记（没有打开时 `null`）与它所在的笔记本：字数由 `WordCount` 停笔后自己算。 */
+  note: Note | null;
+  workspaceId: string | null;
   /**
    * 画布活跃时的卡片/连线统计（普通笔记为 `null`）。非空时字数槽位换成
    * 「N 张卡片 · M 条连线」（仍受 `showWordCount` 开关管），光标行列不渲染
@@ -81,6 +84,22 @@ function CursorPosition(): ReactNode {
   );
 }
 
+/**
+ * 字数读数。停笔后才算，算完只重渲染这一小段（见 `noteCounts.ts`）。
+ * 用 layout effect：切到另一篇时，新字数与新笔记在同一帧出现，不闪上一篇的。
+ */
+function WordCount({ note, workspaceId }: { note: Note | null; workspaceId: string | null }): ReactNode {
+  const [tracker] = useState(createNoteCountsTracker);
+  const counts = useStore(tracker.store);
+  useLayoutEffect(() => tracker.show(workspaceId, note), [tracker, workspaceId, note]);
+  useLayoutEffect(() => () => tracker.dispose(), [tracker]);
+  return (
+    <span className="statusbar__item statusbar__item--compact" title="字数统计">
+      {counts.words.toLocaleString("zh-CN")} 字 · {counts.chars.toLocaleString("zh-CN")} 字符 · 约 {counts.minutes} 分钟
+    </span>
+  );
+}
+
 export function StatusBar(props: StatusBarProps): ReactNode {
   const { settings } = props;
   const inboxText = props.inboxPending ? `收件箱 ${props.inboxPending}` : "收件箱";
@@ -119,10 +138,7 @@ export function StatusBar(props: StatusBarProps): ReactNode {
               {props.canvas.cards.toLocaleString("zh-CN")} 张卡片 · {props.canvas.edges.toLocaleString("zh-CN")} 条连线
             </span>
           ) : (
-            <span className="statusbar__item statusbar__item--compact" title="字数统计">
-              {props.counts.words.toLocaleString("zh-CN")} 字 · {props.counts.chars.toLocaleString("zh-CN")} 字符 · 约{" "}
-              {props.counts.minutes} 分钟
-            </span>
+            <WordCount note={props.note} workspaceId={props.workspaceId} />
           )
         ) : null}
 
