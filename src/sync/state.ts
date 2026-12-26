@@ -99,6 +99,18 @@ export interface SyncLedgerRemote {
   protocolVersion: number;
 }
 
+/** `push` = 本机删了、云端还在；`pull` = 云端删了、本机还在。 */
+export type DeletionSide = "push" | "pull";
+export type DeletionDecision = "delete" | "restore";
+
+/** 删除保护拦下的一条（见 `deletionGuard.ts`）。 */
+export interface PendingDeletion {
+  side: DeletionSide;
+  path: string;
+  /** 用户已经点了哪个，等下一轮同步执行；没有 = 还没决定。 */
+  decision?: DeletionDecision;
+}
+
 export interface SyncLedger {
   version: number;
   remote: SyncLedgerRemote;
@@ -116,6 +128,8 @@ export interface SyncLedger {
    * 只由 `advanceCursor()` 改。旧账本没有它 ⇒ 下一轮走一次全树，之后就有了。
    */
   cursorVersion?: string;
+  /** 删除保护拦下、还没执行的删除。没有时整个字段不出现。 */
+  pendingDeletions?: PendingDeletion[];
 }
 
 export interface CreateLedgerInput {
@@ -165,6 +179,17 @@ export function createSyncLedger(input: CreateLedgerInput): SyncLedger {
   };
 }
 
+/** 账本里挂着的删除：形状不对的条目不认（手改过的文件不该变成一次删除）。 */
+function readPendingDeletions(value: unknown): PendingDeletion[] {
+  if (!Array.isArray(value)) return [];
+  return (value as Partial<PendingDeletion>[]).flatMap((item) => {
+    if (item === null || typeof item !== "object" || typeof item.path !== "string") return [];
+    if (item.side !== "push" && item.side !== "pull") return [];
+    const decision = item.decision === "delete" || item.decision === "restore" ? { decision: item.decision } : {};
+    return [{ side: item.side, path: item.path, ...decision }];
+  });
+}
+
 /**
  * 读账本。文件不存在 / 读不动 / 不是合法 JSON / 版本不认识 → `null`。
  *
@@ -189,6 +214,7 @@ export async function readSyncLedger(target: FileSystemBackend): Promise<SyncLed
     if (remote.cryptoMode !== "none" && remote.cryptoMode !== "user-key") return null;
     if (!parsed.bids || typeof parsed.bids !== "object") return null;
     if (!parsed.files || typeof parsed.files !== "object") return null;
+    const pendingDeletions = readPendingDeletions(parsed.pendingDeletions);
     return {
       version: SYNC_LEDGER_VERSION,
       remote: {
@@ -202,6 +228,7 @@ export async function readSyncLedger(target: FileSystemBackend): Promise<SyncLed
       files: parsed.files as Record<string, SyncLedgerFile>,
       ...(parsed.pendingPushes === undefined ? {} : { pendingPushes: parsed.pendingPushes }),
       ...(typeof parsed.cursorVersion === "string" ? { cursorVersion: parsed.cursorVersion } : {}),
+      ...(pendingDeletions.length > 0 ? { pendingDeletions } : {}),
     };
   } catch (error) {
     console.warn("[opennote] 同步账本不是合法 JSON，按「还没开始同步」处理", error);

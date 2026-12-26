@@ -49,6 +49,7 @@ import { manualSync, setWorkspaceSyncEnabled, syncUiStore } from "../../sync/app
 import { passphraseProblem } from "../../sync/vault";
 import { SyncFailures } from "./SyncFailures";
 import { ConflictPanel } from "../ConflictPanel";
+import { PendingDeletions } from "./PendingDeletions";
 import { Icon } from "../Icons";
 import { Modal } from "../Overlays";
 
@@ -764,6 +765,7 @@ function currentStatusText(ui: ReturnType<typeof syncUiStore.get>): string | nul
   if (status.phase === "idle") {
     const pending = Math.max(status.conflicts, ui.last?.conflicts.length ?? 0);
     if (pending > 0) return `${pending} 篇待处理 · 其余已同步`;
+    if (ui.pendingDeletions?.length) return `${ui.pendingDeletions.length} 篇删除待确认 · 其余已同步`;
     return status.lastSyncedAt ? `已同步 · ${formatRelativeTime(status.lastSyncedAt)}` : "等待第一次同步";
   }
   return null;
@@ -871,7 +873,7 @@ function Hero({ workspace }: { workspace: WorkspaceRecord | null }): ReactNode {
     : ui.phase === "attaching"
       ? "正在连接同步服务…"
       : "等待第一次同步";
-  return <HeroBox icon="check" title={status?.phase === "idle" && status.lastSyncedAt ? "已同步" : "已开启同步"} sub={sub} action={retry} />;
+  return <HeroBox icon="check" title={status?.phase === "idle" && status.lastSyncedAt ? (ui.pendingDeletions?.length ? "其余已同步" : "已同步") : "已开启同步"} sub={sub} action={retry} />;
 }
 
 function HeroBox({ attn = false, icon, title, sub, action }: { attn?: boolean; icon: Parameters<typeof Icon>[0]["name"]; title: string; sub: string; action?: ReactNode }): ReactNode {
@@ -962,6 +964,7 @@ function MainView({ workspace, onDownloadRemote }: { workspace: WorkspaceRecord 
 
   return (
     <div className="sync-pane">
+      <PendingDeletions />
       <Hero workspace={workspace} />
       {conflicts.length > 0 ? <ConflictPanel conflicts={conflicts} /> : null}
       <SyncFailures last={ui.last} />

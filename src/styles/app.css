@@ -3895,6 +3895,20 @@ mark.hit {
   font-size: var(--fs-sm);
   color: var(--ink-2);
 }
+/* 待确认的删除（`PendingDeletions`）：文件多时名单自己滚动，不把整页撑长。 */
+.sync-pending-deletes__list {
+  max-height: 176px;
+  margin: 6px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.sync-pending-deletes__list li {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.75;
+}
 /* 进度条容器：轨道本身。 */
 .sync-progress {
   margin-top: var(--s2);

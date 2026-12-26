@@ -31,7 +31,15 @@
 
 import { findCaseFoldCollisions } from "../../shared/paths";
 import { assertSafeRelative } from "../fs/paths";
-import { applyTruncationGuard, assertDeletionBudget, planPull, planPush, type BaselineLike, type PullPlan } from "./diff";
+import {
+  applyRestores,
+  guardDeletions,
+  needsFullTreeForRestore,
+  pendingPullPaths,
+  planPendingPulls,
+  settlePendingDeletions,
+} from "./deletionGuard";
+import { applyTruncationGuard, planPull, planPush, type BaselineLike, type PullPlan } from "./diff";
 import type { ConflictKind } from "./conflicts";
 import { isSameUpToFormatting } from "./textDiff";
 import { isItemError, itemFailure, SyncRoundError, type ItemFailure } from "./itemFailures";
@@ -635,6 +643,21 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
   }
 
   /*
+   * 删除保护挂着的那些（`deletionGuard.ts`）：视图完整的一轮才执行「恢复」；
+   * 远端已删、本机这会儿也没了的，两边一致，去掉就行，不算一次新的删除。
+   */
+  const viewIncomplete = scanIncomplete || tree.truncated;
+  /** 这一轮在恢复的路径。 */
+  let restoring: string[] = [];
+  const confirmedDeletes = new Set((ledger.pendingDeletions ?? []).filter((item) => item.decision === "delete").map((item) => item.path));
+  if (!viewIncomplete) {
+    if (remoteFullyKnown) restoring = applyRestores(ledger);
+    for (const path of pendingPullPaths(ledger)) {
+      if (!localByPath.has(path) && !unreadableFiles.has(path) && !treeEntryByPath.has(path) && !ignored(path)) delete ledger.files[path];
+    }
+  }
+
+  /*
    * 账本结构上已经满足 `BaselineLike`（`localHash` / `remoteHash` / `imported` 三个字段名相同，
    * 只是多带了 `bid` / `rev` / `syncedAt`）。这里做一次显式窄化，好处是 diff 那一层
    * **看不到** bid/rev —— 它只该关心「谁改没改」，不该有机会去动账本的其它字段。
@@ -651,14 +674,11 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
    * ★ 远端没变时**不跑 `planPull`**。
    *
    * 为什么不是「拿空树去跑」：`planPull` 把「树里没有」解释成「远端删了它」，
-   * 空树会让它把账本里每一条都判成待删 —— 那是灾难。所以这里直接给一个空计划。
+   * 空树会让它把账本里每一条都判成待删 —— 那是灾难。所以这里只重算挂着的那几条拉取删除
+   * （上一轮就知道远端删了它们），没有挂着的就是一个空计划。
    */
   const rawPullPlan = remoteUnchanged
-    ? ({
-        download: [] as { path: string; sha: string }[],
-        removeLocal: [] as string[],
-        conflicts: [] as { path: string; reason: "both-modified" | "deleted-locally-modified-remotely" | "deleted-remotely-modified-locally" }[],
-      } as ReturnType<typeof planPull>)
+    ? planPendingPulls(ledger, localFiles, ignored)
     : planPull(baselineView, remoteTree, localFiles, {
         /*
          * ★ 拉取范围 = 推送范围（同步范围内的一切；忽略路径在上面已经滤掉）。
@@ -870,12 +890,15 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
    * 「所有设备一起删文件」的那条路。这里补上同样的两道：
    *
    * 1. 本地扫描没扫全（有目录读不到）⇒ 一条都不删（挂起，等下一轮扫全再说）；
-   * 2. 一次要删的条数超过阈值 ⇒ 整批不删，把原因交给上层请用户确认。
+   * 2. 一次要删的条数超过阈值 ⇒ 整批不删，记进账本请用户确认（`deletionGuard.ts`）。
    */
   const totalKnown = Object.values(ledger.files).filter((file) => file.imported).length;
   let blockedDeletes = 0;
   let deletionGuardMessage: string | null = null;
   const suspendedPushDeletes: string[] = [];
+  const heldDeletes = { push: [] as string[], pull: [] as string[] };
+  /** 这一轮从远端新来的路径（账本里原本没有）：拉取侧认「改名」要用。 */
+  const freshFromRemote = new Set(pullPlan.download.map((item) => item.path).filter((path) => ledger.files[path] === undefined));
   let pushDeletesToRun = pushDeleted;
   if (pushDeleted.length > 0) {
     if (scanIncomplete) {
@@ -883,14 +906,20 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
       pushDeletesToRun = [];
       log("guard", { suspendedPushDeletes: pushDeleted.length, scanIncomplete: true });
     } else {
-      const budgetMessage = assertDeletionBudget(totalKnown, pushDeleted.length);
-      if (budgetMessage !== null) {
-        // 一条都不删（不是「删一部分」）—— 半删状态比不删更难收拾。
-        blockedDeletes += pushDeleted.length;
-        deletionGuardMessage = budgetMessage;
-        pushDeletesToRun = [];
-        log("guard", { blockedDeletes, totalKnown, side: "push" });
-      }
+      const verdict = guardDeletions({
+        side: "push",
+        paths: pushDeleted,
+        ledger,
+        local: localFiles,
+        fresh: new Set(pushAdded.map((file) => file.path)),
+        confirmed: confirmedDeletes,
+        totalKnown,
+      });
+      pushDeletesToRun = verdict.run;
+      heldDeletes.push = verdict.held;
+      blockedDeletes += verdict.held.length;
+      deletionGuardMessage = verdict.message;
+      if (verdict.held.length > 0) log("guard", { blockedDeletes, totalKnown, side: "push" });
     }
   }
 
@@ -1358,47 +1387,64 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
   /* -------------------------------------------------------------- 删除（拉取侧） */
 
   const guarded = applyTruncationGuard(pullPlan, tree.truncated);
+  let pullDeletesToRun: string[] = [];
 
   if (guarded.removeLocal.length > 0) {
-    const budgetMessage = assertDeletionBudget(totalKnown, guarded.removeLocal.length);
-    if (budgetMessage !== null) {
-      // 一条都不删（不是「删一部分」）—— 半删状态比不删更难收拾。
-      blockedDeletes = guarded.removeLocal.length;
-      deletionGuardMessage = budgetMessage;
+    const verdict = guardDeletions({
+      side: "pull",
+      paths: guarded.removeLocal,
+      ledger,
+      local: localFiles,
+      fresh: freshFromRemote,
+      confirmed: confirmedDeletes,
+      totalKnown,
+    });
+    heldDeletes.pull = verdict.held;
+    pullDeletesToRun = verdict.run;
+    if (verdict.held.length > 0) {
+      blockedDeletes += verdict.held.length;
+      deletionGuardMessage = verdict.message;
       // 整批不删也要把进度推过去，否则 `done < total` 恒成立（L3）。
-      finishOne(guarded.removeLocal.length);
+      finishOne(verdict.held.length);
       log("guard", { blockedDeletes, totalKnown });
-    } else {
-      for (const path of guarded.removeLocal) {
-        /*
-         * 删除候选与下载**同一个范围**（`planPull` 的 `pullable`，引擎传的是「同步范围内的一切」）。
-         *
-         * 以前这里另有一道 `isMaterializable`（更早是 `isMarkdownPath`）：两处判据不一致时，
-         * 候选进得来、却永远删不掉，账本条目也不清，每轮重算一次（L5）。现在判据只在 `planPull` 里。
-         */
-        try {
-          const removed = await deps.removeLocal(path, localByPath.get(path)?.hash ?? null);
-          if (!removed.applied) {
-            recordChangedSinceScan(path, null, removed.currentHash);
-            finishOne();
-            continue;
-          }
-          const existing = ledger.files[path];
-          if (existing) delete ledger.files[path];
-          appliedPaths.push(path);
-          deletedPaths.push(path);
-          deleted += 1;
+    }
+    for (const path of pullDeletesToRun) {
+      /*
+       * 删除候选与下载**同一个范围**（`planPull` 的 `pullable`，引擎传的是「同步范围内的一切」）。
+       *
+       * 以前这里另有一道 `isMaterializable`（更早是 `isMarkdownPath`）：两处判据不一致时，
+       * 候选进得来、却永远删不掉，账本条目也不清，每轮重算一次（L5）。现在判据只在 `planPull` 里。
+       */
+      try {
+        const removed = await deps.removeLocal(path, localByPath.get(path)?.hash ?? null);
+        if (!removed.applied) {
+          recordChangedSinceScan(path, null, removed.currentHash);
           finishOne();
-          log("delete", { path });
-        } catch (error) {
-          failItem(path, "delete-local", error);
+          continue;
         }
+        const existing = ledger.files[path];
+        if (existing) delete ledger.files[path];
+        appliedPaths.push(path);
+        deletedPaths.push(path);
+        deleted += 1;
+        finishOne();
+        log("delete", { path });
+      } catch (error) {
+        failItem(path, "delete-local", error);
       }
     }
   }
 
   // 被 `truncated` 挂起的删除也在计划里：它们不会被引擎动，但要计入"已处理"（L3）。
   if (guarded.suspendedDeletes.length > 0) finishOne(guarded.suspendedDeletes.length);
+
+  settlePendingDeletions(ledger, {
+    held: heldDeletes,
+    unfinished: { push: pushDeletesToRun.filter((path) => confirmedDeletes.has(path)), pull: pullDeletesToRun },
+    // 本机删了、要从云端拿回来而没拿成的：基线已经去掉，不记着的话增量里再也看不到它。
+    restoreAgain: restoring.filter((path) => failures.some((item) => item.path === path && (item.stage === "pull" || item.stage === "read"))),
+    unknown: (path) => viewIncomplete || unreadableFiles.has(path),
+  });
 
   /* ---------------------------------------------------------------- 检查点 */
 
@@ -1462,7 +1508,8 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
  * 上一轮推送失败后就关了窗口……这些改动都只在磁盘上，跳过同步它们就永远停在本机。
  *
  * 判定与 `syncOnce` 的推送计划同源（`planPush` + 同一套忽略规则）；
- * 挂着未裁决冲突的路径不算 —— 同步也不会推它们，算进来只会白跑一轮。
+ * 挂着未裁决冲突、或删除还没确认的路径不算 —— 同步也不会推它们，算进来只会白跑一轮。
+ * 用户已经点了「确认 / 恢复」而还没执行的要算（点完就断网、关窗的那种）。
  */
 export async function hasPendingLocalChanges(ledger: SyncLedger, deps: SyncEngineDeps): Promise<boolean> {
   const isIgnored = deps.isIgnored ?? (() => false);
@@ -1474,10 +1521,13 @@ export async function hasPendingLocalChanges(ledger: SyncLedger, deps: SyncEngin
   };
   const plan = planPush(baselineView, localFiles);
   const pushable = (path: string): boolean => ledger.files[path]?.pendingConflict === undefined;
+  const pending = ledger.pendingDeletions ?? [];
+  const waiting = new Set(pending.filter((item) => item.side === "push" && item.decision === undefined).map((item) => item.path));
   return (
+    pending.some((item) => item.decision !== undefined) ||
     plan.added.some((file) => pushable(file.path)) ||
     plan.modified.some((file) => pushable(file.path)) ||
-    plan.deleted.some((path) => pushable(path) && !unreadableFiles.has(path))
+    plan.deleted.some((path) => pushable(path) && !unreadableFiles.has(path) && !waiting.has(path))
   );
 }
 
@@ -1509,6 +1559,8 @@ export async function syncOnceIncremental(input: SyncOnceInput & { since?: strin
    * 这条路是**正确性优先**的：宁可多列一次树，也不能凭空的「我记得同步过」去跳过。
    */
   if (since === null) return syncOnce(input);
+  // 有删除等着恢复：那些路径在远端没有「变更」，只有整树比对才看得到它们。
+  if (needsFullTreeForRestore(input.ledger)) return syncOnce(input);
 
   let changes;
   try {
@@ -1832,11 +1884,13 @@ export function buildPartialTree(
   const changedByPath = new Map<string, string | null>();
   for (const item of changed) changedByPath.set(item.path, item.hash);
 
+  // 上一轮就知道远端删了、还在等确认的：不能用账本把它们填回去（那等于忘了这次删除）。
+  const deletedRemotely = pendingPullPaths(ledger);
   const entries: ProviderTreeEntry[] = [];
   for (const [path, file] of Object.entries(ledger.files)) {
     if (!file.imported) continue; // 只记账的条目：同步永不触碰它（与 planPull 的判据一致）
     if (file.remoteHash === null) continue;
-    if (changedByPath.has(path)) continue;
+    if (changedByPath.has(path) || deletedRemotely.has(path)) continue;
     // ★ `path` 必须带上：引擎稍后要把它从 did 反查回路径，而反查表只含「已知路径 ∪ 本地扫描」。
     //   新建/清空过的设备上那张表可能是空的 —— 那时没有 `path` 的条目会被当成 unknownDids 丢掉。
     entries.push({ did: didOf(path), path, hash: file.remoteHash, rev: file.rev ?? "" });

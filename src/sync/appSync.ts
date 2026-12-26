@@ -37,7 +37,8 @@ import { derivePathMapKey } from "./crypto";
 import { createRemoteNotebook, currentCredentials, currentEncRoot, devicePlatform, loadAccount, onAccountChange, remoteNotebooks, reportSessionProblem } from "./account";
 import { announceLocalWrite, onRemoteTabLocalWrite, syncLockKey, tryAcquireSyncLock, waitForSyncLock, type HeldSyncLock } from "./tabLock";
 import type { NotebookSummary } from "../../shared/contract";
-import { createSyncLedger, isSameRemote, readSyncLedger, writeSyncLedger, type SyncLedger } from "./state";
+import { createSyncLedger, isSameRemote, readSyncLedger, writeSyncLedger, type DeletionDecision, type DeletionSide, type PendingDeletion, type SyncLedger } from "./state";
+import { decideDeletions, undecidedDeletions } from "./deletionGuard";
 import { createLedgerWriteQueue, type LedgerWriteQueue } from "./ledgerWriter";
 import { PROTOCOL_VERSION } from "./contract";
 import { entryFromResult, failureEntry, recordSyncHistory } from "./history";
@@ -101,6 +102,8 @@ export interface SyncUiState {
   status: SyncStatus | null;
   /** 最近一次成功同步的概要；null = 本次会话还没同步过。 */
   last: LastSyncSummary | null;
+  /** 删除保护拦下、等用户决定的删除（来源是账本，所以重开应用也还在）。 */
+  pendingDeletions?: PendingDeletion[];
   /** 绑定/接上过程中的意外错误（可预期的跳过走 `reason`，不进这里）。 */
   error: string | null;
   /**
@@ -334,7 +337,7 @@ function handleSynced(
   // 动了东西的一轮进「最近同步」（空跑的一轮 `entryFromResult` 返回 null，不记）。
   const entry = entryFromResult(result, conflicts.map((item) => item.path), Date.now());
   if (entry !== null) recordSyncHistory(ledger.remote.notebookId, entry);
-  const showLast = ui((last: LastSyncSummary) => syncUiStore.set((prev) => ({ ...prev, last })));
+  const showLast = ui((last: LastSyncSummary) => syncUiStore.set((prev) => ({ ...prev, last, pendingDeletions: undecidedDeletions(ledger) })));
   showLast({
     at: Date.now(),
     pushed: result.pushed,
@@ -693,6 +696,8 @@ async function attachCurrentInner(): Promise<AttachResult> {
   if (result.ok) {
     activeSession = result.session;
     activeLedgerWrites = ledgerWrites;
+    // 上次没决定的删除：接上时可能「已是最新」而不跑同步，所以这里就要显示出来。
+    syncUiStore.set((prev) => ({ ...prev, pendingDeletions: undecidedDeletions(ledger) }));
     // 从现在起，库层遇到「没落盘的字撞上磁盘新版」交给同步记成冲突，不再是磁盘赢。
     setUnsavedEditKeeper(keepUnsaved);
   }
@@ -714,7 +719,7 @@ export async function openWorkspaceSync(record: WorkspaceRecord, backend: FileSy
   currentBackend = backend;
   // 换了一个工作区（不是同一个重开）⇒ 上一份同步概要不再属于这里（L8，见 closeWorkspaceSync 的说明）。
   if (previous === null || previous.id !== record.id) {
-    syncUiStore.set((prev) => ({ ...prev, last: null }));
+    syncUiStore.set((prev) => ({ ...prev, last: null, pendingDeletions: [] }));
   }
   subscribeWorkspaceWrites();
   await loadAccount();
@@ -744,7 +749,7 @@ export function closeWorkspaceSync(): Promise<void> {
    * 留着它，新工作区在第一轮同步完成前会显示别人的统计（状态栏「N 条删除已暂缓」、
    * 对话框里一串不属于它的冲突），用户可能据此做错误操作。
    */
-  syncUiStore.set((prev) => ({ ...prev, status: null, last: null }));
+  syncUiStore.set((prev) => ({ ...prev, status: null, last: null, pendingDeletions: [] }));
   return flushed;
 }
 
@@ -887,6 +892,21 @@ export async function resolveConflict(path: string, direction: "remote" | "local
     await manualSync();
   }
   return outcome;
+}
+
+/**
+ * 删除保护拦下的那批：确认删除 / 恢复这些文件。
+ *
+ * 决定先记进账本并落盘，再同步一轮去执行 —— 这一轮若断网，恢复后会接着做，不用再点一次。
+ * `paths` 由界面给（用户看到的就是这些），这会儿新拦下的不会被顺带确认掉。
+ */
+export async function resolvePendingDeletions(side: DeletionSide, paths: readonly string[], decision: DeletionDecision): Promise<void> {
+  const session = activeSession;
+  if (!session) throw new Error("同步还没有接上");
+  decideDeletions(session.ledger, side, paths, decision);
+  activeLedgerWrites?.enqueue(session.ledger);
+  syncUiStore.set((prev) => ({ ...prev, pendingDeletions: undecidedDeletions(session.ledger) }));
+  await manualSync();
 }
 
 /* ============================================================================

@@ -90,6 +90,12 @@ describe("状态栏同步位", () => {
     expect(info?.label).toBe("2 条删除已暂缓");
   });
 
+  it("删除保护拦下的删除 ⇒ warn「N 篇删除待确认」，点进去能处理", () => {
+    const info = syncStatusBarInfo(state({ status: idle, pendingDeletions: [{ side: "push", path: "a.md" }, { side: "pull", path: "b.md" }] }), true);
+    expect(info).toMatchObject({ tone: "warn", label: "2 篇删除待确认" });
+    expect(syncStatusBarInfo(state({ status: idle, pendingDeletions: [] }), true)).toBeNull();
+  });
+
   it("开着同步但没登录 ⇒ warn；登录失效 / 账号停用 ⇒ error（只有用户自己能解决）", () => {
     expect(syncStatusBarInfo(state({ reason: "signed-out" }), true)?.label).toBe("未登录同步");
     expect(syncStatusBarInfo(state({ status: idle }), true, { needsSignIn: true, disabled: false })).toMatchObject({ tone: "error", label: "需要重新登录" });

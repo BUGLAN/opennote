@@ -130,6 +130,14 @@ export function syncStatusBarInfo(state: SyncUiState, hasWorkspace: boolean, acc
           title: text.detail ?? "两边都改过同一篇，需要你决定保留哪一份",
         };
       }
+      const pendingDeletions = state.pendingDeletions?.length ?? 0;
+      if (pendingDeletions > 0) {
+        return {
+          tone: "warn",
+          label: `${pendingDeletions} 篇删除待确认`,
+          title: "一次删除的文件太多，先没有同步；点击确认删除或恢复",
+        };
+      }
       const failed = state.last?.failures?.length ?? 0;
       if (failed > 0) {
         return {

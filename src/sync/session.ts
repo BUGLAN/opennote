@@ -147,7 +147,10 @@ export const QUOTA_RETRY_MS = 5 * 60 * 1000;
 /** 账本里记着的全部路径 —— 引擎靠它把远端 did 翻回本机路径（见模块头 ①）。 */
 export function knownPathsOf(ledger: SyncLedger): string[] {
   // 第一次推送就没等到响应的新文件还不在 `files` 里，但远端可能已经有了：也算认识。
-  return Array.from(new Set([...Object.keys(ledger.files), ...pendingPushPaths(ledger)]));
+  // 等着「恢复」的路径也算：它们的基线会先被去掉，E2EE 下少了这里就认不出远端那一份。
+  return Array.from(
+    new Set([...Object.keys(ledger.files), ...pendingPushPaths(ledger), ...(ledger.pendingDeletions ?? []).map((item) => item.path)]),
+  );
 }
 
 export function createSyncSession(options: SyncSessionOptions): SyncSession {

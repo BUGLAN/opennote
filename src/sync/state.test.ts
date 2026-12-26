@@ -180,6 +180,22 @@ describe("往返与形状", () => {
     });
   });
 
+  it("等确认的删除跟着账本落盘、读回来还在；形状不对的条目不认", async () => {
+    const backend = new MiniBackend();
+    const ledger = newLedger();
+    ledger.pendingDeletions = [
+      { side: "pull", path: "notes/a.md" },
+      { side: "push", path: "notes/b.md", decision: "restore" },
+    ];
+    await writeSyncLedger(backend, ledger);
+    expect(await readSyncLedger(backend)).toEqual(ledger);
+
+    const raw = JSON.parse(backend.text(SYNC_META_FILE)!) as Record<string, unknown>;
+    raw.pendingDeletions = [{ side: "别的", path: "x.md" }, { side: "push" }, null, { side: "push", path: "c.md", decision: "别的" }];
+    backend.seed(SYNC_META_FILE, JSON.stringify(raw));
+    expect((await readSyncLedger(backend))!.pendingDeletions).toEqual([{ side: "push", path: "c.md" }]);
+  });
+
   it("没有账本 → null（「还没开始同步」是正常状态，不是错误）", async () => {
     const backend = new MiniBackend();
     expect(await readSyncLedger(backend)).toBeNull();
