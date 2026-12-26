@@ -131,6 +131,13 @@ describe("highlight", () => {
   it("ignores a single =", () => {
     expect(nodeNames("这是 =重点= 内容")).not.toContain("Highlight");
   });
+
+  it("高亮里面照常解析行内语法，边界仍是第一个 `==`", () => {
+    const doc = "==a **b** `c` [d](u) ==e==";
+    expect(sliceFor(doc, "Highlight")).toBe("==a **b** `c` [d](u) ==");
+    expect(sliceFor(doc, "StrongEmphasis")).toBe("**b**");
+    expect(nodeNames(doc)).toEqual(expect.arrayContaining(["InlineCode", "Link"]));
+  });
 });
 
 describe("wiki links", () => {

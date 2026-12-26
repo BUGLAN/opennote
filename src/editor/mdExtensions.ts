@@ -92,7 +92,11 @@ export const MathBlock: BlockParser = {
 
 /* --------------------------------------------------------------- highlight */
 
-/** `==重要==` — markdown has no highlight; Typora users expect it anyway. */
+/**
+ * `==重要==` — markdown has no highlight; Typora users expect it anyway.
+ *
+ * 边界与阅读视图的 `lib/noteSyntax.ts` 一致：同一行内第一个 `==` 收尾；里面照常解析粗体、代码、链接。
+ */
 export const HighlightInline: InlineParser = {
   name: "Highlight",
   parse(cx: InlineContext, next: number, pos: number) {
@@ -112,6 +116,7 @@ export const HighlightInline: InlineParser = {
     return cx.addElement(
       cx.elt("Highlight", pos, close + 2, [
         cx.elt("HighlightMark", pos, pos + 2),
+        ...cx.parser.parseInline(label, pos + 2),
         cx.elt("HighlightMark", close, close + 2),
       ]),
     );

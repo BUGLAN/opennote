@@ -15,6 +15,7 @@ import { markdownCommands, setHeading, toggleLinePrefix } from "./commands";
 import { slashCompletion, tagCompletion, wikiCompletion } from "./completion";
 import { createFindPanel } from "./findPanel";
 import { tripleClickSelectsLine } from "./lineSelection";
+import { listHang } from "./listHang";
 import { livePreviewField } from "./livePreview";
 import { markdownSupport } from "./markdown";
 import { linkClickHandler, mediaHandlers } from "./media";
@@ -160,6 +161,8 @@ export function buildEditorExtensions(hooks: EditorHooks): Extension[] {
     livePreviewField,
     // 块级内容换形态时把高度差补成留白（见 `blockPad.ts`）—— 必须在 livePreviewField 之后。
     blockPad,
+    // 列表标记的宽度量出来写到行上，折行才对得齐首行文字（见 `listHang.ts`）—— 同样在 livePreviewField 之后。
+    listHang,
     markdownSupport,
     history(),
     drawSelection(),

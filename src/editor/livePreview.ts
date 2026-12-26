@@ -5,6 +5,7 @@ import { Decoration, type DecorationSet, EditorView, type WidgetType } from "@co
 import { renderMarkdown } from "../lib/markdown";
 import { setBlockPad } from "./blockHeight";
 import { bridge } from "./bridge";
+import { bulletDepth, type PrefixView, showsListMarkSource } from "./listPrefix";
 import { stripMathDollars, stripMathFence } from "./math";
 import {
   defaultEditorSettings,
@@ -95,6 +96,15 @@ interface LivePreviewValue {
  * 「删掉这个粗体这一块」的手感；再按一次才真的删内容。
  */
 export const unwrapSource = StateEffect.define<{ from: number; to: number }>();
+
+const touches = (span: Span | null, from: number, to: number) => !!span && from <= span.to && to >= span.from;
+
+/** `listPrefix.ts` 要知道的：哪些标记此刻显示源码。与 `decorate()` 同一条判断。 */
+export function prefixView(state: EditorState): PrefixView {
+  const { showMarks } = state.field(editorSettingsField, false) ?? defaultEditorSettings;
+  const unwrapped = state.field(livePreviewField, false)?.unwrapped ?? null;
+  return { doc: state.doc, showsSource: (from, to) => showMarks || touches(unwrapped, from, to) };
+}
 
 function selectionSpans(state: EditorState): SelectionSpan[] {
   const doc = state.doc;
@@ -228,7 +238,7 @@ function decorate(
    * 这是「渲染态持久、源码只在拆它时出现」模型里**破坏性操作**那一半：
    * 光标停在 `**粗体**` 的边界按删除 ⇒ 先露 `**`，而不是直接删字。
    */
-  const isUnwrapped = (from: number, to: number) => !!unwrapped && from <= unwrapped.to && to >= unwrapped.from;
+  const isUnwrapped = (from: number, to: number) => touches(unwrapped, from, to);
 
   /**
    * 一个块**还没成立**吗（`## ` 后面空的、`> ` 后面空的、`- ` 后面空的）。
@@ -238,6 +248,16 @@ function decorate(
    * 由同一条规则自然给出，不需要任何额外的按键行为。
    */
   const isEmptyBlock = (from: number, to: number) => state.sliceDoc(from, to).trim().length === 0;
+
+  /** 引用里一个字都没有。逐行看，第一行有字就停，长引用不用整段取出来。 */
+  const isEmptyQuote = (from: number, to: number) => {
+    for (let pos = from; pos <= to; ) {
+      const line = doc.lineAt(pos);
+      if (/[^\s>]/.test(line.text.slice(pos - line.from))) return false;
+      pos = line.to + 1;
+    }
+    return true;
+  };
 
   /**
    * `showMarks: true` 是给「我就想一直看着源码」的人用的逃生舱：所有标记一律露出。
@@ -250,6 +270,7 @@ function decorate(
   const revealMarks = settings.showMarks;
   /** 这一个节点的标记要不要露出来。 */
   const showsSource = (from: number, to: number) => revealMarks || isUnwrapped(from, to);
+  const marksView: PrefixView = { doc, showsSource };
 
   /**
    * 表格的**就地编辑态**：源码行仍可编辑，但按真表格排出来。
@@ -669,58 +690,48 @@ function decorate(
 
         if (name === "QuoteMark") {
           /*
-           * 逐行判：这一行 `>` 后面还有文字才隐藏标记。
-           *
-           * 空行留着 `>` 可见 —— 空引用还不成立，和空标题、空列表项同一条规则
-           * （「块还没成立就显示源码」）。这一条比在 Blockquote 上判更准：
-           * QuoteMark 是 Paragraph 的子节点，不是 Blockquote 的直接子节点。
+           * 整层引用一个字都没有时还不成立，露出 `>`（和空标题、空列表项同一条规则）；
+           * 有内容的引用里，空行也只剩竖线。一行里第几个 `>` 就属于第几层引用 —— 续行的标记
+           * 在语法树里可能挂在更里层的节点上，不能直接取父节点。
            */
           const line = doc.lineAt(from);
-          const markEnd = Math.min(to + 1, line.to);
-          const rest = state.sliceDoc(markEnd, line.to);
-          if (rest.trim().length > 0 && !showsSource(from, to)) hide(from, markEnd);
+          const quotes: SyntaxNode[] = [];
+          for (let cur: SyntaxNode | null = node; cur; cur = cur.parent) if (cur.name === "Blockquote") quotes.unshift(cur);
+          const nth = line.text.slice(0, from - line.from).split(">").length - 1;
+          const quote = quotes[Math.min(nth, quotes.length - 1)];
+          const empty = isEmptyQuote(quote.from, quote.to);
+          const markEnd = /[ \t]/.test(state.sliceDoc(to, to + 1)) ? to + 1 : to;
+          if (!empty && !showsSource(from, to)) hide(from, markEnd);
           else mark(from, markEnd, "md-src");
           return false;
         }
 
         /* ------------------------------------------------------------- lists */
         /*
-         * 悬挂缩进：折行片段对齐到首行**文字**，而不是退回项目符号的位置（症状与实测数据
-         * 见 `editor.css` 里 `.md-li` 那一段）。类名只挂在「项目符号就在行首」的**无序**项：
-         * 有序项的标记是字面文字（`1.`，宽度随位数变）、嵌套项前面是字面空格（负
-         * `text-indent` 会把它们的符号整体左移）—— 两者保持原样，好过给一个错的缩进。
-         *
-         * 这里**刻意不看** `showsSource`：光标进到行里时符号会换成源码，缩进若跟着消失，
-         * 整行就会横向跳一下（与 `showMarks` 那类「位置一直在变」的毛病同源）。
+         * 悬挂缩进：折行片段对齐到首行**文字**，首行之外的行（软换行、第二段、空行）也对齐到
+         * 同一列。这里只挂类名；缩进多宽取决于标记画出来的宽度，由 `listHang.ts` 按视口现量。
          */
         if (name === "ListItem") {
-          const first = doc.lineAt(from);
-          if (node.parent?.name === "BulletList" && from === first.from) {
-            const task = /^[-*+]\s+\[[ xX]\]/.test(state.sliceDoc(first.from, Math.min(first.to, first.from + 6)));
-            const attributes = task ? { "data-li": "task" } : undefined;
-            lineDeco(from, "md-li", attributes);
-            const last = doc.lineAt(to);
-            for (let n = first.number + 1; n <= last.number; n += 1) {
-              lineDeco(doc.line(n).from, "md-li-cont", attributes);
-            }
-          }
+          lineDeco(from, "md-li");
+          const last = doc.lineAt(to).number;
+          for (let n = doc.lineAt(from).number + 1; n <= last; n += 1) lineDeco(doc.line(n).from, "md-li-cont");
           return;
         }
 
         if (name === "ListMark") {
           const listType = node.parent?.parent?.name;
           if (listType === "BulletList" || listType === "OrderedList") {
+            const item = node.parent!;
             if (listType === "BulletList") {
               // 空列表项（`- ` 后面还没有文字）显示源码，和空标题/空引用同一条规则。
-              const item = node.parent;
-              const empty = item ? isEmptyBlock(to, item.to) : false;
-              if (!empty && !showsSource(from, to)) {
-                let depth = 0;
-                for (let cur: SyntaxNode | null = node; cur; cur = cur.parent) if (cur.name === "BulletList") depth += 1;
-                replaceWith(from, to, new BulletWidget(Math.max(1, depth)));
+              if (showsListMarkSource(marksView, item, node)) {
+                mark(from, to, "md-src");
                 return false;
               }
-              mark(from, to, "md-src");
+              // 任务项只留勾选框：`- ` 连同空格一起藏起来。
+              const task = item.getChild("Task")?.getChild("TaskMarker");
+              if (task) hide(from, task.from);
+              else replaceWith(from, to, new BulletWidget(bulletDepth(node)));
               return false;
             }
             mark(from, to, "md-num");

@@ -593,6 +593,8 @@ async function main() {
   const asyncRows = await evaluate(cdp, "return await GEOM.measureAsync()", 180_000);
   console.log("[measure] 不变量 4：外部改动（磁盘赢）…");
   const externalRows = await evaluate(cdp, "return await GEOM.measureExternalReplace()", 180_000);
+  console.log("[measure] 不变量 5：列表与引用…");
+  const listRows = await evaluate(cdp, "return await GEOM.measureLists()", 180_000);
   console.log(`[measure] 采集完成（${((Date.now() - t0) / 1000).toFixed(1)}s）`);
 
   /* ---------------------------------------------------------- 判定 */
@@ -709,6 +711,8 @@ async function main() {
     pushExternal(`replace-${row.kind}`, label, row, row.deltaTopLineTop, measured, unmeasured ?? mismatch);
   }
 
+  for (const row of listRows) push("l", row.id, row.label, row.delta, row.reason, row.detail);
+
   /* ---------------------------------------------------------- 报告 */
 
   printInvariantHeader("不变量 1 · 切换不位移（纵向）", "光标在块外 → 移进块 → 块下方第一个标记段落的 rect.top 位移");
@@ -731,6 +735,11 @@ async function main() {
     "一篇 24 000px 高的笔记滚到 scrollTop=4000 → 外部改动落下来 → 视口里第一条非空行的 rect.top 位移",
   );
   for (const r of results.filter((x) => x.invariant === "e")) {
+    printRow(r.status, r.label, r.delta, r.status === STATUS.PASS ? "" : r.reason || "");
+  }
+
+  printInvariantHeader("不变量 5 · 列表折行对齐、引用空行", "折行片段的左缘 − 首行文字的左缘；光标进出、输入、缩进时首行文字的位移");
+  for (const r of results.filter((x) => x.invariant === "l")) {
     printRow(r.status, r.label, r.delta, r.status === STATUS.PASS ? "" : r.reason || "");
   }
 
@@ -787,6 +796,8 @@ async function main() {
           const tail = tl.length > 6 ? `  …  末帧 ${tl[tl.length - 1].at}ms:${tl[tl.length - 1].markerTop}` : "";
           console.log(`        时间线 top: ${head}${tail}`);
         }
+      } else if (r.invariant === "l") {
+        console.log(`        ${JSON.stringify(d)}`);
       } else if (r.invariant === "e") {
         console.log(
           `        scrollTop ${d.before?.scrollTop ?? "n/a"} → ${d.after?.scrollTop ?? "n/a"}` +
@@ -823,7 +834,7 @@ async function main() {
     console.log("─".repeat(78));
     console.log("原始测量数据");
     console.log("─".repeat(78));
-    console.log(JSON.stringify({ env, vertical, horizontal, asyncRows, externalRows }, null, 2));
+    console.log(JSON.stringify({ env, vertical, horizontal, asyncRows, externalRows, listRows }, null, 2));
   }
 
   /* ---------------------------------------------------------- 汇总 */
@@ -855,7 +866,7 @@ async function main() {
           chromeWindow: CHROME_WINDOW,
           tolerancePx: TOLERANCE_PX,
           results: results.map((r) => ({ invariant: r.invariant, id: r.id, label: r.label, status: r.status, delta: r.delta, reason: r.reason })),
-          raw: { vertical, horizontal, asyncRows, externalRows },
+          raw: { vertical, horizontal, asyncRows, externalRows, listRows },
         },
         null,
         2,

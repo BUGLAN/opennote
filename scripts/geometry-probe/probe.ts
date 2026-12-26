@@ -31,6 +31,7 @@ import "@fontsource-variable/jetbrains-mono/index.css";
 import "katex/dist/katex.min.css";
 import { blockPad } from "../../src/editor/blockPad";
 import { minimalReplace } from "../../src/editor/externalReplace";
+import { listHang } from "../../src/editor/listHang";
 import { livePreviewField } from "../../src/editor/livePreview";
 import { markdownSupport } from "../../src/editor/markdown";
 import { editorSettingsField } from "../../src/editor/settings";
@@ -123,6 +124,8 @@ const extensions = (listener?: (u: unknown) => void) => [
   livePreviewField,
   // 块级内容换形态时补白（`src/editor/blockPad.ts`）—— 与 setup.ts 同序。
   blockPad,
+  // 列表标记的宽度量出来写到行上（`src/editor/listHang.ts`）—— 与 setup.ts 同序。
+  listHang,
   // 「光标停在边界按删除 ⇒ 先拆开这一段」（`src/editor/unwrap.ts`）—— 与 setup.ts 同序。
   unwrapKeymap,
   markdownSupport,
@@ -628,6 +631,173 @@ async function measureAsync() {
   return out;
 }
 
+/* =========================================================== 不变量 5：列表与引用 */
+
+const WRAP_TEXT = "这一项刻意写得很长，长到在标准栏宽里一定会折成两行以上，用来看折行之后的文字是不是和首行文字对齐，还是退回到标记的位置上去。";
+
+interface ListSpec {
+  id: string;
+  label: string;
+  /** 一行 markdown 里文字之前的部分。 */
+  prefix: string;
+}
+
+const LIST_ITEMS: ListSpec[] = [
+  { id: "bullet-1", label: "无序一级 `- `", prefix: "- " },
+  { id: "bullet-2", label: "无序二级", prefix: "  - " },
+  { id: "bullet-3", label: "无序三级", prefix: "    - " },
+  { id: "task", label: "任务 `- [ ] `", prefix: "- [ ] " },
+  { id: "task-2", label: "嵌套任务", prefix: "  - [x] " },
+  { id: "ordered-1", label: "有序 `1. `", prefix: "1. " },
+  { id: "ordered-10", label: "有序 `10. `", prefix: "10. " },
+  { id: "ordered-nested", label: "有序里的二级", prefix: "    1. " },
+  { id: "quote-bullet", label: "引用里的列表", prefix: "> - " },
+  { id: "quote-ordered", label: "引用里的二级有序", prefix: ">   1. " },
+  { id: "tab", label: "制表符缩进的二级", prefix: "\t- " },
+];
+
+/** 每项的文字带唯一编号，好在文档里定位。 */
+const listText = (spec: ListSpec) => `【${spec.id}】${WRAP_TEXT}`;
+
+/** 一行里每个视觉行第一个字的左缘；`from` 之前的（标记）不算。 */
+function visualRowLefts(v: EditorView, from: number, to: number): number[] {
+  const lefts: number[] = [];
+  let top = Number.NEGATIVE_INFINITY;
+  for (let pos = from; pos < to; pos += 1) {
+    const c = v.coordsAtPos(pos, 1);
+    if (!c || c.top <= top + 4) continue;
+    top = c.top;
+    lefts.push(r2(c.left));
+  }
+  return lefts;
+}
+
+/**
+ * 四种量法，返回统一的 `{ id, label, delta, reason }`：
+ *   wrap   折行片段的左缘 − 首行文字的左缘（取偏得最多的那一行）
+ *   enter  光标移进这一行，首行文字左缘与下方标尺的位移（取大的）
+ *   type   改动落下的那一刻 → 稳定之后，首行文字左缘的位移（先画错再纠正也算跳）
+ *   first  敲进第一个字：光标原来的位置 → 这个字的左缘
+ */
+async function measureLists() {
+  const host2 = document.createElement("div");
+  host2.className = "probe-host";
+  host2.style.height = "2400px";
+  document.body.appendChild(host2);
+  await showHost(host2);
+  const rows: { id: string; label: string; delta: number | null; reason: string | null; detail: unknown }[] = [];
+
+  const items = LIST_ITEMS.map((spec, i) => {
+    // 换一种列表就空一行，免得缩进的有序项被并进上面的无序列表
+    const gap = i > 0 && ["task", "ordered-1", "quote-bullet", "tab"].includes(spec.id) ? "\n" : "";
+    const parent = spec.id === "tab" ? "- 上级\n" : "";
+    return `${gap}${parent}${spec.prefix}${listText(spec)}`;
+  });
+  const doc = ["LBEFORE", "", ...items, "", "> 引用首段", ">", "> 引用末段", "", "LAFTER"].join("\n");
+  const v = newView(host2, doc);
+  await settle();
+  const markerTop = () => rectOf(lineByText(v, "LAFTER"))?.top ?? null;
+  const worst = (deltas: number[]) => deltas.reduce((a, b) => (Math.abs(b) > Math.abs(a) ? b : a), 0);
+
+  for (const spec of LIST_ITEMS) {
+    const from = doc.indexOf(listText(spec));
+    const to = from + listText(spec).length;
+    setCursor(v, 0);
+    await settle();
+    const lefts = visualRowLefts(v, from, to);
+    const topBefore = markerTop();
+    rows.push({
+      id: `wrap-${spec.id}`,
+      label: `折行对齐首行文字 · ${spec.label}`,
+      delta: r2(worst(lefts.slice(1).map((left) => left - lefts[0]))),
+      reason: lefts.length < 2 ? "这一项没有折行，量不到续行" : null,
+      detail: { lefts },
+    });
+    setCursor(v, from + 2);
+    await settle();
+    const inside = visualRowLefts(v, from, to);
+    const topAfter = markerTop();
+    rows.push({
+      id: `enter-${spec.id}`,
+      label: `光标进出不位移 · ${spec.label}`,
+      delta: topBefore === null || topAfter === null ? null : r2(worst([inside[0] - lefts[0], topAfter - topBefore])),
+      reason: null,
+      detail: { lefts, inside, topBefore, topAfter },
+    });
+  }
+
+  // 引用里的空行：没有文字也要占满一行，光标停上去什么都不动
+  const blank = doc.indexOf("> 引用首段") + "> 引用首段\n".length;
+  setCursor(v, 0);
+  await settle();
+  const blankTop = markerTop();
+  setCursor(v, blank + 1);
+  await settle();
+  const blankLine = v.state.doc.lineAt(blank).number - 1;
+  const blankEl = linesOf(v)[blankLine];
+  const caret = coordsAt(v, blank + 1);
+  const textLeft = coordsAt(v, doc.indexOf("引用首段"))?.left ?? null;
+  rows.push({
+    id: "quote-blank",
+    label: "光标停在引用的空行上 · 与上下文字同列、下方不动",
+    delta:
+      caret && textLeft !== null && blankTop !== null
+        ? r2(worst([caret.left - textLeft, (markerTop() ?? Number.NaN) - blankTop]))
+        : null,
+    reason: blankEl?.textContent ? `空行上画出了文字：${JSON.stringify(blankEl.textContent)}` : null,
+    detail: { caret, textLeft, height: rectOf(blankEl)?.height },
+  });
+  v.destroy();
+
+  // 输入与缩进：改动落下时 DOM 已同步更新，这一刻量到的就是接下来要画的那一帧
+  const edits: { id: string; label: string; doc: string; at: number; insert: string; text: string }[] = [
+    { id: "tab-bullet", label: "按 Tab 缩进无序项", doc: `- 甲\n- 乙${WRAP_TEXT}`, at: 4, insert: "  ", text: "乙" },
+    { id: "tab-task", label: "按 Tab 缩进任务项", doc: `- [ ] 甲\n- [ ] 乙${WRAP_TEXT}`, at: 8, insert: "  ", text: "乙" },
+    { id: "tab-ordered", label: "按 Tab 缩进有序项", doc: `1. 甲\n2. 乙${WRAP_TEXT}`, at: 5, insert: "    ", text: "乙" },
+    { id: "type-bullet", label: "在无序项末尾打字", doc: `- 乙${WRAP_TEXT}`, at: 3 + WRAP_TEXT.length, insert: "字", text: "乙" },
+    { id: "digit-ordered", label: "编号从 9 改成 19", doc: `9. 乙${WRAP_TEXT}`, at: 0, insert: "1", text: "乙" },
+  ];
+  for (const edit of edits) {
+    const w = newView(host2, edit.doc);
+    await settle();
+    w.dispatch({ changes: { from: edit.at, insert: edit.insert } });
+    const pos = w.state.doc.toString().indexOf(edit.text);
+    const now = w.coordsAtPos(pos, 1);
+    await settle();
+    const settledAt = w.coordsAtPos(pos, 1);
+    const lefts = visualRowLefts(w, pos, w.state.doc.lineAt(pos).to);
+    rows.push({
+      id: edit.id,
+      label: `${edit.label} · 首行一步到位、折行仍对齐`,
+      delta: now && settledAt ? r2(worst([settledAt.left - now.left, ...lefts.slice(1).map((l) => l - lefts[0])])) : null,
+      reason: lefts.length < 2 ? "这一项没有折行，量不到续行" : null,
+      detail: { now: now?.left, settled: settledAt?.left, lefts },
+    });
+    w.destroy();
+  }
+
+  for (const [id, prefix] of [["first-bullet", "- "], ["first-task", "- [ ] "], ["first-ordered", "1. "]] as const) {
+    const w = newView(host2, prefix);
+    setCursor(w, prefix.length);
+    await settle();
+    const before = w.coordsAtPos(prefix.length, -1);
+    w.dispatch({ changes: { from: prefix.length, insert: "a" }, selection: { anchor: prefix.length + 1 } });
+    await settle();
+    const after = w.coordsAtPos(prefix.length, 1);
+    rows.push({
+      id,
+      label: `\`${prefix}\` 后敲进第一个字 · 落在光标原来的位置`,
+      delta: before && after ? r2(after.left - before.left) : null,
+      reason: null,
+      detail: { before: before?.left, after: after?.left },
+    });
+    w.destroy();
+  }
+
+  host2.remove();
+  return rows;
+}
+
 /* =========================================================== 调试用接口 */
 
 /** 逐行 DOM/rect 快照 —— 修复过程中定位问题用。 */
@@ -874,6 +1044,7 @@ const GEOM = {
   measureHorizontal,
   measureAsync,
   measureExternalReplace,
+  measureLists,
   dumpLines,
   internals,
 };

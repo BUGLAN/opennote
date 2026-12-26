@@ -181,55 +181,57 @@
   color: var(--ink-3);
 }
 
-.cm-content .md-bullet {
+:is(.cm-content, .md-li-probe) .md-bullet {
   color: var(--accent);
   font-weight: 700;
   padding-right: 0.1em;
 }
 
 /*
- * 列表项的**悬挂缩进**：文字折行后对齐到首行文字，而不是退回项目符号的位置。
+ * 列表项的**悬挂缩进**：文字折行后对齐到首行文字，而不是退回标记的位置。
  *
- * 症状（2026-10-12 用户报「看起来像另起了一段」）：首行文字被 `•` + 空格推开，折行
- * 片段却从行首起排，比它往左突出约 0.75em，加上上一行行尾的换行留白，就成了一处「空洞」。
- *
- * 为什么只能这么做：折行是**同一个 `.cm-line` 的视觉折行**，不是源码行 —— 给「续行」
- * 加装饰没有意义（装饰只认源码行）。CSS 里唯一作用在**首个行盒**上的手段是 `text-indent`：
- * 配上等宽的正向内边距，首行原地不动、折行片段右移到首行文字的左边缘。
- *
- * `--li-gutter` 是「项目符号槽」（`•` + 紧跟的空格）的实测推进宽度：用构建产物的真字体
- * （Newsreader Variable @ `--doc-fs` 16.5px）量得 0.747em，取 0.75em。任务项多一个复选框
- * （1.02em 宽 + 0.35em 外边距）和一个空格，同法量得 2.344em，取 2.34em。
- * `2px` 必须与上面 `.cm-editor .cm-line` 的 `padding-left` 保持一致。
- *
- * 只处理「项目符号就在行首」的**无序**项：有序项的标记是**字面文字**（`1.`），宽度随
- * 位数变；嵌套项前面是字面空格，负 `text-indent` 会把它的符号整体左移 —— 两者保持原样，
- * 好过给一个错的缩进。
+ * 折行是**同一个 `.cm-line` 的视觉折行**，不是源码行，给「续行」加装饰没有意义。CSS 里唯一
+ * 作用在**首个行盒**上的手段是 `text-indent`：内边距把整段推到文字那一列，首行再向左悬出
+ * 标记的宽度。两个宽度按标记实际画出来的样子现量，由 `editor/listHang.ts` 写在行上：
+ * `--li-gutter` 是文字左缘，`--li-lead` 是这一行文字之前画出来的宽度。代码行用自己的内边距。
  */
-.cm-content .cm-line.md-li,
-.cm-content .cm-line.md-li-cont {
-  --li-gutter: 0.75em;
-  padding-left: calc(2px + var(--li-gutter));
+.cm-content .cm-line:is(.md-li, .md-li-cont):where(:not(.md-code-line)) {
+  padding-left: calc(var(--line-start) + var(--li-gutter, 0em));
+  text-indent: calc(-1 * var(--li-lead, 0em));
 }
 
-.cm-content .cm-line.md-li[data-li="task"],
-.cm-content .cm-line.md-li-cont[data-li="task"] {
-  --li-gutter: 2.34em;
+/* `text-indent` 会继承进行内块（公式、勾选框），它们里面不该再缩一次。 */
+.cm-content .cm-line:is(.md-li, .md-li-cont) > * {
+  text-indent: 0;
 }
 
-/* 首行左移一个槽宽：折行片段于是正好落在首行文字的左边缘上。 */
-.cm-content .cm-line.md-li {
-  text-indent: calc(-1 * var(--li-gutter));
+:is(.cm-content, .md-li-probe) .md-li-tab {
+  display: inline-block;
 }
 
-.cm-content .md-task {
+/* 量标记宽度用的容器（`editor/listHang.ts`）：不占版面、看不见。 */
+.cm-editor .md-li-probe {
+  position: absolute;
+  inset: 0 auto auto 0;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  white-space: pre;
+}
+
+.cm-editor .md-li-probe > span,
+.cm-editor .md-li-probe > div > span {
+  display: inline-block;
+}
+
+:is(.cm-content, .md-li-probe) .md-task {
   display: inline-flex;
   align-items: center;
   vertical-align: baseline;
   margin-right: 0.35em;
 }
 
-.cm-content .md-task .task-checkbox {
+:is(.cm-content, .md-li-probe) .md-task .task-checkbox {
   appearance: none;
   width: 1.02em;
   height: 1.02em;
@@ -260,11 +262,27 @@
 }
 
 /* ---- blockquote -------------------------------------------------------- */
+/*
+ * 每层引用占「2px 竖线 + 正文字号的 1.1 倍」，与 `prose.css` 的 `blockquote` 相同；不能写成 `em`，
+ * 引用里的标题、围栏行字号不同，竖线会错位。最外层的竖线是左边框，
+ * 里层的画在行背景上；`--quote-gap` 取整像素，竖线才不会在 1x / 1.5x 屏上被抗锯齿糊掉
+ * （`round()` 要 Chrome 125 / Safari 15.4，更旧的内核用原值）。
+ */
 .cm-content .cm-line.md-quote {
-  --line-start: 14px;
+  --quote-gap: calc(1.1 * var(--doc-fs));
+  --quote-bar: linear-gradient(var(--rule-strong), var(--rule-strong));
+  --line-start: var(--quote-gap);
   position: relative;
   border-left: 2px solid var(--rule-strong);
   color: var(--ink-2);
+  background-repeat: no-repeat;
+  background-size: 2px 100%;
+}
+
+@supports (width: round(1.1px, 1px)) {
+  .cm-content .cm-line.md-quote {
+    --quote-gap: round(1.1 * var(--doc-fs), 1px);
+  }
 }
 
 /*
@@ -281,13 +299,17 @@
 }
 
 .cm-content .cm-line.md-quote-2 {
-  --line-start: 26px;
-  margin-left: 0;
-  border-left-width: 2px;
+  --line-start: calc(2 * var(--quote-gap) + 2px);
+  background-image: var(--quote-bar);
+  background-position: var(--quote-gap) 0;
 }
 
 .cm-content .cm-line.md-quote-3 {
-  --line-start: 38px;
+  --line-start: calc(3 * var(--quote-gap) + 4px);
+  background-image: var(--quote-bar), var(--quote-bar);
+  background-position:
+    var(--quote-gap) 0,
+    calc(2 * var(--quote-gap) + 2px) 0;
 }
 
 /* ---- code blocks ------------------------------------------------------- */

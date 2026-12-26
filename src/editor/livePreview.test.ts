@@ -1,9 +1,12 @@
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import { EditorSelection, EditorState, type TransactionSpec } from "@codemirror/state";
-import type { DecorationSet } from "@codemirror/view";
+import { deleteMarkupBackward } from "@codemirror/lang-markdown";
+import type { DecorationSet, EditorView } from "@codemirror/view";
 import { Decoration } from "@codemirror/view";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { FULL_REBUILD_LENGTH, findImageSource, livePreviewDecorations, livePreviewField, unwrapSource } from "./livePreview";
+import { FULL_REBUILD_LENGTH, findImageSource, livePreviewDecorations, livePreviewField, prefixView, unwrapSource } from "./livePreview";
+import { listHangs, type PrefixPart } from "./listPrefix";
+import { unwrapBackspace } from "./unwrap";
 import { setBlockPad } from "./blockHeight";
 import { clearTableWidths, rememberTableWidths, tableMetricKey } from "./tableMetrics";
 import { markdownSupport } from "./markdown";
@@ -271,11 +274,27 @@ describe("装饰器基线：未改动的形态保持原样", () => {
     expect(keysContaining(keys, "WikiLinkWidget")).toEqual(['3-9|WikiLinkWidget{"label":"笔记","exists":false}']);
   });
 
-  it("列表与任务：项目符号与复选框换成 widget", () => {
-    const doc = "- [ ] 任务\n";
+  it("列表：项目符号换成 widget", () => {
+    const doc = "- 项\n";
     const keys = currentKeys(stateFor(doc, { anchor: doc.length }));
     expect(keys).toContain('0-1|BulletWidget{"depth":1}');
+  });
+
+  it("任务：`- ` 藏起来，只留勾选框", () => {
+    const doc = "- [ ] 任务\n  - [x] 嵌套\n";
+    const keys = currentKeys(stateFor(doc, { anchor: doc.length }));
+    expect(keysContaining(keys, "BulletWidget")).toEqual([]);
+    expect(keys).toContain("0-2");
     expect(keys).toContain('2-5|CheckboxWidget{"checked":false}');
+    expect(keys).toContain("11-13");
+    expect(keys).toContain('13-16|CheckboxWidget{"checked":true}');
+  });
+
+  it("任务：打开 showMarks 时 `-` 以源码显示；有序任务的编号保留", () => {
+    const shown = currentKeys(stateFor("- [ ] 任务\n", { anchor: 9, settings: { showMarks: true } }));
+    expect(shown).toContain("0-1|md-src");
+    expect(shown).not.toContain("0-2");
+    expect(currentKeys(stateFor("1. [ ] 任务\n", { anchor: 10 }))).toContain("0-2|md-num");
   });
 
   it("分隔线：整行换成块级 HrWidget", () => {
@@ -698,6 +717,153 @@ describe("块级内容源码态补白", () => {
   });
 });
 
+/* ------------------------------------------------------- 嵌套引用的竖线 */
+describe("嵌套引用：每层一个行类，竖线由样式按层画", () => {
+  it("二级、三级引用的行各自带到最里层", () => {
+    const doc = "> 一\n> > 二\n> > > 三\n";
+    const keys = currentKeys(stateFor(doc, { anchor: doc.length }));
+    expect(keysContaining(keys, "4-4|")).toEqual(["4-4|md-quote md-quote-1", "4-4|md-quote md-quote-2"]);
+    expect(keysContaining(keys, "10-10|")).toEqual([
+      "10-10|md-quote md-quote-1",
+      "10-10|md-quote md-quote-2",
+      "10-10|md-quote md-quote-3",
+    ]);
+  });
+});
+
+/* ------------------------------------------------------- 高亮里的行内语法 */
+describe("高亮里嵌套的粗体、斜体、代码、链接照常渲染", () => {
+  const doc = "==前 **粗** *斜* `码` [链](u) 后==\n";
+
+  it("各自的样式都在，标记全部藏起来", () => {
+    const keys = currentKeys(stateFor(doc, { anchor: doc.length }));
+    const at = (text: string) => `${doc.indexOf(text)}-${doc.indexOf(text) + text.length}`;
+    expect(keys).toContain(`2-${doc.lastIndexOf("==")}|md-mark`);
+    expect(keys).toContain(`${at("粗")}|md-strong`);
+    expect(keys).toContain(`${at("斜")}|md-em`);
+    expect(keys).toContain(`${at("码")}|md-code`);
+    expect(keys).toContain(`${at("链")}|md-link`);
+    expect(keysContaining(keys, "md-src")).toEqual([]);
+    const strong = doc.indexOf("**");
+    expect(keys).toContain(`${strong}-${strong + 2}`);
+    expect(keys).toContain("0-2");
+  });
+});
+
+/* ------------------------------------------------------- 列表的悬挂缩进 */
+/**
+ * 折行对不对得齐，取决于「文字之前画了什么」算得对不对；宽度由 `listHang.ts` 在真实浏览器里量，
+ * 对齐本身由 `pnpm verify:geometry` 守着。
+ */
+describe("列表的悬挂缩进：每一行文字之前画了什么", () => {
+  /** 把一段标记写成一行字：圆点按层数 `•◦▪`，勾选框 `☐`，制表符 `→`。 */
+  const draw = (parts: readonly PrefixPart[]) =>
+    parts
+      .map((part) =>
+        part.kind === "text" ? part.text : part.kind === "tab" ? "→" : part.kind === "task" ? "☐" : "•◦▪"[part.depth - 1],
+      )
+      .join("");
+  const hangs = (doc: string, options: Parameters<typeof stateFor>[1] = {}) => {
+    const state = settled(stateFor(doc, options));
+    return listHangs(state, prefixView(state), 0, doc.length).map((line) => [
+      doc.slice(line.contentFrom).split("\n")[0],
+      draw(line.column),
+      draw(line.lead),
+    ]);
+  };
+
+  it("有序列表按编号的实际文字算", () => {
+    expect(hangs("1. 甲\n10. 乙\n")).toEqual([
+      ["甲", "1. ", "1. "],
+      ["乙", "10. ", "10. "],
+    ]);
+  });
+
+  it("二级、三级：文字左缘逐级累加，首行悬出的是这一行自己画出来的宽度", () => {
+    expect(hangs("- 一\n  - 二\n    - 三\n")).toEqual([
+      ["一", "• ", "• "],
+      ["二", "•   ◦ ", "  ◦ "],
+      ["三", "•   ◦   ▪ ", "    ▪ "],
+    ]);
+    expect(hangs("1. 一\n   - 二\n")[1]).toEqual(["二", "1.    • ", "   • "]);
+    expect(hangs("- - 同行\n")).toEqual([["同行", "• ◦ ", "• ◦ "]]);
+  });
+
+  it("任务项的槽只有勾选框", () => {
+    expect(hangs("- [ ] 甲\n  - [x] 乙\n1. [ ] 丙\n")).toEqual([
+      ["甲", "☐ ", "☐ "],
+      ["乙", "☐   ☐ ", "  ☐ "],
+      ["丙", "1. ☐ ", "1. ☐ "],
+    ]);
+  });
+
+  it("引用里的列表：藏起来的 `> ` 不占宽度，露出来就算上", () => {
+    expect(hangs("> - 甲\n>   1. 乙\n")).toEqual([
+      ["甲", "• ", "• "],
+      ["乙", "•   1. ", "  1. "],
+    ]);
+    expect(hangs("> - 甲\n", { settings: { showMarks: true } })).toEqual([["甲", "• ", "> - "]]);
+  });
+
+  it("敲下 `- ` 时显示源码，文字左缘却已按圆点算 —— 敲进第一个字不横跳", () => {
+    expect(hangs("- ")).toEqual([["", "• ", "- "]]);
+    expect(hangs("- 甲")).toEqual([["甲", "• ", "• "]]);
+  });
+
+  it("软换行、第二段与首行同列；代码块的行首空格不悬出", () => {
+    expect(hangs("1. 甲\n   乙\n懒\n\n   丙\n\n   ```\n   码\n   ```\n")).toEqual([
+      ["甲", "1. ", "1. "],
+      ["乙", "1. ", "   "],
+      ["懒", "1. ", ""],
+      ["", "1. ", ""],
+      ["丙", "1. ", "   "],
+      ["", "1. ", ""],
+      ["   ```", "1. ", ""],
+      ["   码", "1. ", ""],
+      ["   ```", "1. ", ""],
+    ]);
+  });
+
+  it("制表符缩进单独成段（它的宽度要包成一格才量得准）", () => {
+    expect(hangs("- 甲\n\t- 乙\n")[1]).toEqual(["乙", "• →◦ ", "→◦ "]);
+  });
+
+  it("只算给定范围里的行", () => {
+    const doc = "- 甲\n- 乙\n- 丙\n";
+    const state = settled(stateFor(doc));
+    expect(listHangs(state, prefixView(state), 5, 7).map((line) => line.from)).toEqual([4]);
+  });
+});
+
+/* ------------------------------------------------------- 任务项的 Backspace */
+describe("任务项的 Backspace：勾选框前少了圆点，按键行为不变", () => {
+  /** 按产品里的顺序跑（`markdownSupport` 的按键优先级高于 `unwrapKeymap`），都不接就是默认的删一个字符。 */
+  const backspace = (state: EditorState): EditorState => {
+    let next = state;
+    const view = {
+      state,
+      dispatch: (...specs: TransactionSpec[]) => {
+        next = state.update(...specs).state;
+      },
+    } as unknown as EditorView;
+    if (deleteMarkupBackward(view) || unwrapBackspace(view)) return next;
+    const head = state.selection.main.head;
+    return state.update({ changes: { from: head - 1, to: head } }).state;
+  };
+
+  it("紧贴勾选框：第一下露出 `[ ` 源码，再按才继续删", () => {
+    const once = backspace(stateFor("- [ ] 任务\n", { anchor: 5 }));
+    expect(once.doc.toString()).toBe("- [  任务\n");
+    expect(keysContaining(currentKeys(once), "CheckboxWidget")).toEqual([]);
+    expect(backspace(once).doc.toString()).toBe("- [ 任务\n");
+  });
+
+  it("在任务文字开头：一次去掉整个任务标记", () => {
+    const once = backspace(stateFor("- [ ] 任务\n", { anchor: 6 }));
+    expect(once.doc.toString()).toBe("任务\n");
+  });
+});
+
 /* --------------------------------------------- 「块还没成立就显示源码」 */
 /**
  * 默认模型是**渲染态持久**：标记不因为光标经过就露出来。源码只在两种时候出现 ——
@@ -737,6 +903,28 @@ describe("块还没成立就显示源码", () => {
     expect(nested).toContain("0-2");
     expect(nested).toContain("2-4");
     expect(keysContaining(nested, "md-src")).toHaveLength(0);
+  });
+
+  it("有内容的引用里，空行只剩竖线：不露 `>`，行类照旧", () => {
+    // 光标就停在空行上也一样
+    const keys = currentKeys(stateFor("> 一\n>\n> \n> 二\n", { anchor: 5 }));
+    expect(keysContaining(keys, "md-src")).toEqual([]);
+    expect(keys).toContain("4-5");
+    expect(keys).toContain("6-8");
+    expect(keys).toContain("4-4|md-quote md-quote-1");
+    expect(keys).toContain("6-6|md-quote md-quote-1");
+  });
+
+  it("刚敲出的里层引用还是空的：只露里层那个 `>`", () => {
+    const keys = currentKeys(stateFor("> 一\n> > ", { anchor: 8 }));
+    expect(keysContaining(keys, "md-src")).toEqual(["6-8|md-src"]);
+    expect(keys).toContain("4-6");
+  });
+
+  it("`>` 后面没有空格时，只藏 `>`，不吃掉第一个字", () => {
+    const keys = currentKeys(stateFor(">引用\n", { anchor: 3 }));
+    expect(keys).toContain("0-1");
+    expect(keys).not.toContain("0-2");
   });
 
   it("空列表项露出 `-`，有文字才换成圆点 widget", () => {
