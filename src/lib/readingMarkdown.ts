@@ -108,7 +108,18 @@ md.renderer.rules.fence = (tokens, idx, options, env, self) => {
   return lang ? html.replace("<pre>", `<pre><span class="code-lang">${escapeHtml(lang)}</span>`) : html;
 };
 
-/** 阅读视图用的 HTML（已过 DOMPurify）。公式、图表是占位，见文件头。 */
-export function renderReadingMarkdown(source: string): string {
-  return sanitizeHtml(md.render(source));
+// 标题带上它在笔记里的行号（从 1 起）：大纲、命令面板都按行号跳转。
+md.renderer.rules.heading_open = (tokens, idx, options, env, self) => {
+  const { map } = tokens[idx];
+  const { lineOffset } = env as { lineOffset: number };
+  if (map) tokens[idx].attrSet("data-line", String(lineOffset + map[0] + 1));
+  return self.renderToken(tokens, idx, options);
+};
+
+/**
+ * 阅读视图用的 HTML（已过 DOMPurify）。公式、图表是占位，见文件头。
+ * `lineOffset`：`source` 前面被切掉的行数（front matter）。
+ */
+export function renderReadingMarkdown(source: string, lineOffset = 0): string {
+  return sanitizeHtml(md.render(source, { lineOffset }));
 }

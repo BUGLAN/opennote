@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { OUTLINE_DRAWER_QUERY } from "../lib/mobile";
 
 /**
  * 外壳「顶行 / 底行各自连成一条线」的护栏。
@@ -49,5 +50,39 @@ describe("外壳的顶行 / 底行各自连成一条线", () => {
   it("两个高度令牌的值与 DESIGN.md 的尺寸常量一致（40px / 30px）", () => {
     expect(tokens).toMatch(/--tabbar-h:\s*40px/);
     expect(tokens).toMatch(/--statusbar-h:\s*30px/);
+  });
+});
+
+/** 取一段 `@media <query> { … }` 的内容（花括号配平；同一条件有多段时拼起来）。 */
+function media(css: string, query: string): string {
+  let out = "";
+  const head = `@media ${query} {`;
+  for (let at = css.indexOf(head); at > -1; at = css.indexOf(head, at + 1)) {
+    let depth = 1;
+    let index = at + head.length;
+    for (; index < css.length && depth > 0; index += 1) {
+      if (css[index] === "{") depth += 1;
+      else if (css[index] === "}") depth -= 1;
+    }
+    out += css.slice(at + head.length, index - 1);
+  }
+  return out;
+}
+
+describe("大纲抽屉（≤1080px）", () => {
+  const narrow = media(app, OUTLINE_DRAWER_QUERY);
+
+  it("CSS 与 JS 用同一条线，窄窗口里大纲浮在正文上而不是整个隐藏", () => {
+    const outline = block(narrow, ".outline");
+    expect(outline).toMatch(/position:\s*fixed/);
+    expect(outline).not.toMatch(/display:\s*none/);
+  });
+
+  it("抽屉和遮罩都让开顶行与底栏：开关大纲的按钮在底栏，开着时也得点得到", () => {
+    for (const selector of [".outline", ".app.is-outline-open .scrim--drawer"]) {
+      expect(block(narrow, selector)).toMatch(/bottom:\s*calc\(var\(--statusbar-h\)/);
+    }
+    expect(block(narrow, ".outline")).toMatch(/top:\s*calc\(var\(--tabbar-h\)/);
+    expect(block(narrow, ".scrim--drawer")).toMatch(/top:\s*calc\(var\(--tabbar-h\)/);
   });
 });

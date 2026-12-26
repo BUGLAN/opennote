@@ -25,6 +25,7 @@ import "../styles/canvas.css";
 import { imageNameForPaste, isImageName } from "../data/assets";
 import { getCanvasViewport, saveImageAsset, setCanvasViewport } from "../data/library";
 import { askText } from "../lib/dialogs";
+import { useIsNarrow } from "../lib/mobile";
 import { extractHeadings } from "../lib/outline";
 import { notify } from "../lib/toast";
 import { cn } from "../lib/utils";
@@ -301,6 +302,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
  * 约定）：换画布 = 卸载重建，视口恢复与 controller 注册都只认挂载那一刻的 id。
  */
 function CanvasSurface(props: CanvasViewProps): ReactNode {
+  const narrow = useIsNarrow();
   const propsRef = useRef(props);
   propsRef.current = props;
 
@@ -1461,7 +1463,8 @@ function CanvasSurface(props: CanvasViewProps): ReactNode {
         >
           <Background variant={BackgroundVariant.Dots} gap={24} size={1.6} />
           <Controls showInteractive={false} />
-          <MiniMap pannable zoomable />
+          {/* 手机上它占掉画布半个宽度、压在卡片上：窄屏不画。 */}
+          {narrow ? null : <MiniMap pannable zoomable />}
         </ReactFlow>
       </div>
 

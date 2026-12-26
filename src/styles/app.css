@@ -65,13 +65,16 @@
   padding-right: var(--titlebar-inset);
 }
 
-/* 大纲面板展开时，右上角属于它，留白跟着搬过去（关闭时大纲只是折叠，仍在 DOM 里） */
-.app--desktop:has(.outline:not(.is-collapsed)) .tabbar {
-  padding-right: 0;
-}
+/* 大纲面板展开时，右上角属于它，留白跟着搬过去（关闭时大纲只是折叠，仍在 DOM 里）。
+   只在它占一列时：窄于 1080px 它是顶行下面的抽屉，右上角仍是标签栏的。 */
+@media (width > 1080px) {
+  .app--desktop:has(.outline:not(.is-collapsed)) .tabbar {
+    padding-right: 0;
+  }
 
-.app--desktop:has(.outline:not(.is-collapsed)) .outline__head {
-  padding-right: var(--titlebar-inset);
+  .app--desktop:has(.outline:not(.is-collapsed)) .outline__head {
+    padding-right: var(--titlebar-inset);
+  }
 }
 
 /* ---------------------------- 自绘窗口按钮 ------------------------------ */
@@ -1691,6 +1694,11 @@ mark.hit {
 
 .outline__head span {
   margin-right: auto;
+}
+
+.outline__head .icon-btn {
+  width: 22px;
+  height: 22px;
 }
 
 .outline__body {
@@ -3317,9 +3325,55 @@ mark.hit {
   animation: none;
 }
 
+/*
+ * 大纲抽屉（≤1080px）：与窄屏侧栏抽屉（下一段）同一套，从右边滑出、浮在正文上，不占正文宽度。
+ * 侧栏的开关在顶行，所以侧栏抽屉让开顶行；大纲的开关在底栏，抽屉和遮罩再让开底栏，
+ * 那颗按钮才始终点得到，再点一下就能收回去。
+ */
 @media (max-width: 1080px) {
   .outline {
-    display: none;
+    position: fixed;
+    top: calc(var(--tabbar-h) + var(--inset-top));
+    right: 0;
+    bottom: calc(var(--statusbar-h) + var(--inset-bottom));
+    z-index: 58;
+    width: min(84vw, 320px);
+    box-shadow: var(--shadow-3);
+    /* 投影只往左落在正文上，不压到底栏。 */
+    clip-path: inset(0 0 0 -80px);
+  }
+
+  .outline.is-collapsed {
+    margin-left: 0;
+    transform: translateX(102%);
+  }
+
+  /* 抽屉不在窗口顶边，头部不是标题栏，不能拿来拖窗口。 */
+  .app--desktop .outline__head {
+    -webkit-app-region: no-drag;
+  }
+
+  /* 触屏热区（同文件末尾 `.app--touch` 那一组）；更宽的触屏上大纲是常驻列，不动。 */
+  .app--touch .outline__head {
+    padding-right: 0;
+  }
+
+  .app--touch .outline__head .icon-btn {
+    width: 40px;
+    height: 40px;
+  }
+
+  .app--touch .outline__item {
+    min-height: 40px;
+  }
+
+  .scrim--drawer {
+    top: calc(var(--tabbar-h) + var(--inset-top));
+  }
+
+  .app.is-outline-open .scrim--drawer {
+    display: block;
+    bottom: calc(var(--statusbar-h) + var(--inset-bottom));
   }
 }
 
@@ -3377,11 +3431,7 @@ mark.hit {
     transform: translateX(-102%);
   }
 
-  /* 遮罩也让开顶行：头部与它的按钮保持可用，点它就能把抽屉收回去。 */
-  .scrim--drawer {
-    top: calc(var(--tabbar-h) + var(--inset-top));
-  }
-
+  /* 遮罩（`.scrim--drawer`，上一段）也让开顶行：头部与它的按钮保持可用，点它就能把抽屉收回去。 */
   .app.is-sidebar-open .scrim--menu {
     display: block;
   }

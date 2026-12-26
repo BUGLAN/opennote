@@ -94,7 +94,8 @@ describe("底栏：按钮永不裁切，信息按底栏自身宽度分档降级"
     expect(block(app, ".statusbar")).toMatch(/container:\s*statusbar\s*\/\s*inline-size/);
     // 视口断点里不许再出现底栏的降级规则：视口 1264 时底栏可能只有 971px（用户截图那组参数）。
     for (const media of mediaBlocks(app)) {
-      expect(media).not.toMatch(/statusbar/);
+      // 只管 `.statusbar*` 的规则；别处拿 `--statusbar-h` 让开底栏（大纲抽屉）不算降级。
+      expect(media).not.toMatch(/\.statusbar/);
     }
   });
 

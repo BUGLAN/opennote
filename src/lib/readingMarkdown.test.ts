@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { extractHeadings } from "./outline";
 import { renderReadingMarkdown } from "./readingMarkdown";
+import { splitFrontMatter } from "./utils";
 import { renderMarkdown } from "./markdown";
 
 describe("renderReadingMarkdown", () => {
@@ -24,7 +26,7 @@ describe("renderReadingMarkdown", () => {
   it("没收尾的块公式停在空行，后面的段落不被吞掉", () => {
     const html = renderReadingMarkdown("$$\nx^2\n\n# 标题\n\n正文");
     expect(html).toContain('data-tex="x^2"');
-    expect(html).toContain("<h1>标题</h1>");
+    expect(html).toContain('<h1 data-line="4">标题</h1>');
     expect(html).toContain("<p>正文</p>");
   });
 
@@ -60,8 +62,17 @@ describe("renderReadingMarkdown", () => {
     expect(renderReadingMarkdown("```\n1\n```")).not.toContain("code-lang");
   });
 
-  it("其余与导出管线一致", () => {
+  it("除标题上的行号外，其余与导出管线一致", () => {
     const source = "# 标题\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n文字 ![图](a.assets/x.png)";
-    expect(renderReadingMarkdown(source)).toBe(renderMarkdown(source));
+    expect(renderReadingMarkdown(source).replace(' data-line="1"', "")).toBe(renderMarkdown(source));
+  });
+
+  it("标题带行号，和大纲抽出来的行号一致（算上切掉的 front matter）", () => {
+    const note = "---\ntags: [a]\n---\n# 一\n\n正文\n\n```\n# 不是标题\n```\n\n## 二 `码`\n";
+    const { body, bodyLineOffset } = splitFrontMatter(note);
+    const html = renderReadingMarkdown(body, bodyLineOffset);
+    const lines = [...html.matchAll(/<h\d data-line="(\d+)">/g)].map((match) => Number(match[1]));
+    expect(lines).toEqual([4, 12]);
+    expect(lines).toEqual(extractHeadings(note).map((heading) => heading.line));
   });
 });

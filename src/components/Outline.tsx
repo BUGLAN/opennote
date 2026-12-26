@@ -43,7 +43,7 @@ export const Outline = memo(function Outline({ headings, currentIndex, open, onJ
     <aside className={cn("outline", !open && "is-collapsed")} inert={!open}>
       <div className="outline__head">
         <span>大纲</span>
-        <button type="button" className="icon-btn" style={{ width: 22, height: 22 }} title="隐藏大纲" onClick={onClose}>
+        <button type="button" className="icon-btn" title="隐藏大纲" onClick={onClose}>
           <Icon name="close" size={13} />
         </button>
       </div>

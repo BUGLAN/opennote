@@ -31,6 +31,13 @@ export function useIsNarrow(): boolean {
   return useMediaQuery(NARROW_QUERY);
 }
 
+/** 大纲从正文右侧的一列变成抽屉的那条线（app.css 的 `@media (max-width: 1080px)`）。 */
+export const OUTLINE_DRAWER_QUERY = "(max-width: 1080px)";
+
+export function useIsOutlineDrawer(): boolean {
+  return useMediaQuery(OUTLINE_DRAWER_QUERY);
+}
+
 /**
  * 当前 Markdown 笔记显示成什么：
  * - `locked`：用户手动锁定（`ui.lockedNotes`，持久化）—— 阅读视图，移动端的「编辑」也绕不过去；

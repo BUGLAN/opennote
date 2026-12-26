@@ -335,6 +335,7 @@ components:
     backgroundColor: "color-mix(in srgb, {colors.paper-2} 40%, {colors.paper})"
     borderColor: "{colors.rule}"
     width: "{layout.outline-w}"
+    drawer: "≤1080px：position: fixed 抽屉，浮在正文右侧（顶行与底栏之间），min(84vw, 320px) + {effects.shadow-3}，z-index 58；不占正文宽度"
   outline-head:
     height: "{layout.tabbar-h}"
     textColor: "{colors.ink-3}"
@@ -1069,7 +1070,7 @@ font-variation-settings: "SOFT" 40, "WONK" 1;
 | --- | --- | --- |
 | `--sidebar-w` | 268px | 展开态侧栏的**默认**宽度。用户在右边框拖拽后由 `applyUi()` 写成内联值（夹取 200–520px）。≤820px 变 `min(84vw, 320px)` 浮层 |
 | `--measure-override` | 无（缺省） | **正文宽度拖拽**的结果，内联写在 `:root` 上；缺省时正文走 `--measure` 预设。窄屏 / 触摸设备上被 `app.css` 强制 `unset`，退回默认版式 |
-| `--outline-w` | 232px | 大纲面板。≤1080px 整个隐藏 |
+| `--outline-w` | 232px | 大纲面板（常驻列）。≤1080px 变 `min(84vw, 320px)` 抽屉，不占正文宽度 |
 | `--tabbar-h` | 40px | 标签栏高度。**侧栏头部也是它**（`height: var(--tabbar-h)`），两条底边线连成一条 |
 | `--statusbar-h` | 30px | **底行两条底栏共用的高度**：`.statusbar` 与侧栏脚注 `.sidebar__foot`。两条底边线靠它连成一条（顶行靠 `--tabbar-h`，同一个原则的上下镜像）。内容多时**按底栏自身宽度**分档隐藏信息项（`@container statusbar`，见 §Responsive · 状态栏降级），按钮一颗都不许被裁 |
 | `--titlebar-inset` | 148px | **仅桌面端**：为 Windows/Linux 压右上角的原生窗口按钮留的宽度。见下 |
@@ -1142,8 +1143,8 @@ tokens.css  →  base.css  →  prose.css  →  editor.css  →  app.css
 | z-index | 层 | 出处 |
 | --- | --- | --- |
 | 40 | 工作区（笔记本）下拉 | `.workspace__menu` |
-| 55 | 移动端侧栏的遮罩 | `.scrim--menu`（`≤820px` 才 `display: block`） |
-| 58 | 移动端侧栏抽屉本身 | `.sidebar`（在 `≤820px` 内） |
+| 55 | 抽屉的遮罩（侧栏、大纲共用一个） | `.scrim--menu`（`≤820px` 开侧栏抽屉、`≤1080px` 开大纲抽屉时才 `display: block`） |
+| 58 | 抽屉本身 | `.sidebar`（在 `≤820px` 内）、`.outline`（在 `≤1080px` 内） |
 | 60 | **模态层**：命令面板 + 所有对话框 | `.overlay-root` |
 | 70 | 拖放遮罩 | `.app.is-dropping::after` |
 | 80 | 进行中药丸 / 右键菜单 | `.busy` / `.menu`（**两处同值，是既成事实**） |
@@ -1359,7 +1360,7 @@ hover：--paper-3 底 + --ink 字 + 图标转 --accent
 | --- | --- | --- |
 | 遮罩 | `.scrim` | `color-mix(paper-4 30%, rgb(20 16 12 / .32))` + `backdrop-filter: blur(3px) saturate(.9)` + `fade 120ms` |
 | 菜单遮罩 | `.scrim--menu` | 更轻：`rgb(20 16 12 / .28)` + `blur(2px)`，`z-index: 55`，`display: none`，靠 `.app.is-sidebar-open` 打开 |
-| 移动端抽屉遮罩 | `.scrim--menu.scrim--drawer` | 同一条遮罩，但 `top: var(--tabbar-h)`：让开顶行，头部与它的按钮保持可用（点它就能把抽屉收回去） |
+| 抽屉遮罩 | `.scrim--menu.scrim--drawer` | 同一条遮罩，但让开抽屉开关所在的那一行，再点一下开关就能收回去：侧栏抽屉让开顶行（`top: var(--tabbar-h)`），大纲抽屉再让开底栏（`bottom: var(--statusbar-h)`，靠 `.app.is-outline-open` 打开） |
 | 对话框 | `.dialog` | `--paper-2` 底 + `--rule-strong` 边 + `--radius` + `--shadow-3`；宽 `min(560px, 100vw - 32px)`、高 `min(82vh, 760px)`；`pop 220ms` |
 | 宽对话框 | `.dialog--wide` | 760px（收件箱、历史） |
 | 设置对话框 | `.dialog--settings` | 900px |
@@ -1646,7 +1647,7 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 
 | 断点 | 出处 | 变化 |
 | --- | --- | --- |
-| `≤1080px` | `app.css` | `.outline` 整个隐藏（`display: none`） |
+| `≤1080px` | `app.css` | `.outline` 变 `position: fixed` 抽屉，从右边滑出，夹在顶行与底栏之间（`min(84vw, 320px)` + `--shadow-3` + `translateX`，`z-index: 58`）；`.app.is-outline-open` 显示 `.scrim--drawer`。JS 用同一条线（`lib/mobile.ts` 的 `OUTLINE_DRAWER_QUERY`） |
 | `≤900px` | `clip.css` | 剪藏页两栏改上下堆叠，分隔线从「预览栏的右边」挪成「它的下边」 |
 | `≤820px` | `app.css` | `.app` 变两列（`[头部][标签栏]` / `[编辑器+状态栏]` 两行）；`.sidebar` 变 `position: fixed` 抽屉，从**顶行下面**（`top: var(--tabbar-h)`）滑出（`min(84vw, 320px)` + `--shadow-3` + `translateX`，`z-index: 58`，`display: flex` 保留动画）；`.sidebar__head` 宽 `auto` 且 `max-width: 46vw`（窄屏不挤掉标签栏）；`.sidebar__resizer` `display: none`；`.scrim--drawer` 让开顶行；`.app.is-sidebar-open` 显示 `.scrim--menu` |
 | `≤720px` | `app.css` | `.settings` 变单列（左导轨转横向换行、`small` 说明隐藏）；`.setting` 长控件改上下堆叠 |
@@ -1660,7 +1661,8 @@ live preview 会在「源码态 ↔ 渲染态」之间按块换形态，而两�
 
 - **列数减，不是把卡片压小**：`.cmd-grid` 用 `repeat(auto-fill, minmax(196px, 1fr))` 自动降列；`.shortcuts` 用 `minmax(250px, 1fr)`。
 - **侧栏**：`>820px` 是常驻列。**收起 = 只收起左栏本身**：顶行（头部 + 标签栏）完全不动，`.sidebar` 身体 `display: none`，编辑器与状态栏绕到头部下面占满整宽。头部宽度恒为 `var(--sidebar-w)`，所以标签栏不会跳。之所以不是整条滑出去：那样会把「把侧栏叫回来」的按钮一起带走（`Ctrl/⌘+\` 与命令面板是看不见的退路）。`≤820px` 是抽屉 + 遮罩：从顶行下面滑出，头部留在上面始终可用。
-- **大纲**：`≤1080px` 直接隐藏（内容不重要到值得占掉正文宽度）。
+- **大纲**：`>1080px` 是常驻列；`≤1080px` 是抽屉 + 遮罩，浮在正文右侧，不占正文宽度。点条目、`Esc`、点外面、再点一次大纲按钮都收起。抽屉的开合是会话级状态，不写回 `ui.outlineOpen`；拉宽后作废，再拉窄不会自己弹出来。与侧栏抽屉同时只开一个。
+- **画布小地图**：`≤820px` 不显示（会占掉半个画布、压在卡片上），缩放按钮保留。
 - **对话框**：宽度一律 `min(Npx, calc(100vw - 32px))`，**永远不横向溢出**。
 - **命令面板**：`min(620px, calc(100vw - 32px))`，高 `min(66vh, 640px)`。位置**顶部锚定**在上边距 `max(24px, 17vh)`（17vh + 66vh = 83vh，底部永不越界），不随结果条数居中浮动 —— 居中会让输入框在打字时上下跑。
 - **正文**：`--measure` 由用户控制，窄屏时 `100%` 生效（`46rem` 在 360px 屏上是溢出宽度，但正文容器不会被撑破，因为 `.prose` 有 `overflow-wrap: break-word`）。

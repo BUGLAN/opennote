@@ -82,7 +82,7 @@ import { copyPathToClipboard, noteAbsolutePath } from "./lib/notePath";
 import { notify } from "./lib/toast";
 import { useUpdateController } from "./lib/update";
 import { cn } from "./lib/utils";
-import { noteViewMode, useIsMobile, useIsNarrow } from "./lib/mobile";
+import { noteViewMode, useIsMobile, useIsNarrow, useIsOutlineDrawer } from "./lib/mobile";
 /* GitHub 仓库笔记本（网页版）：导入 → 本地编辑 → 双向同步。模块注释见各自文件头。 */
 import { createGithubApi, type GithubApi } from "./lib/github/api";
 import {
@@ -111,7 +111,7 @@ import { InboxPanel } from "./components/InboxPanel";
 import { ConflictDialogHost, installImportConflictDialog, uninstallImportConflictDialog } from "./components/ConflictDialog";
 import { DialogHost, MenuHost, Toasts, openMenu } from "./components/Overlays";
 import { Outline } from "./components/Outline";
-import { ReadingView } from "./components/ReadingView";
+import { ReadingView, scrollReadingToLine } from "./components/ReadingView";
 import { Sidebar, currentFolderId, focusSidebarSearch, revealTag, type Scope } from "./components/Sidebar";
 import { SidebarResizer } from "./components/SidebarResizer";
 import { StatusBar } from "./components/StatusBar";
@@ -233,16 +233,31 @@ export default function App(): ReactNode {
    * 窄屏的侧栏是抽屉：开合是**会话级**状态，首次进入恒为收起 —— 不读也不写 `ui.sidebarOpen`
    * （那是桌面端落盘的偏好，默认展开；手机上照搬就是一进来抽屉盖住正文）。
    * 用户本次手动展开后保持展开，直到点遮罩 / 收起按钮，或从抽屉里打开了笔记。
+   *
+   * 大纲同理，只是线在 1080px：抽屉的开合不写回 `ui.outlineOpen`。两个抽屉共用一个状态，
+   * 手机上打开一个就收起另一个。
    */
   const narrow = useIsNarrow();
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const sidebarOpen = narrow ? drawerOpen : ui.sidebarOpen;
+  const outlineNarrow = useIsOutlineDrawer();
+  const [drawer, setDrawer] = useState<"sidebar" | "outline" | null>(null);
+  const sidebarOpen = narrow ? drawer === "sidebar" : ui.sidebarOpen;
   const setSidebarOpen = (open: boolean) => {
-    if (narrow) setDrawerOpen(open);
+    if (narrow) setDrawer(open ? "sidebar" : null);
     else patchUi({ sidebarOpen: open });
   };
+  const outlineOpen = outlineNarrow ? drawer === "outline" : ui.outlineOpen;
+  const setOutlineOpen = (open: boolean) => {
+    if (outlineNarrow) setDrawer(open ? "outline" : null);
+    else patchUi({ outlineOpen: open });
+  };
+  // 拉宽后大纲回到右侧那一列，抽屉就此作废：再拉窄时不该自己弹出来盖住正文。
+  useEffect(() => {
+    if (!outlineNarrow) setDrawer((current) => (current === "outline" ? null : current));
+  }, [outlineNarrow]);
   /** 给 Sidebar 的 ui：只把 `sidebarOpen` 换成生效值（窄屏是抽屉状态）。 */
   const sidebarUi = useMemo(() => (ui.sidebarOpen === sidebarOpen ? ui : { ...ui, sidebarOpen }), [ui, sidebarOpen]);
+  /** 给 StatusBar 的 ui：大纲按钮亮不亮看生效值。 */
+  const statusBarUi = useMemo(() => (ui.outlineOpen === outlineOpen ? ui : { ...ui, outlineOpen }), [ui, outlineOpen]);
   const [mobileEditing, setMobileEditing] = useState<ReadonlySet<Id>>(() => new Set());
   const markMobileEditing = (id: Id, editing: boolean) =>
     setMobileEditing((prev) => {
@@ -1241,7 +1256,9 @@ export default function App(): ReactNode {
     if (!view) return;
     const pos = view.state.doc.line(Math.min(Math.max(1, line), view.state.doc.lines)).from;
     view.dispatch({ selection: { anchor: pos }, effects: EditorView.scrollIntoView(pos, { y: "center" }) });
-    view.focus();
+    // 阅读视图盖着时编辑器是隐藏的，看得见的是上面那篇渲染好的文章。
+    if (showReading) scrollReadingToLine(line);
+    else view.focus();
   };
 
   const exportNote = async (kind: "md" | "md-inline" | "html") => {
@@ -1314,7 +1331,7 @@ export default function App(): ReactNode {
         },
         cycleTab,
         toggleSidebar: () => setSidebarOpen(!sidebarOpen),
-        toggleOutline: () => patchUi({ outlineOpen: !ui.outlineOpen }),
+        toggleOutline: () => setOutlineOpen(!outlineOpen),
         toggleAppearance,
         toggleTypewriter: () => patchUi({ typewriter: !ui.typewriter }),
         toggleFocus: () => patchUi({ focus: !ui.focus }),
@@ -1381,7 +1398,7 @@ export default function App(): ReactNode {
         notify: (message) => notify(message),
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [activeId, activeNote, scope, hasWorkspace, sidebarOpen, narrow, ui.outlineOpen, ui.typewriter, ui.focus, ui.showWordCount, entries],
+    [activeId, activeNote, scope, hasWorkspace, sidebarOpen, narrow, outlineOpen, outlineNarrow, ui.typewriter, ui.focus, ui.showWordCount, entries],
   );
 
   const commandsRef = useRef(commands);
@@ -1407,6 +1424,7 @@ export default function App(): ReactNode {
         setShortcutsOpen(false);
         setHistoryOpen(false);
         setSwitcherOpen(false);
+        setDrawer((current) => (current === "outline" ? null : current));
       }
     };
     window.addEventListener("keydown", onKey);
@@ -1475,6 +1493,7 @@ export default function App(): ReactNode {
         isMobile && "app--touch",
         dropping && "is-dropping",
         sidebarOpen && "is-sidebar-open",
+        outlineOpen && "is-outline-open",
       )}
     >
       <StoragePersistenceNotice workspace={library.workspace} />
@@ -1493,15 +1512,15 @@ export default function App(): ReactNode {
         onOpenNote={(id) => {
           openNote(id);
           // 抽屉里点开笔记 = 要读它：收起抽屉，正文立刻露出来。
-          if (narrow) setDrawerOpen(false);
+          if (narrow) setDrawer(null);
         }}
         onNewNote={(folderId) => {
           newNote(folderId);
-          if (narrow) setDrawerOpen(false);
+          if (narrow) setDrawer(null);
         }}
         onNewCanvas={(folderId) => {
           newCanvas(folderId);
-          if (narrow) setDrawerOpen(false);
+          if (narrow) setDrawer(null);
         }}
         onNewFolder={(parentId) => void newFolder(parentId)}
         onToggleSidebar={() => setSidebarOpen(!sidebarOpen)}
@@ -1518,13 +1537,13 @@ export default function App(): ReactNode {
         onUpdateAction={update.act}
       />
 
-      {/* 移动端抽屉的遮罩：`scrim--drawer` 让它让开顶行（头部一直可用）。
-          桌面端这条按钮被 `display: none` 关着，只有 ≤820px 打开抽屉时才显形。 */}
+      {/* 抽屉的遮罩：`scrim--drawer` 让它让开顶行（头部一直可用）。平时被 `display: none` 关着，
+          只有 ≤820px 打开侧栏抽屉、≤1080px 打开大纲抽屉时才显形。 */}
       <button
         type="button"
         className="scrim--menu scrim--drawer"
-        aria-label="收起侧栏"
-        onClick={() => setSidebarOpen(false)}
+        aria-label={drawer === "outline" ? "收起大纲" : "收起侧栏"}
+        onClick={() => setDrawer(null)}
       />
 
       {/* 侧栏宽度的拖拽把手。它是 `.app` 栅格里的**独立一列**（0 宽，骑在侧栏右边框上），
@@ -1768,12 +1787,15 @@ export default function App(): ReactNode {
           workspaceId={activeWorkspaceId}
           canvas={canvasStats}
           htmlPage={activeIsHtml}
-          settings={ui}
+          settings={statusBarUi}
           locationLabel={locationLabel}
           snapshotCount={snapshots.length}
           storageLabel={library.workspace ? storageLabel(library.workspace) : "未打开笔记本"}
           stats={library.stats}
-          onToggle={(key) => patchUi({ [key]: !ui[key] } as Partial<UiSettings>)}
+          onToggle={(key) => {
+            if (key === "outlineOpen") setOutlineOpen(!outlineOpen);
+            else patchUi({ [key]: !ui[key] } as Partial<UiSettings>);
+          }}
           onToggleAppearance={toggleAppearance}
           onOpenHistory={() => setHistoryOpen(true)}
           onOpenSettings={() => setSettingsOpen(true)}
@@ -1814,9 +1836,13 @@ export default function App(): ReactNode {
 
       <CursorOutline
         headings={headings}
-        open={ui.outlineOpen}
-        onJump={jumpToHeading}
-        onClose={() => patchUi({ outlineOpen: false })}
+        open={outlineOpen}
+        onJump={(line) => {
+          jumpToHeading(line);
+          // 抽屉里点条目 = 要去读那一节：收起抽屉，正文立刻露出来。
+          if (outlineNarrow) setDrawer(null);
+        }}
+        onClose={() => setOutlineOpen(false)}
       />
 
       {/* 浮层统一套 Presence：关掉时多留 120ms 放退场动画（见 components/presence.tsx）。 */}

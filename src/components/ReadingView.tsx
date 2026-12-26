@@ -11,6 +11,11 @@ import { renderMermaid } from "../editor/mermaid";
 import { openRenderedLink } from "./renderedLinks";
 import type { Note } from "../data/types";
 
+/** 滚到第 `line` 行的标题（与编辑器里跳转一样停在中间）。 */
+export function scrollReadingToLine(line: number): void {
+  document.querySelector(`.reading [data-line="${line}"]`)?.scrollIntoView({ block: "center" });
+}
+
 /**
  * 只读锁的**阅读视图**（0.4.0 用户反馈）：锁定的笔记不该停在 Typora 式的编辑器里 ——
  * 那样的「活着的光标 + 行内标记符号」没法心流地读。锁上 = 整篇渲染成干净的文章排版
@@ -26,7 +31,10 @@ import type { Note } from "../data/types";
 export function ReadingView({ note }: { note: Note }): ReactNode {
   const ref = useRef<HTMLElement | null>(null);
   const { theme, appearance } = useUi();
-  const html = useMemo(() => renderReadingMarkdown(splitFrontMatter(note.content).body), [note.content]);
+  const html = useMemo(() => {
+    const { body, bodyLineOffset } = splitFrontMatter(note.content);
+    return renderReadingMarkdown(body, bodyLineOffset);
+  }, [note.content]);
 
   useEffect(() => {
     const host = ref.current;

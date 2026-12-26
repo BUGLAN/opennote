@@ -482,6 +482,7 @@
   /* 正文宽度拖拽条是纯交互外壳，不该印到纸上（同 .sidebar__resizer）。 */
   .content-resize,
   .outline,
+  .scrim--drawer,
   .tabbar,
   .statusbar,
   .overlay-root,
