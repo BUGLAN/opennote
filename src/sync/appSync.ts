@@ -534,7 +534,15 @@ async function attachCurrentInner(): Promise<AttachResult> {
      * 下一轮**从第 1 篇重新拉**，永远同步不完（实测：拉到 65 篇被中断，账本目录都不存在）。
      * 这里每 2 秒落一次盘，让「已经拉下来的那些」算数。
      */
-    onProgress: () => heartbeat(),
+    onProgress: (progress) => {
+      // 每轮开头都会报一次 0/N：那时账本还没有任何新内容。
+      if (progress.done > 0) heartbeat();
+    },
+    // 推送之前先把「要发的是哪一版」写到盘上（`pendingPush.ts`）；走同一条写盘队列。
+    persistLedger: () => {
+      lastLedgerWriteAt = Date.now();
+      return ledgerWrites.persist(ledger);
+    },
     // 实时状态（含进度）进 store —— 对话框与状态栏都从这里读。
     // 与绑定层同一个出口：401 / 账号停用还要落到账号状态上（设置页据此切到「重新登录」）。
     onStatus: (status) => onBindingStatus(status),

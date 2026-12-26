@@ -43,6 +43,7 @@ import type { FileSystemBackend } from "../fs/types";
 import type { ConflictKind } from "./conflicts";
 import { assertSafeLocalMetaPayload } from "./boundary";
 import type { CryptoMode } from "../../shared/contract";
+import type { PendingPush } from "./pendingPush";
 
 /** 账本文件（`.opennote/sync.json`）。与 `.opennote/github.json`（旧的手动通道）**互相独立，绝不合并**。 */
 export const SYNC_META_FILE = joinPath(META_DIR, "sync.json");
@@ -107,6 +108,8 @@ export interface SyncLedger {
   bids: Record<string, number>;
   /** `path → 同步事实`。 */
   files: Record<string, SyncLedgerFile>;
+  /** `path → 已经发出去、还没确认的推送`（见 `pendingPush.ts`）；没有时整个字段不存在。 */
+  pendingPushes?: Record<string, PendingPush>;
 }
 
 export interface CreateLedgerInput {
@@ -191,6 +194,7 @@ export async function readSyncLedger(target: FileSystemBackend): Promise<SyncLed
       nextBid: typeof parsed.nextBid === "number" && parsed.nextBid > 0 ? parsed.nextBid : 1,
       bids: parsed.bids as Record<string, number>,
       files: parsed.files as Record<string, SyncLedgerFile>,
+      ...(parsed.pendingPushes === undefined ? {} : { pendingPushes: parsed.pendingPushes }),
     };
   } catch (error) {
     console.warn("[opennote] 同步账本不是合法 JSON，按「还没开始同步」处理", error);

@@ -125,4 +125,35 @@ describe("账本单写队列", () => {
     expect(seen).toEqual(["v1"]);
     expect(queue.stats()).toEqual({ requested: 1, written: 1, coalesced: 0, failed: 0 });
   });
+
+  it("persist 等到自己那一版写完；写失败就 reject，下一版照常", async () => {
+    let fail = true;
+    const queue = createLedgerWriteQueue(async () => {
+      if (fail) throw new Error("磁盘满了");
+    });
+    await expect(queue.persist(newLedger("v1"))).rejects.toThrow("磁盘满了");
+    fail = false;
+    await expect(queue.persist(newLedger("v2"))).resolves.toBeUndefined();
+  });
+
+  it("persist 不会被更早那一次写盘提前放行", async () => {
+    const gate = deferred();
+    const seen: string[] = [];
+    const queue = createLedgerWriteQueue(async (ledger) => {
+      if (seen.length === 0) await gate.promise;
+      seen.push(ledger.remote.notebookId);
+    });
+    queue.enqueue(newLedger("v1"));
+    await Promise.resolve();
+    const persisted = queue.persist(newLedger("v2"));
+    gate.resolve();
+    await persisted;
+    expect(seen).toEqual(["v1", "v2"]);
+  });
+
+  it("封口之后 persist 直接 reject：旧会话不能当作写下去了", async () => {
+    const queue = createLedgerWriteQueue(async () => undefined);
+    await queue.seal();
+    await expect(queue.persist(newLedger("v1"))).rejects.toThrow("已经关闭");
+  });
 });

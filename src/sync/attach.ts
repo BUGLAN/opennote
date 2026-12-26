@@ -37,7 +37,7 @@ import { createSyncStream, type EventStreamLike } from "./stream";
 import { createBackendSyncFiles } from "./backendFiles";
 import { createIgnoreRules, shouldSkipEntry, type IgnoreRules } from "./ignore";
 import { getDeviceId } from "./device";
-import type { SyncLedger } from "./state";
+import { writeSyncLedger, type SyncLedger } from "./state";
 import type { HashCache } from "./hashCache";
 import type { CursorStore } from "./cursor";
 
@@ -121,6 +121,11 @@ export interface AttachWorkspaceSyncOptions {
   onSynced?: (result: SyncOnceResult) => void;
   /** 实时状态（含 syncing 阶段的逐文件进度）。不接的话 UI 看到的永远是接上那一刻的快照。 */
   onStatus?: (status: import("./runner").SyncStatus) => void;
+  /**
+   * 推送之前把账本立刻落盘（写不进去要 reject）。默认直接写 `backend`；
+   * 另有写盘队列的调用方（`appSync.ts`）要传自己的，免得两条写盘链互相覆盖。
+   */
+  persistLedger?: () => Promise<void>;
   /** 同步进行中的逐文件进度（状态对象里也带；二者选一即可，这里全透传）。 */
   onProgress?: (progress: { done: number; total: number }) => void;
   now?: () => number;
@@ -240,6 +245,7 @@ export async function attachWorkspaceSync(options: AttachWorkspaceSyncOptions): 
     ...(options.onStatus === undefined ? {} : { onStatus: options.onStatus }),
     ...(options.onApplied === undefined ? {} : { onApplied: options.onApplied }),
     ...(options.onProgress === undefined ? {} : { onProgress: options.onProgress }),
+    persistLedger: options.persistLedger ?? (() => writeSyncLedger(options.backend, options.ledger)),
     ...(options.now === undefined ? {} : { now: options.now }),
     ...(options.log === undefined ? {} : { log: options.log }),
   });

@@ -36,6 +36,7 @@ import { createPathMapSync, type PathMapSync } from "./pathMap";
 import { createIgnoreRules, type IgnoreRuleError, type IgnoreRules } from "./ignore";
 import { createSyncRunner, type SyncProgress, type SyncRunner, type SyncStatus } from "./runner";
 import type { SyncProvider } from "./provider-types";
+import { pendingPushPaths } from "./pendingPush";
 import type { SyncLedger } from "./state";
 import type { WorkspaceSyncConfig } from "../data/workspaces";
 import type { HashCache } from "./hashCache";
@@ -92,6 +93,10 @@ export interface SyncSessionOptions {
   cursorKey?: string;
   onStatus?: (status: SyncStatus) => void;
   onApplied?: (paths: string[]) => void;
+  /** 一轮之中每完成一个文件回调一次（账本心跳落盘的挂点；界面用的进度在 `onStatus` 里）。 */
+  onProgress?: (progress: SyncProgress) => void;
+  /** 推送之前把账本立刻落盘（见 `SyncOnceInput.persistLedger`）。 */
+  persistLedger?: () => Promise<void>;
   /** 每一轮成功都回调（含纯推送）—— 账本落盘的挂点，见 runner 的说明。 */
   onSynced?: (result: SyncOnceResult) => void;
   now?: () => number;
@@ -135,7 +140,8 @@ export const QUOTA_RETRY_MS = 5 * 60 * 1000;
 
 /** 账本里记着的全部路径 —— 引擎靠它把远端 did 翻回本机路径（见模块头 ①）。 */
 export function knownPathsOf(ledger: SyncLedger): string[] {
-  return Object.keys(ledger.files);
+  // 第一次推送就没等到响应的新文件还不在 `files` 里，但远端可能已经有了：也算认识。
+  return Array.from(new Set([...Object.keys(ledger.files), ...pendingPushPaths(ledger)]));
 }
 
 export function createSyncSession(options: SyncSessionOptions): SyncSession {
@@ -263,7 +269,11 @@ export function createSyncSession(options: SyncSessionOptions): SyncSession {
         provider: options.provider,
         ledger: options.ledger,
         deps,
-        onProgress: (progress) => reportProgress?.(progress),
+        onProgress: (progress) => {
+          reportProgress?.(progress);
+          options.onProgress?.(progress);
+        },
+        ...(options.persistLedger === undefined ? {} : { persistLedger: options.persistLedger }),
         ...(options.maxFiles === undefined ? {} : { maxFiles: options.maxFiles }),
         ...(options.concurrency === undefined ? {} : { concurrency: options.concurrency }),
         ...(options.now === undefined ? {} : { now: options.now }),

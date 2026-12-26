@@ -35,6 +35,13 @@ export interface LedgerWriteQueueOptions {
 export interface LedgerWriteQueue {
   /** 请求落盘；同一时刻最多一个写入在途，期间的新请求只保留最新账本。 */
   enqueue(ledger: SyncLedger): void;
+  /**
+   * 落盘并等到**这一版**真的写完；写失败、或队列已经封口（笔记本切走了）就 reject。
+   *
+   * 给「不落盘就不能往下走」的那一步用（推送之前，见 `pendingPush.ts`）；
+   * 失败同时照常走 `onError`。
+   */
+  persist(ledger: SyncLedger): Promise<void>;
   /** 等待当前及之前排队的写盘全部结束。失败已通过 `onError` 报告，不会 reject。 */
   flush(): Promise<void>;
   /**
@@ -62,6 +69,7 @@ export function createLedgerWriteQueue(
   let completed = 0;
   let worker: Promise<void> | null = null;
   let sealed = false;
+  let waiters: { version: number; resolve: () => void; reject: (error: unknown) => void }[] = [];
   const counters: LedgerWriteStats = { requested: 0, written: 0, coalesced: 0, failed: 0 };
 
   const reportError = (error: unknown): void => {
@@ -83,6 +91,16 @@ export function createLedgerWriteQueue(
 
   const snapshotStats = (): LedgerWriteStats => ({ ...counters });
 
+  /** 写完（或写失败）了第 `version` 版：叫醒在等它、以及在等更早版本的 `persist()`。 */
+  const settleWaiters = (version: number, failure: { error: unknown } | null): void => {
+    const due = waiters.filter((waiter) => waiter.version <= version);
+    waiters = waiters.filter((waiter) => waiter.version > version);
+    for (const waiter of due) {
+      if (failure === null) waiter.resolve();
+      else waiter.reject(failure.error);
+    }
+  };
+
   const startWorker = (): void => {
     if (worker !== null) return;
     // 放进微任务再开始，确保 `worker` 先赋值：即使 `write` 同步触发新的
@@ -96,14 +114,17 @@ export function createLedgerWriteQueue(
             completed = version;
             break;
           }
+          let failure: { error: unknown } | null = null;
           try {
             await write(ledger);
             counters.written += 1;
           } catch (error) {
             counters.failed += 1;
+            failure = { error };
             reportError(error);
           } finally {
             completed = version;
+            settleWaiters(version, failure);
           }
         }
       } finally {
@@ -119,18 +140,27 @@ export function createLedgerWriteQueue(
     while (worker !== null) await worker;
   };
 
+  const enqueue = (ledger: SyncLedger): void => {
+    if (sealed) return;
+    latest = ledger;
+    requested += 1;
+    counters.requested += 1;
+    if (worker !== null) {
+      counters.coalesced += 1;
+      reportCoalesced();
+      return;
+    }
+    startWorker();
+  };
+
   return {
-    enqueue(ledger: SyncLedger): void {
-      if (sealed) return;
-      latest = ledger;
-      requested += 1;
-      counters.requested += 1;
-      if (worker !== null) {
-        counters.coalesced += 1;
-        reportCoalesced();
-        return;
-      }
-      startWorker();
+    enqueue,
+
+    persist(ledger: SyncLedger): Promise<void> {
+      if (sealed) return Promise.reject(new Error("这个笔记本已经关闭，账本不再写入"));
+      enqueue(ledger);
+      const version = requested;
+      return new Promise((resolve, reject) => waiters.push({ version, resolve, reject }));
     },
 
     flush,

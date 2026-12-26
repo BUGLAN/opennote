@@ -34,6 +34,14 @@ import { assertSafeRelative } from "../fs/paths";
 import { applyTruncationGuard, assertDeletionBudget, planPull, planPush, type BaselineLike, type PullPlan } from "./diff";
 import type { ConflictKind } from "./conflicts";
 import { isSameUpToFormatting } from "./textDiff";
+import {
+  clearPendingPush,
+  confirmPendingPush,
+  forgetPendingPush,
+  isOwnPendingPush,
+  notePendingPush,
+  settlePendingPushes,
+} from "./pendingPush";
 import type { SyncLedger } from "./state";
 import {
   SyncProviderError,
@@ -276,6 +284,13 @@ export interface SyncOnceInput {
    * 再传一次、换来同一个 413（一个 40 MB 的附件每次同步都重传一遍）。
    */
   skipPush?: (path: string, hash: string) => { reason: RejectedPush["reason"]; message: string } | null;
+  /**
+   * 把账本**立刻**落盘，写完才 resolve；写不进去就 reject（这一轮随之中止，一个字节都不推）。
+   *
+   * 引擎在发推送请求之前调一次：要发的是哪一版必须先记到盘上，见 `pendingPush.ts`。
+   * 不给 = 调用方不落盘（纯内存的用例）。
+   */
+  persistLedger?: () => Promise<void>;
 }
 
 /** 扫描一次本地工作区；忽略过滤与 `listLocal` 的契约一致。 */
@@ -475,6 +490,14 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
   if (rejectedPaths.length > 0) log("tree", { rejectedPaths: rejectedPaths.length });
   const remoteTree = { truncated: tree.truncated, entries: remoteEntries };
   const treeEntryByPath = new Map(remoteTree.entries.map((entry) => [entry.path, entry]));
+
+  // 上一轮推成功了但没等到确认的，先按成功记账（见 `pendingPush.ts`）；必须在算任何计划之前。
+  const settledPushes = settlePendingPushes(ledger, treeEntryByPath, {
+    now: now(),
+    allocateBid: (path) => allocateBid(ledger, path),
+    ignored,
+  });
+  if (settledPushes.length > 0) log("push", { confirmedLate: settledPushes.length });
 
   /*
    * ★ 折叠碰撞是**落盘之前的硬闸门**，不是普通的“两边都改”。
@@ -882,25 +905,37 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
    */
   const concurrency = Math.max(1, Math.floor(input.concurrency ?? DEFAULT_SYNC_CONCURRENCY));
   const rejectedPushes: RejectedPush[] = [];
-  await runBounded([...pushAdded, ...pushModified], concurrency, async (file) => {
+  const pushItems: EngineLocalFile[] = [];
+  for (const file of [...pushAdded, ...pushModified]) {
     const skip = input.skipPush?.(file.path, file.hash) ?? null;
     if (skip !== null) {
       rejectedPushes.push({ path: file.path, hash: file.hash, ...skip });
       finishOne();
-      return;
+      continue;
     }
+    notePendingPush(ledger, file.path, file.hash);
+    pushItems.push(file);
+  }
+  // ★ 先落盘、再发请求：响应丢了 / 中途关窗时，下一次要靠它认出「远端那版就是自己推的」。
+  if (pushItems.length > 0) await input.persistLedger?.();
+  await runBounded(pushItems, concurrency, async (file) => {
     const did = deps.didOf(file.path);
-    const known = ledger.files[file.path];
     const bytes = await deps.readLocal(file.path);
+    // CAS 依据 = 上次同步时**远端**那一版；`null` 表示本地认为远端还没有这一条。
+    const put = (): ReturnType<SyncProvider["put"]> =>
+      provider.put({ did, bytes, hash: file.hash, baseHash: ledger.files[file.path]?.remoteHash ?? null });
     let result: Awaited<ReturnType<SyncProvider["put"]>>;
     try {
-      result = await provider.put({
-        did,
-        bytes,
-        hash: file.hash,
-        // CAS 依据 = 上次同步时**远端**那一版；`null` 表示本地认为远端还没有这一条。
-        baseHash: known?.remoteHash ?? null,
-      });
+      result = await put();
+      const current = "conflict" in result ? result.conflict.current : null;
+      if (current !== null && current.hash !== file.hash && isOwnPendingPush(ledger, file.path, current.hash)) {
+        // 409 撞上的是**自己**上一次推的（那次没等到响应）：以它为基准再推一次。
+        confirmPendingPush(ledger, file.path, current, { now: now(), allocateBid: (path) => allocateBid(ledger, path) });
+        notePendingPush(ledger, file.path, file.hash);
+        await input.persistLedger?.();
+        log("push", { path: file.path, confirmedLate: 1 });
+        result = await put();
+      }
     } catch (error) {
       /*
        * ★ 413（空间满了 / 单个文件太大）只是**这一条**上不去：记下来、接着推别的。
@@ -908,6 +943,7 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
        * 也永远推不上去，而状态栏只显示「同步出错了」。
        */
       if (error instanceof SyncProviderError && error.status === 413) {
+        forgetPendingPush(ledger, file.path, file.hash);
         rejectedPushes.push({
           path: file.path,
           hash: file.hash,
@@ -920,6 +956,8 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
       }
       throw error;
     }
+    // 走到这里就有了明确的答复（成功或冲突），不再是「没确认」。
+    clearPendingPush(ledger, file.path);
     if ("conflict" in result) {
       /*
        * 远端在我们列树之后前进了。**不重试、不强推**（§6.1 L2：两份都留着，让用户裁决）。
@@ -1014,8 +1052,15 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
    */
   await runBounded(pushDeletesToRun, concurrency, async (path) => {
     const did = deps.didOf(path);
-    const known = ledger.files[path];
-    const result = await provider.delete({ did, baseHash: known?.remoteHash ?? null });
+    const remove = (): ReturnType<SyncProvider["delete"]> =>
+      provider.delete({ did, baseHash: ledger.files[path]?.remoteHash ?? null });
+    let result = await remove();
+    const unconfirmed = "conflict" in result ? result.conflict.current : null;
+    if (unconfirmed !== null && isOwnPendingPush(ledger, path, unconfirmed.hash)) {
+      // 删之前最后一次推送其实成功了，只是没等到响应：以它为基准再删。
+      confirmPendingPush(ledger, path, unconfirmed, { now: now(), allocateBid: (item) => allocateBid(ledger, item) });
+      result = await remove();
+    }
     if ("conflict" in result) {
       /*
        * 本地删了、远端又改了 ⇒ **不删、不重试**，交给用户裁决。
@@ -1058,6 +1103,7 @@ async function syncOnceWithScan(input: SyncOnceInput, scan: LocalScan): Promise<
      * 「删除」的痕迹由远端墓碑承担（§6.4 规则 3），本地不需要再记一份。
      */
     delete ledger.files[path];
+    clearPendingPush(ledger, path);
     if (!("gone" in result)) {
       remoteDeleted += 1;
       remoteDeletedPaths.push(path);
