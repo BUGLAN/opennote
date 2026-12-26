@@ -44,9 +44,9 @@ describe("editorSettingsField", () => {
   it("never leaks the defaults over applied values", () => {
     let state = makeState();
     for (let i = 0; i < 5; i += 1) {
-      state = state.update({ effects: setEditorSettings.of({ imageMode: "inline", spellcheck: false }) }).state;
+      state = state.update({ effects: setEditorSettings.of({ imageMode: "inline", focus: true }) }).state;
     }
-    expect(state.field(editorSettingsField)).toMatchObject({ imageMode: "inline", spellcheck: false });
+    expect(state.field(editorSettingsField)).toMatchObject({ imageMode: "inline", focus: true });
     expect(state.field(editorSettingsField).theme).not.toBe(defaultEditorSettings.theme);
   });
 });

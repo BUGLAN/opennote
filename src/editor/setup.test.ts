@@ -7,7 +7,7 @@ import { defaultEditorSettings, editorSettingsField, setEditorSettings } from ".
 
 function hooks(overrides: Partial<EditorHooks> = {}): EditorHooks {
   return {
-    settings: { spellcheck: true },
+    settings: {},
     getTitles: () => [],
     getTags: () => [],
     readOnly: () => false,
@@ -70,11 +70,8 @@ describe("buildEditorExtensions", () => {
     expect(unlocked.facet(EditorState.readOnly)).toBe(false);
   });
 
-  it("始终关闭拼写检查，不受旧设置值影响", () => {
-    for (const spellcheck of [true, false]) {
-      const state = makeState({ settings: { spellcheck } });
-      const attributes = state.facet(EditorView.contentAttributes);
-      expect(attributes).toContainEqual(expect.objectContaining({ spellcheck: "false" }));
-    }
+  it("始终关闭拼写检查", () => {
+    const attributes = makeState().facet(EditorView.contentAttributes);
+    expect(attributes).toContainEqual(expect.objectContaining({ spellcheck: "false" }));
   });
 });

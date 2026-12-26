@@ -169,8 +169,6 @@ export interface UiSettings {
   lineHeight: number;
   typewriter: boolean;
   focus: boolean;
-  /** @deprecated 拼写检查已固定关闭；保留字段只为兼容旧设置。 */
-  spellcheck: boolean;
   /**
    * 光标所在行要不要露出 Markdown 标记（`# `、`**`、`> `、`` ` ``、链接的 `[..](..)`）。
    *
@@ -236,7 +234,6 @@ export interface UiSettings {
    * 星标（在搜索框下面展开星标笔记）、文件夹、标签。纯界面状态，只落 localStorage。
    */
   sidebarSections: SidebarSections;
-  lastNoteId: Id | null;
   /**
    * 「设置 · 文件 · 导入与接口」里的三项（设计稿 R1/R2/R8）。
    * 只影响本机应用的行为，绝不上传、绝不随笔记同步。
@@ -316,7 +313,6 @@ export const DEFAULT_UI: UiSettings = {
   lineHeight: 1.78,
   typewriter: false,
   focus: false,
-  spellcheck: true,
   // 默认不露标记：见 `UiSettings.showMarks` 的说明。
   showMarks: false,
   // 默认不紧凑断行：见 `UiSettings.compactWrap` 的说明（劈开英文词是有代价的观感取舍）。
@@ -339,7 +335,6 @@ export const DEFAULT_UI: UiSettings = {
   expandedTags: [],
   collapsedTags: [],
   sidebarSections: DEFAULT_SIDEBAR_SECTIONS,
-  lastNoteId: null,
   // 0.3.0（00 号 §6.14㉕）默认「先进入收件箱」：外部导入先落 `.opennote/inbox/`，
   // 由用户在收件箱里确认落点后再入库。这样任何外部客户端都不可能静默写进笔记库。
   // 改成直接入库仍可（设置 · 文件 · 导入与接口 → R1）。

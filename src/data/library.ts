@@ -2536,7 +2536,6 @@ export async function restoreNote(id: Id): Promise<void> {
       patchUi({
         tabs: ui.tabs.map((tab) => (tab === id ? nextPath : tab)),
         activeId: ui.activeId === id ? nextPath : ui.activeId,
-        lastNoteId: ui.lastNoteId === id ? nextPath : ui.lastNoteId,
       });
     }
   } catch (error) {
@@ -3080,7 +3079,6 @@ function remapIds(oldId: Id, newId: Id, options: { prefix?: boolean } = {}): voi
   const ui = getUi();
   const patch: Record<string, unknown> = {};
   if (ui.activeId) patch.activeId = replace(ui.activeId);
-  if (ui.lastNoteId) patch.lastNoteId = replace(ui.lastNoteId);
   if (ui.tabs.some((tab) => replace(tab) !== tab)) patch.tabs = ui.tabs.map(replace);
   if (Object.keys(patch).length) patchUi(patch as never);
   meta = {
@@ -3146,7 +3144,7 @@ export function openNote(id: Id, options: { activate?: boolean } = {}): void {
     patchUi({ tabs });
     return;
   }
-  patchUi({ tabs, activeId: id, lastNoteId: id });
+  patchUi({ tabs, activeId: id });
   touchNoteOpened(id);
 }
 
