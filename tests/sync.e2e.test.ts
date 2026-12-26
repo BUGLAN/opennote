@@ -59,6 +59,7 @@ import { NotebookStore } from "../server/src/notebooks";
 import { createSyncLedger, readSyncLedger, writeSyncLedger } from "../src/sync/state";
 import { createPairingKeys, createVault, openFromPeer, openVault, pairingSecrets, sealForPeer } from "../src/sync/vault";
 import { createSyncSession } from "../src/sync/session";
+import type { CursorStore } from "../src/sync/cursor";
 import { createOpenNoteProvider } from "../src/sync/providers/opennote";
 import { deriveNotebookKey } from "../src/sync/accountKey";
 import { derivePathMapKey } from "../src/sync/crypto";
@@ -217,7 +218,7 @@ interface World {
   /** 服务端的账号存储：用来直接建号（等价于管理员发邀请、对方接受）。 */
   accounts: AccountStore;
   /** 按需建一台设备（临时目录在 afterAll 统一清理）。 */
-  device(options: { cryptoMode: "none" | "user-key"; notebookKey?: Uint8Array; pathMapKey?: Uint8Array; authToken: string; notebookId: string; gitignoreText?: string }): Promise<DeviceHandle>;
+  device(options: { cryptoMode: "none" | "user-key"; notebookKey?: Uint8Array; pathMapKey?: Uint8Array; authToken: string; notebookId: string; gitignoreText?: string; cursorStore?: CursorStore }): Promise<DeviceHandle>;
   cleanup: () => Promise<void>;
 }
 
@@ -241,7 +242,7 @@ async function makeWorld(): Promise<World> {
     if (code !== 0) throw new Error(`setup-couch-user 失败(exit ${code}):${errLines.join(" / ")}`);
   }
 
-  const device: World["device"] = async ({ cryptoMode, notebookKey, pathMapKey, authToken, notebookId, gitignoreText }) => {
+  const device: World["device"] = async ({ cryptoMode, notebookKey, pathMapKey, authToken, notebookId, gitignoreText, cursorStore }) => {
     const root = await mkdtemp(join(tmpdir(), "opennote-sync-e2e-"));
     tempRoots.push(root);
     const ledger = createSyncLedger({
@@ -283,6 +284,7 @@ async function makeWorld(): Promise<World> {
       ...(notebookKey === undefined ? {} : { notebookKey }),
       ...(pathMapKey === undefined ? {} : { pathMapKey }),
       ...(gitignoreText === undefined ? {} : { gitignoreText }),
+      ...(cursorStore === undefined ? {} : { cursorStore }),
     });
     return { root, disk, ledger, session };
   };
@@ -511,6 +513,42 @@ describe("明文模式：两台真实设备经真实 HTTP 互相同步", () => {
     const r = await syncAndPersist(a);
     expect(r.pulled).toBe(1);
     expect(await a.disk.read("notes/doc.md")).toBe("v2 · 设备 B 改");
+  });
+
+  it("游标过期 → 服务端要求重新同步，B 走全树比对拿到新版本，并换上新游标", async () => {
+    const account = await registerAccount(world.base);
+    const notebookId = await createNotebook(world.base, account.authToken, "明文-游标过期", "none");
+    const a = await world.device({ cryptoMode: "none", authToken: account.authToken, notebookId });
+    await a.disk.write("notes/doc.md", "v1");
+    await syncAndPersist(a);
+
+    let cursor: string | null = null;
+    const cursorStore: CursorStore = {
+      load: () => cursor,
+      save: (_key, value) => {
+        cursor = value;
+      },
+      clear: () => {
+        cursor = null;
+      },
+    };
+    const b = await world.device({ cryptoMode: "none", authToken: account.authToken, notebookId, cursorStore });
+    await syncAndPersist(b);
+    expect(cursor).not.toBeNull();
+
+    await a.disk.write("notes/doc.md", "v2 · 设备 A 改");
+    await syncAndPersist(a);
+    cursor = "expired-cursor";
+
+    // `resynced: true` 只有收到服务端的 `resync: true` 才会出现；请求失败退回全树时是 false。
+    const expired = await syncAndPersist(b);
+    expect(expired.resynced).toBe(true);
+    expect(await b.disk.read("notes/doc.md")).toBe("v2 · 设备 A 改");
+    expect(cursor).not.toBe("expired-cursor");
+
+    // 新游标可用：下一轮恢复成普通的增量同步。
+    const next = await syncAndPersist(b);
+    expect(next.resynced).toBe(false);
   });
 
   it("A 删除 → 传播到 B（B 上的文件消失）", async () => {

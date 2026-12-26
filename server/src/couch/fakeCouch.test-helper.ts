@@ -192,8 +192,15 @@ export class FakeCouch {
      * `_changes`（`/v1/changes` 的数据源）。只实现到「够路由用例摆几条文档」的程度：
      * `since` 在这里不参与过滤，`pending` 恒为 0。这不是假装完整的复制协议 ——
      * 真实 CouchDB 的 `_changes` 语义（部分有序、游标回溯）仍由上游负责。
+     *
+     * 认不出的 `since`（不是 `now`，也不以序号开头）回 400，与真实 CouchDB 一致：
+     * 服务端靠它判断游标过期。
      */
     if (rest[0] === "_changes") {
+      const since = url.searchParams.get("since");
+      if (since !== null && !/^(now$|\d+(-|$))/.test(since)) {
+        return json(400, { error: "bad_request", reason: "Malformed sequence supplied in 'since' parameter." });
+      }
       const includeDocs = url.searchParams.get("include_docs") === "true";
       const results = [...docs.values()].map((doc) => ({
         seq: doc._rev,

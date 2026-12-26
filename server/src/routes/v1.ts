@@ -560,9 +560,11 @@ export function createV1Routes(deps: V1RoutesDeps): Hono {
        * 以前这里一律 `resync: false`，而客户端拿到 400 只会把整轮同步判失败。
        * 现在只要带着 `since` 来问却问不出来，就按 Joplin 的 `resyncRequired` 语义办事
        * （§6.4 规则 2）—— 这是唯一一处允许「降级」的地方。
+       *
+       * 游标给 `null`（契约不收空串）：新游标由客户端随后的 `GET /v1/tree` 带回。
        */
       if (since !== null && error instanceof CouchError && error.code === "bad-request") {
-        return json(parseContract(changesResponseSchema, { cursor: "", resync: true, changes: [] }, "GET /v1/changes"), 200);
+        return json(parseContract(changesResponseSchema, { cursor: null, resync: true, changes: [] }, "GET /v1/changes"), 200);
       }
       return couchError(error, { accountId: account.id, notebookId: notebook.id });
     }

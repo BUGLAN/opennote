@@ -390,6 +390,18 @@ describe("§3.4 / §4.7 设计点 2 · `path` 只在明文模式出现", () => {
   });
 });
 
+describe("GET /v1/changes 游标过期", () => {
+  it("游标过期（上游认不出 since）⇒ `/v1/changes` 回 200 + `resync: true`，游标为 null", async () => {
+    const world = makeWorld();
+    const alice = world.account();
+    const notebook = world.notebook(alice.id);
+
+    const response = await call(world, `/v1/changes?nb=${notebook.id}&since=expired-cursor`, { headers: auth(alice.token) });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ cursor: null, resync: true, changes: [] });
+  });
+});
+
 describe("★ 单条文件接口与批量接口同强度校验（保留 id / 坏 path）", () => {
   const HASH = "a".repeat(64);
 
