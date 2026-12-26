@@ -143,6 +143,20 @@ let activeLedgerWrites: LedgerWriteQueue | null = null;
 let pendingLedgerFlush: Promise<void> = Promise.resolve();
 /** 每次 attach（与关工作区）+1：只有最新那次 attach 的结果才能接管 `activeSession`。 */
 let attachToken = 0;
+/**
+ * ★ 会话的回调碰界面（`syncUiStore`、库层刷新、账号状态）**只许经过它**：
+ * `const ui = forCurrentSession(token)`，再把要执行的那一段包成 `ui((…) => …)`。
+ * 会话已经不是当前会话时那一段不执行。
+ *
+ * 为什么要它：切走笔记本时进行中的那一轮不会中断，它的状态、冲突清单、落地路径会在新笔记本
+ * 打开之后才回来，直接写 store 就显示成了新笔记本的。
+ *
+ * 只包「碰界面」的部分。账本落盘、按 `notebookId` 记的同步历史属于会话自己，切走了也要做，写在外面。
+ */
+function forCurrentSession(token: number) {
+  return <Args extends unknown[], Result>(run: (...args: Args) => Result) =>
+    (...args: Args): Result | undefined => (token === attachToken ? run(...args) : undefined);
+}
 /** 「有字节落盘」的订阅退订句柄（见 `subscribeWorkspaceWrites`）。 */
 let writeUnsubscribed: (() => void) | null = null;
 /**
@@ -157,7 +171,6 @@ const LEDGER_HEARTBEAT_MS = 2000;
 
 function onBindingStatus(status: SyncStatus): void {
   syncUiStore.set((prev) => ({ ...prev, status }));
-  recordFailure(status);
   // 服务端说这台设备的登录失效了 / 账号停了：账号状态上也要标出来（设置页据此给「重新登录」）。
   if (status.phase === "signed-out") reportSessionProblem("signed-out");
   if (status.phase === "disabled") reportSessionProblem("disabled");
@@ -182,19 +195,19 @@ function onBindingLog(line: string): void {
  * 按名字是原型定的规则：两台设备上叫同一个名字的笔记本就是同一个；同名的加密方式以云端为准
  * （云端已经有密文了，本机不能把它当明文推）。
  */
-async function resolveRemoteNotebook(record: WorkspaceRecord, config: WorkspaceSyncConfig): Promise<WorkspaceSyncConfig> {
+async function resolveRemoteNotebook(record: WorkspaceRecord, config: WorkspaceSyncConfig, log: (line: string) => void): Promise<WorkspaceSyncConfig> {
   if (config.notebookId !== "") return config;
   const name = workspaceDisplayName(record);
   const existing = (await remoteNotebooks()).find((notebook) => notebook.name === name && notebook.role !== "viewer");
   const notebook = existing ?? (await createRemoteNotebook({ name, cryptoMode: config.cryptoMode }));
   const resolved: WorkspaceSyncConfig = { ...config, notebookId: notebook.notebookId, cryptoMode: notebook.cryptoMode };
-  onBindingLog(`[sync] 「${name}」${existing ? "对上了云端的同名笔记本" : "在云端新建了笔记本"}（${notebook.notebookId}）`);
+  log(`[sync] 「${name}」${existing ? "对上了云端的同名笔记本" : "在云端新建了笔记本"}（${notebook.notebookId}）`);
   updateWorkspaceSync(record.id, resolved);
   return resolved;
 }
 
 /** 账本：盘上有且远端信息一致就复用；换了笔记本/地址/模式 ⇒ 新账本（旧文件会被覆盖）。 */
-async function loadLedger(backend: FileSystemBackend, record: WorkspaceRecord): Promise<SyncLedger> {
+async function loadLedger(backend: FileSystemBackend, record: WorkspaceRecord, log: (line: string) => void): Promise<SyncLedger> {
   const config = normalizeSyncConfig(record.sync);
   const existing = await readSyncLedger(backend).catch(() => null);
   /*
@@ -215,7 +228,7 @@ async function loadLedger(backend: FileSystemBackend, record: WorkspaceRecord): 
    * 它是「为什么又全量了」的唯一线索，而且它在这里**只发生一次**（重建之后身份就对上了）。
    */
   if (existing) {
-    onBindingLog(
+    log(
       `[sync] 账本与当前配置不一致（账本 ${existing.remote.baseUrl} / ${existing.remote.notebookId}，当前 ${config.baseUrl} / ${config.notebookId}），重建账本`,
     );
   }
@@ -248,23 +261,23 @@ function collectConflicts(ledger: SyncLedger, result: SyncOnceResult): { path: s
 
 /**
  * 失败 / 离线进「最近同步」（`history.ts`）。连续同样的失败在那边合并成一条，
- * 所以重试时每次都调到这里也不会刷屏。
+ * 所以重试时每次都调到这里也不会刷屏。`notebookId` 是**会话自己的**，不是当前打开的那个。
  */
-function recordFailure(status: SyncStatus): void {
-  const notebookId = currentRecord ? normalizeSyncConfig(currentRecord.sync).notebookId : "";
+function recordFailure(notebookId: string, status: SyncStatus): void {
   if (status.phase === "offline") recordSyncHistory(notebookId, failureEntry("offline", status.error, Date.now()));
   else if (status.phase === "error") recordSyncHistory(notebookId, failureEntry("error", status.error, Date.now()));
   else if (status.phase === "signed-out") recordSyncHistory(notebookId, failureEntry("error", "这台设备的同步登录已失效，需要重新登录", Date.now()));
   else if (status.phase === "disabled") recordSyncHistory(notebookId, failureEntry("error", "同步账号已被管理员停用", Date.now()));
 }
 
-/** 每一轮成功同步：账本 + 哈希缓存落盘 + 概要进 UI（含冲突列表 —— 对话框从这里取）。 */
+/** 每一轮成功同步：账本 + 哈希缓存落盘 + 记历史 + 概要进 UI（含冲突列表 —— 对话框从这里取）。 */
 function handleSynced(
   backend: FileSystemBackend,
   ledgerWrites: LedgerWriteQueue,
   ledger: SyncLedger,
   result: SyncOnceResult,
   hashCache: HashCache | null,
+  ui: ReturnType<typeof forCurrentSession>,
 ): void {
   ledgerWrites.enqueue(ledger);
   /*
@@ -278,23 +291,21 @@ function handleSynced(
   // 动了东西的一轮进「最近同步」（空跑的一轮 `entryFromResult` 返回 null，不记）。
   const entry = entryFromResult(result, conflicts.map((item) => item.path), Date.now());
   if (entry !== null) recordSyncHistory(ledger.remote.notebookId, entry);
-  syncUiStore.set((prev) => ({
-    ...prev,
-    last: {
-      at: Date.now(),
-      pushed: result.pushed,
-      pulled: result.pulled,
-      deleted: result.deleted,
-      remoteDeleted: result.remoteDeleted,
-      conflicts,
-      unknownDids: result.unknownDids.length,
-      suspendedDeletes: result.suspendedDeletes.length,
-      treeTruncated: result.treeTruncated,
-      scanIncomplete: result.scanIncomplete,
-      suspendedPushDeletes: result.suspendedPushDeletes.length,
-      rejected: (result.rejectedPushes ?? []).map(({ path, reason, message }) => ({ path, reason, message })),
-    },
-  }));
+  const showLast = ui((last: LastSyncSummary) => syncUiStore.set((prev) => ({ ...prev, last })));
+  showLast({
+    at: Date.now(),
+    pushed: result.pushed,
+    pulled: result.pulled,
+    deleted: result.deleted,
+    remoteDeleted: result.remoteDeleted,
+    conflicts,
+    unknownDids: result.unknownDids.length,
+    suspendedDeletes: result.suspendedDeletes.length,
+    treeTruncated: result.treeTruncated,
+    scanIncomplete: result.scanIncomplete,
+    suspendedPushDeletes: result.suspendedPushDeletes.length,
+    rejected: (result.rejectedPushes ?? []).map(({ path, reason, message }) => ({ path, reason, message })),
+  });
 }
 
 /* ============================================================================
@@ -330,6 +341,64 @@ function releaseSyncLock(): void {
   heldLock = null;
   lockWait?.abort.abort();
   lockWait = null;
+}
+
+/* ============================================================================
+   切走时还没跑完的那一轮
+   ============================================================================ */
+
+/**
+ * 已经切走、最后一轮还没收尾的会话（键 = `syncLockKey`）。
+ *
+ * 那一轮推上去、拉下来的都是真的，账本要等它收尾再写最后一次；不写的话，下次打开这个笔记本会拿着
+ * 旧基线，把自己推过的内容当成别人改的。标签页的锁也留到那时才放 —— 它其实还在同步。
+ */
+const retiring = new Map<string, { writes: LedgerWriteQueue; lock: HeldSyncLock | null }>();
+
+/** 当前会话让位。正在跑一轮 ⇒ 账本队列留到那一轮收尾（`settleRetired`）；空闲 ⇒ 立刻封口。 */
+function retireActiveSession(): void {
+  const writes = activeLedgerWrites;
+  const busy = activeSession?.runner.status().phase === "syncing";
+  activeLedgerWrites = null;
+  activeSession = null;
+  if (writes === null) return;
+  if (busy && currentRecord !== null) {
+    const key = syncLockKey(currentRecord);
+    const lock = heldLock?.key === key ? heldLock : null;
+    if (lock !== null) heldLock = null;
+    retiring.set(key, { writes, lock });
+    pendingLedgerFlush = pendingLedgerFlush.then(() => writes.flush());
+    return;
+  }
+  pendingLedgerFlush = pendingLedgerFlush.then(() => writes.seal());
+}
+
+/** 会话的一轮收尾了：它已经让位的话，写最后一次账本、封口、放锁。没让位就什么都不做。 */
+function settleRetired(key: string, writes: LedgerWriteQueue, ledger: SyncLedger): void {
+  const entry = retiring.get(key);
+  if (entry?.writes !== writes) return;
+  writes.enqueue(ledger);
+  void writes.seal().then(() => {
+    // 落盘期间同一个笔记本又被打开了：条目和锁已经由 `takeBackRetired` 接走。
+    if (retiring.get(key) !== entry) return;
+    retiring.delete(key);
+    entry.lock?.release();
+  });
+}
+
+/**
+ * 又打开了那一轮还没收尾的笔记本：旧账本就此封口（迟到的写入会盖掉新会话的账本），锁直接接回来。
+ */
+async function takeBackRetired(record: WorkspaceRecord): Promise<void> {
+  const key = syncLockKey(record);
+  const entry = retiring.get(key);
+  if (entry === undefined) return;
+  retiring.delete(key);
+  if (entry.lock !== null) {
+    releaseSyncLock();
+    adoptSyncLock(entry.lock);
+  }
+  await entry.writes.seal();
 }
 
 function waitForTurn(key: string): void {
@@ -402,6 +471,10 @@ async function attachCurrentInner(): Promise<AttachResult> {
   // 旧会话的 runner 已被绑定层停掉（dispose 后不再响应），别再往它身上挂写入通知。
   activeSession = null;
   if (!record || !backend) return { ok: false, reason: "disabled", message: "没有打开的笔记本" };
+  const ui = forCurrentSession(token);
+  const log = ui(onBindingLog);
+  await takeBackRetired(record);
+  if (token !== attachToken) return { ok: false, reason: "disabled", message: "已经换了笔记本" };
   // 先看这个笔记本开没开同步：没开就是一个普通笔记本，登没登录都与它无关。
   let config = normalizeSyncConfig(record.sync);
   if (!config.enabled) return { ok: false, reason: "disabled", message: "这个笔记本没有开启同步" };
@@ -418,7 +491,7 @@ async function attachCurrentInner(): Promise<AttachResult> {
     return { ok: false, reason: "other-tab", message: "这个笔记本正在另一个标签页里同步" };
   }
   if (token !== attachToken) return { ok: false, reason: "disabled", message: "已经换了笔记本" };
-  config = await resolveRemoteNotebook(record, config);
+  config = await resolveRemoteNotebook(record, config, log);
   if (token !== attachToken) return { ok: false, reason: "disabled", message: "已经换了笔记本" };
   const boundRecord: WorkspaceRecord = { ...record, sync: config };
   currentRecord = boundRecord;
@@ -429,15 +502,17 @@ async function attachCurrentInner(): Promise<AttachResult> {
     return { ok: false, reason: "locked", message: "这个笔记本是端到端加密的，输入加密口令解锁后才能同步" };
   }
 
-  const ledger = await loadLedger(backend, boundRecord);
+  const ledger = await loadLedger(backend, boundRecord, log);
   const ledgerWrites = createLedgerWriteQueue((snapshot) => writeSyncLedger(backend, snapshot), {
     onError: (error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
-      onBindingLog(`[sync] 账本落盘失败：${message}`);
-      syncUiStore.set((prev) => ({ ...prev, error: `账本落盘失败：${message}` }));
+      log(`[sync] 账本落盘失败：${message}`);
+      ui(() => syncUiStore.set((prev) => ({ ...prev, error: `账本落盘失败：${message}` })))();
+      // 已经切走的笔记本没有界面可以显示，记进它自己的「最近同步」。
+      if (token !== attachToken) recordSyncHistory(config.notebookId, failureEntry("error", `账本落盘失败：${message}`, Date.now()));
     },
     onCoalesced: (stats) => {
-      onBindingLog(`[sync] 账本写盘忙，已合并为最新版（累计合并 ${stats.coalesced} 次）`);
+      log(`[sync] 账本写盘忙，已合并为最新版（累计合并 ${stats.coalesced} 次）`);
     },
   });
   /*
@@ -504,7 +579,7 @@ async function attachCurrentInner(): Promise<AttachResult> {
     },
     // 文件名对照表（`m:pathmap`）的密钥：全新设备靠它认出别的设备建的加密文件。
     ...(encRoot === null ? {} : { pathMapKey: derivePathMapKey(encRoot) }),
-    onSynced: (synced) => handleSynced(backend, ledgerWrites, ledger, synced, hashCache),
+    onSynced: (synced) => handleSynced(backend, ledgerWrites, ledger, synced, hashCache, ui),
     /**
      * ★ **拉取落地后按路径刷新界面**。
      *
@@ -519,7 +594,8 @@ async function attachCurrentInner(): Promise<AttachResult> {
       void (async () => {
         try {
           const { applyExternalPaths } = await import("../data/library");
-          await applyExternalPaths(paths);
+          // 库层刷新的是**当前打开的**笔记本：切走之后，旧会话的路径不能拿去刷新新笔记本。
+          await ui(applyExternalPaths)(paths);
         } catch (error) {
           console.warn("[opennote] 同步落地后刷新界面失败", error);
         }
@@ -545,7 +621,11 @@ async function attachCurrentInner(): Promise<AttachResult> {
     },
     // 实时状态（含进度）进 store —— 对话框与状态栏都从这里读。
     // 与绑定层同一个出口：401 / 账号停用还要落到账号状态上（设置页据此切到「重新登录」）。
-    onStatus: (status) => onBindingStatus(status),
+    onStatus: (status) => {
+      ui(onBindingStatus)(status);
+      recordFailure(config.notebookId, status);
+      if (status.phase !== "syncing") settleRetired(syncLockKey(record), ledgerWrites, ledger);
+    },
     openEventStream,
     /*
      * ★ 日志进 `logs`（诊断折叠区），**不进 `error`**。
@@ -554,11 +634,7 @@ async function attachCurrentInner(): Promise<AttachResult> {
      * 被当成错误，以红字长条的形式压在状态卡片里，还把面板撑出了横向滚动条。
      * 日志是排查用的；`error` 只留给真正要用户看见的失败。
      */
-    log: (line) =>
-      syncUiStore.set((prev) => ({
-        ...prev,
-        logs: [...prev.logs, line.replace(/^\[(binding|sync|stream)\] /, "")].slice(-40),
-      })),
+    log,
   });
   /*
    * ★ 迟到的结果不许接管（绑定层按代次停掉它的 controller，但这里的模块状态它管不到）：
@@ -586,6 +662,10 @@ async function attachCurrentInner(): Promise<AttachResult> {
 /** 工作区打开（或同步配置变更）时调用；内部自会处理「关掉旧的、接上新的」。 */
 export async function openWorkspaceSync(record: WorkspaceRecord, backend: FileSystemBackend): Promise<void> {
   const previous = currentRecord;
+  if (previous !== null && syncLockKey(previous) !== syncLockKey(record)) {
+    // 没先关就换了笔记本：上一个会话从这一刻起就不是当前会话了。
+    void closeWorkspaceSync();
+  }
   currentRecord = record;
   currentBackend = backend;
   // 换了一个工作区（不是同一个重开）⇒ 上一份同步概要不再属于这里（L8，见 closeWorkspaceSync 的说明）。
@@ -605,13 +685,10 @@ export async function openWorkspaceSync(record: WorkspaceRecord, backend: FileSy
  * 限制，无法保证异步写完成（与普通笔记落盘的丢失窗口相同）。
  */
 export function closeWorkspaceSync(): Promise<void> {
-  const ledgerWrites = activeLedgerWrites;
-  activeLedgerWrites = null;
-  if (ledgerWrites !== null) pendingLedgerFlush = pendingLedgerFlush.then(() => ledgerWrites.seal());
+  retireActiveSession();
   const flushed = pendingLedgerFlush;
   currentRecord = null;
   currentBackend = null;
-  activeSession = null;
   attachToken += 1;
   unsubscribeWorkspaceWrites();
   binding.stop();
@@ -742,7 +819,8 @@ export async function resolveConflict(path: string, direction: "remote" | "local
   const session = activeSession;
   if (!session) return { path, ok: false, error: "同步还没有接上" };
   const outcome = direction === "remote" ? await resolveConflictWithRemote(session, path) : await resolveConflictWithLocal(session, path);
-  if (outcome.ok) {
+  // 裁决期间切走了笔记本：清单和「再同步一轮」都已经是另一个笔记本的，不能动。
+  if (outcome.ok && activeSession === session) {
     // 先把这一条从清单里摘掉：随后那一轮同步若失败/被跳过，界面也不该还挂着已裁决的冲突。
     syncUiStore.set((prev) =>
       prev.last === null ? prev : { ...prev, last: { ...prev.last, conflicts: prev.last.conflicts.filter((item) => item.path !== path) } },
