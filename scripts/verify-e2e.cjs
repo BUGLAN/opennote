@@ -233,7 +233,7 @@ function installDomShim() {
     removeEventListener: (type, fn) => listeners.get(`d:${type}`) && listeners.get(`d:${type}`).delete(fn),
     visibilityState: "visible",
     hidden: false,
-    documentElement: { dataset: {}, style: { setProperty() {} }, classList: { add() {}, remove() {}, toggle() {} } },
+    documentElement: { dataset: {}, style: { setProperty() {}, removeProperty() {} }, classList: { add() {}, remove() {}, toggle() {}, contains: () => false } },
     createElement: () => ({ style: {}, dataset: {}, setAttribute() {}, appendChild() {}, addEventListener() {}, rel: "", href: "" }),
     body: { appendChild() {}, removeChild() {} },
     querySelector: () => null,
@@ -264,7 +264,8 @@ async function bootstrap() {
     configFile: false,
     root: ROOT,
     logLevel: "error",
-    server: { middlewareMode: true },
+    // 只用它把 TS 载进来：不起热更新的 WebSocket 端口，也不监听文件。
+    server: { middlewareMode: true, ws: false, hmr: false, watch: null },
     appType: "custom",
     optimizeDeps: { noDiscovery: true },
   });
@@ -304,6 +305,7 @@ async function freshWorkspace(env) {
 
 function startBridge(env, root, options = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "opennote-bridge-"));
+  scenarioRoots.add(dataDir);
   let token = null;
   const controller = env.bridgeModule.createBridge({
     dataDir,
@@ -347,6 +349,10 @@ function envelope(overrides) {
 /* ------------------------------------------------------------------ 场景 */
 
 async function main() {
+  // `patchTimers()` 把所有定时器都 unref 了：等待期间若没有别的句柄，Node 会当成无事可做直接退出。
+  // 留一个句柄撑到 `finish()`；万一还是提前退出，退出码也必须是失败，不能是默认的 0。
+  process.exitCode = 1;
+  setInterval(() => {}, 1000);
   abortIfTreeMoving("开跑前");
   console.log("Opennote 0.2.0 · 端到端 6 场景验证（Verifier 独立复跑）");
   console.log("真实度：真 HTTP + 真接收端 + 真磁盘；仅 Electron IPC 边界打桩。");
@@ -1430,6 +1436,16 @@ function createElectronStub(userData) {
       },
     },
     shell: { showItemInFolder() {}, openExternal: async () => {} },
+    /** 如实报「不能加密」：main.cjs 那时不落盘密钥，加解密本来就不该被调用。 */
+    safeStorage: {
+      isEncryptionAvailable: () => false,
+      encryptString() {
+        throw new Error("打桩的 safeStorage 不支持加密");
+      },
+      decryptString() {
+        throw new Error("打桩的 safeStorage 不支持解密");
+      },
+    },
     /** 打桩返回「能解出图」：`applyDockIcon` 会真的走到 `app.dock.setIcon`。 */
     nativeImage: { createFromPath: () => ({ isEmpty: () => false, getSize: () => ({ width: 1024, height: 1024 }) }) },
   };
@@ -1461,18 +1477,21 @@ function createElectronStub(userData) {
  * 但它会**悄悄删掉覆盖**。所以这里在加载 main.cjs **之前**先静态比对：
  * 凡是 `main.cjs` 里出现的 `<命名空间>.<成员>`，打桩必须有同名成员，否则报出**精确的 API 名**。
  */
-const ELECTRON_NAMESPACES = ["app", "BrowserWindow", "Menu", "dialog", "ipcMain", "session", "shell", "nativeTheme", "protocol", "screen", "clipboard", "net", "powerMonitor"];
 function electronApiGaps(stub) {
   const source = fs.readFileSync(path.join(ROOT, "electron", "main.cjs"), "utf8");
-  const nsAlt = ELECTRON_NAMESPACES.join("|");
+  // 命名空间以 main.cjs 真正从 electron 解构出来的为准：写死一份名单会把同名的局部变量
+  // （例如 `protocol`）当成 Electron API，也会漏掉名单外新引入的。
+  const imported = /^const \{([^}]+)\} = require\('electron'\)$/m.exec(source);
+  if (!imported) throw new Error("main.cjs 里找不到 `const { … } = require('electron')`，无法核对 Electron API");
+  const nsAlt = imported[1].split(",").map((name) => name.trim()).filter(Boolean).join("|");
   const used = new Set(); // "<ns>.<a>" 与 "<ns>.<a>.<b>" 两种形态
   for (const line of source.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) continue;
     let m;
-    const twoRe = new RegExp(`\\b(${nsAlt})\\s*\\.\\s*([A-Za-z_$][\\w$]*)\\s*\\.\\s*([A-Za-z_$][\\w$]*)`, "g");
+    const twoRe = new RegExp(`(?<![.\\w$])(${nsAlt})\\s*\\.\\s*([A-Za-z_$][\\w$]*)\\s*\\.\\s*([A-Za-z_$][\\w$]*)`, "g");
     while ((m = twoRe.exec(line)) !== null) used.add(`${m[1]}.${m[2]}.${m[3]}`);
-    const oneRe = new RegExp(`\\b(${nsAlt})\\s*\\.\\s*([A-Za-z_$][\\w$]*)`, "g");
+    const oneRe = new RegExp(`(?<![.\\w$])(${nsAlt})\\s*\\.\\s*([A-Za-z_$][\\w$]*)`, "g");
     while ((m = oneRe.exec(line)) !== null) used.add(`${m[1]}.${m[2]}`);
   }
   const missing = [];

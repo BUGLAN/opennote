@@ -292,7 +292,7 @@ pnpm install
 pnpm dev             # web dev server
 pnpm build           # type-check + production build (dist/)
 pnpm test            # Vitest
-pnpm verify          # same CI gate: types, tests, extension, IPC, bridge
+pnpm verify          # same CI gate: types, tests, extension, IPC, bridge, end-to-end, skill port discovery
 pnpm dev:electron    # desktop development
 pnpm package:desktop # portable desktop zip
 pnpm release:check   # release gate: version / CHANGELOG / tag consistency

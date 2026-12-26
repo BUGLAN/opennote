@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   checks:
-    # pnpm verify 覆盖类型、单测、扩展、IPC 与 bridge；本 job 再守住单仓边界规则
+    # pnpm verify 覆盖类型、单测、扩展、IPC、bridge、端到端与 Skill 端口发现；本 job 再守住单仓边界规则
     # 和忽略规则产物同步。
     runs-on: ubuntu-latest
     steps:
@@ -41,7 +41,7 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: 全量门禁（类型检查 / 根测试 / 扩展 / IPC / bridge）
+      - name: 全量门禁（类型检查 / 根测试 / 扩展 / IPC / bridge / 端到端 / Skill）
         run: pnpm verify
 
       - name: Boundaries

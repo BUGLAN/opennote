@@ -146,7 +146,17 @@ function request(options) {
     if (payload && !hasLength) finalHeaders['Content-Length'] = payload.length
 
     const req = http.request(
-      { host: '127.0.0.1', port, method, path: requestPath, headers: finalHeaders, setHost: false },
+      {
+        host: '127.0.0.1',
+        port,
+        method,
+        path: requestPath,
+        headers: finalHeaders,
+        setHost: false,
+        // 每个请求用新连接。桥和客户端跑在同一个进程里：两次请求之间只要有同步代码把事件循环
+        // 卡住超过服务端的 keep-alive 超时（5 秒），复用的旧连接就会 `read ECONNRESET`。
+        agent: false,
+      },
       (res) => {
         const chunks = []
         res.on('data', (chunk) => chunks.push(chunk))
@@ -286,27 +296,16 @@ function occupy(port) {
   })
 }
 
-/** 探测端口是否空闲（true = 没人监听）。 */
+/**
+ * 探测端口是否空闲（true = 没人监听）。
+ *
+ * 只试着绑定，**不去连**：占着 8787 的多半是用户正开着的 Opennote，自测不该连上它。
+ */
 function isFree(port) {
   return new Promise((resolve) => {
-    const socket = net.connect({ host: '127.0.0.1', port })
-    let settled = false
-    const finish = (free) => {
-      if (settled) return
-      settled = true
-      socket.destroy()
-      if (!free) {
-        resolve(false)
-        return
-      }
-      const server = http.createServer()
-      server.once('error', () => resolve(false))
-      server.listen(port, '127.0.0.1', () => server.close(() => resolve(true)))
-    }
-    socket.setTimeout(500)
-    socket.once('connect', () => finish(false))
-    socket.once('timeout', () => finish(false))
-    socket.once('error', (error) => finish(error.code === 'ECONNREFUSED'))
+    const server = net.createServer()
+    server.once('error', () => resolve(false))
+    server.listen(port, '127.0.0.1', () => server.close(() => resolve(true)))
   })
 }
 
@@ -377,6 +376,46 @@ function frozenPorts() {
   const out = []
   for (let port = PORT_RANGE_START; port <= PORT_RANGE_END; port += 1) out.push(port)
   return out
+}
+
+/**
+ * 从 5 个产地各自读出默认端口段。读不出来就抛错：写法变了要跟着改这里，不能当成「一致」。
+ */
+function readPortRanges() {
+  const read = (rel) => fs.readFileSync(path.join(ROOT_DIR, rel), 'utf8')
+  const pick = (rel, pattern) => {
+    const match = pattern.exec(read(rel))
+    if (!match) throw new Error(`${rel} 里找不到端口定义（${pattern}）`)
+    return match[1]
+  }
+  const range = (first, count) => Array.from({ length: count }, (_, index) => first + index)
+  const list = (text) => [...text.matchAll(/\d+/g)].map((item) => Number(item[0]))
+
+  const bridge = 'electron/bridge.cjs'
+  const renderer = 'src/lib/importBridge.ts'
+  const extension = 'extension/src/lib/bridge.js'
+  const manifest = 'extension/src/manifest.json'
+  const skill = '.agents/skills/opennote-ingest/scripts/opennote-ingest.mjs'
+
+  const start = Number(pick(bridge, /^const PORT_RANGE_START = (\d+)$/m))
+  const end = Number(pick(bridge, /^const PORT_RANGE_END = (\d+)$/m))
+  assert.equal(Number(pick(bridge, /^const DEFAULT_PORT = (\d+)$/m)), start, `${bridge} 的 DEFAULT_PORT 必须等于 PORT_RANGE_START`)
+
+  const hosts = JSON.parse(read(manifest)).host_permissions
+  return {
+    [bridge]: range(start, end - start + 1),
+    [renderer]: range(
+      Number(pick(renderer, /^export const BRIDGE_DEFAULT_PORT = (\d+);$/m)),
+      Number(pick(renderer, /^export const BRIDGE_PORT_COUNT = (\d+);$/m)),
+    ),
+    [extension]: list(pick(extension, /BRIDGE_PORTS = Object\.freeze\(\[([^\]]*)\]/)),
+    [manifest]: hosts.map((host) => {
+      const match = /^http:\/\/127\.0\.0\.1:(\d+)\/\*$/.exec(host)
+      if (!match) throw new Error(`${manifest} 的 host_permissions 里有认不出的条目：${host}`)
+      return Number(match[1])
+    }),
+    [skill]: list(pick(skill, /^const PORTS = \[([^\]]*)\];$/m)),
+  }
 }
 
 /** 造一个带最小渲染层替身的桥实例（默认端口见参数）。 */
@@ -516,6 +555,19 @@ async function main() {
   if (!canUseDefaultPort) {
     console.log(`  提示：${BASE_PORT}/${FALLBACK_PORT} 已被其它进程占用，默认端口断言将按本机实际情况降级。`)
   }
+
+  // -------------------------------------------------------------------------
+  section('端口段 8787–8796 在 5 处一致')
+  // -------------------------------------------------------------------------
+  // 桥、渲染层、扩展源码、扩展清单、Skill 是各自独立的构建单元，不能互相 import，端口只能各写一份。
+  // 改一处漏一处的结果是「桥起来了但客户端找不到」，不会有任何编译错误。
+  await check('桥 / 渲染层 / 扩展 / 扩展清单 / Skill 的默认端口段逐个相等', async () => {
+    const found = readPortRanges()
+    for (const [name, ports] of Object.entries(found)) {
+      assert.deepEqual(ports, frozenPorts(), `${name} 的端口段与 bridge.cjs 不一致：${JSON.stringify(ports)}`)
+    }
+    return `${Object.keys(found).length} 处都是 ${PORT_RANGE_START}–${PORT_RANGE_END}`
+  })
 
   // -------------------------------------------------------------------------
   section('① 未开启时不监听（默认关闭）')
@@ -1422,11 +1474,17 @@ async function main() {
   })
 
   await check('⑨ folder 越界（../../etc）→ 422 IMP-4008，且工作区外无新文件', async () => {
-    const before = listFilesRecursive(path.dirname(workspace)).filter((file) => file.startsWith(workspace)).length
+    // 只看工作区和越界路径真正指向的那个目录。不要递归扫整个系统临时目录：那里可能有几十万个文件，
+    // 同步扫一遍要十几秒，期间事件循环是卡住的。
+    const escapeTarget = path.resolve(workspace, '../../etc')
+    const snapshot = () => ({
+      workspace: listFilesRecursive(workspace),
+      escapeTarget: fs.existsSync(escapeTarget) ? fs.readdirSync(escapeTarget).sort() : null,
+    })
+    const before = snapshot()
     const res = await postImport(port, token, validEnvelope({ target: { folder: '../../etc', notePath: null } }))
     expectError(res, 'IMP-4008', 422)
-    const after = listFilesRecursive(path.dirname(workspace)).filter((file) => file.startsWith(workspace)).length
-    assert.equal(after, before, '越界请求不得产生任何文件')
+    assert.deepEqual(snapshot(), before, '越界请求不得产生任何文件')
     // 桥侧先拦（§2.4 的落点层规则：`..` 段是**非法**，不是「不存在」）；渲染层的 `assertSafeRelative()`
     // 仍然独立跑一遍（02 §7.3），两层给的是同一个码号。
     return '422 IMP-4008（桥侧落点层先拦）'
@@ -1886,6 +1944,8 @@ async function main() {
       for (let p = PORT_RANGE_START; p <= PORT_RANGE_END; p += 1) releases.push(await occupy(p))
     } catch (error) {
       for (const release of releases) await release()
+      // 跳过也要把主桥起回来，后面的用例都靠它。
+      port = (await bridge.start()).port
       skip(`无法占满 ${PORT_RANGE_START}–${PORT_RANGE_END}：${error.code || error.message}`)
     }
     const busy = makeBridge({ noWindow: true })
@@ -2598,17 +2658,25 @@ async function main() {
   })
 
   await check('⑭ 过期：TTL 到期后 stageId + k 一律失效（404 IMP-4021，不假装还能用）', async () => {
-    await withClipBridge({ clip: { ttlMs: 60 }, folders: () => [] }, async (inst) => {
-      const staged = clipStagedInfo(await stageClip(inst.port, inst.token))
-      const live = await clipGet(inst.port, `/v1/clip/stage?stageId=${staged.stageId}&k=${encodeURIComponent(staged.key)}`)
-      assert.equal(live.status, 200, `未过期时必须能读到（先证明这条例程本来是通的）：${live.text.slice(0, 160)}`)
-      await new Promise((resolve) => setTimeout(resolve, 140))
-      const gone = await clipGet(inst.port, `/v1/clip/stage?stageId=${staged.stageId}&k=${encodeURIComponent(staged.key)}`)
-      expectError(gone, 'IMP-4021', 404)
-      const page = await clipGet(inst.port, `/clip/${staged.stageId}?k=${encodeURIComponent(staged.key)}`)
-      expectError(page, 'IMP-4021', 404)
-      return '未过期可读；过期后读端点与页面都 404 IMP-4021'
-    })
+    // 拨快时钟，不真的等：用几十毫秒的 TTL 去赛跑，机器一忙，「未过期」那次读取也会超时。
+    const realNow = Date.now
+    let skipped = 0
+    Date.now = () => realNow() + skipped
+    try {
+      return await withClipBridge({ folders: () => [] }, async (inst) => {
+        const staged = clipStagedInfo(await stageClip(inst.port, inst.token))
+        const url = `/v1/clip/stage?stageId=${staged.stageId}&k=${encodeURIComponent(staged.key)}`
+        const live = await clipGet(inst.port, url)
+        assert.equal(live.status, 200, `未过期时必须能读到（先证明这条例程本来是通的）：${live.text.slice(0, 160)}`)
+        skipped = CLIP_STAGE_TTL_MS
+        expectError(await clipGet(inst.port, url), 'IMP-4021', 404)
+        const page = await clipGet(inst.port, `/clip/${staged.stageId}?k=${encodeURIComponent(staged.key)}`)
+        expectError(page, 'IMP-4021', 404)
+        return '未过期可读；过期后读端点与页面都 404 IMP-4021'
+      })
+    } finally {
+      Date.now = realNow
+    }
   })
 
   await check('⑭ 产物缺失：GET /clip/<stageId> → 503 + IMP-5003（绝不回空 200）', async () => {

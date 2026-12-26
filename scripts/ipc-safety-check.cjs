@@ -581,6 +581,69 @@ function loadPreloadBridge() {
 }
 
 // ---------------------------------------------------------------------------
+// IPC 通道配对
+// ---------------------------------------------------------------------------
+
+/**
+ * main.cjs 里保留、但 preload 已经没有入口的通道。
+ * `newPairCode`：配对功能已下线，handler 只负责明确报「已下线」。
+ */
+const RETIRED_CHANNELS = ['opennote:bridge:newPairCode']
+
+/**
+ * 把 preload 暴露的每个方法都调一遍，记下它实际用到的通道。
+ * 用跑的而不是扫源码：通道名是常量、字面量还是拼出来的都不影响结果。
+ */
+function preloadChannels() {
+  const probe = loadPreloadBridge()
+  const outgoing = { invoke: new Set(), send: new Set(probe.sync) }
+  const count = () => probe.invoked.length + probe.sent.length + [...probe.listeners.values()].flat().length
+  const visit = (value, name) => {
+    if (typeof value === 'function') {
+      const before = count()
+      // 订阅类方法只认函数入参，其余方法不看入参，所以统一传一个空函数。
+      value(() => {})
+      assert.ok(count() > before, `window.opennote${name} 没有用到任何通道`)
+    } else if (value && typeof value === 'object') {
+      for (const [key, child] of Object.entries(value)) visit(child, `${name}.${key}`)
+    }
+  }
+  visit(probe.exposed.value, '')
+  for (const item of probe.invoked) outgoing.invoke.add(item.channel)
+  for (const item of probe.sent) outgoing.send.add(item.channel)
+  return { outgoing, subscribed: new Set(probe.listeners.keys()) }
+}
+
+/**
+ * main.cjs 用 `webContents.send` 推给界面的通道。这些推送要有真实事件才会发生，跑不全，只能扫源码。
+ * 通道写成常量时去 `electron/` 里找定义；认不出来就抛错，不能当成没有。
+ */
+function mainPushChannels() {
+  const dir = path.dirname(MAIN_PATH)
+  const constants = new Map()
+  for (const file of fs.readdirSync(dir).filter((name) => name.endsWith('.cjs'))) {
+    const source = fs.readFileSync(path.join(dir, file), 'utf8')
+    for (const match of source.matchAll(/^const (\w+) = '(opennote:[^']+)'/gm)) constants.set(match[1], match[2])
+  }
+  const main = fs.readFileSync(MAIN_PATH, 'utf8')
+  const resolve = (expression) => {
+    const literal = /^'([^']+)'$/.exec(expression)
+    const channel = literal ? literal[1] : constants.get(expression)
+    if (!channel) throw new Error(`认不出 main.cjs 推送的通道：${expression}`)
+    return channel
+  }
+  const channels = new Set()
+  for (const match of main.matchAll(/webContents\.send\(\s*([^,)\s]+)/g)) {
+    // `relayToRenderer(channel, …)` 是唯一一处由调用方给通道名的，按它的调用点取。
+    if (match[1] !== 'channel') channels.add(resolve(match[1]))
+  }
+  const relays = [...main.matchAll(/(?<!function )relayToRenderer\(\s*([^,)\s]+)/g)]
+  assert.ok(relays.length > 0, 'main.cjs 里找不到 relayToRenderer 的调用点')
+  for (const match of relays) channels.add(resolve(match[1]))
+  return channels
+}
+
+// ---------------------------------------------------------------------------
 // 主流程
 // ---------------------------------------------------------------------------
 
@@ -1341,20 +1404,6 @@ async function main() {
     return `${Object.keys(arity).length} 项一致`
   })
 
-  await check('update 的五个 invoke 频道在主进程都有 handler（不是死调用）', async () => {
-    const channels = [
-      'opennote:update:status',
-      'opennote:update:check',
-      'opennote:update:download',
-      'opennote:update:cancel',
-      'opennote:update:restart',
-    ]
-    for (const channel of channels) {
-      assert.ok(harnessU.state.handlers.has(channel), `${channel} 必须注册 handler`)
-    }
-    return `${channels.length} 个通道配对`
-  })
-
   await check('未打包（isPackaged=false）时 supported=false：状态如实、check 不发请求、restart 明确拒绝', async () => {
     const status = await callU('opennote:update:status')
     assert.equal(status.supported, false)
@@ -1389,6 +1438,43 @@ async function main() {
     off()
     assert.equal((preload.listeners.get('opennote:update:changed') || []).length, 0, '退订后应移除监听')
     return '透传 + 退订正常'
+  })
+
+  section('IPC 通道全量配对：preload 与 main.cjs 两边一个都不能少')
+  await check('preload 能发出的每个通道，main.cjs 都注册了接收端', async () => {
+    const { outgoing } = preloadChannels()
+    const { handlers, listeners } = harnessU.state
+    const missing = [
+      ...[...outgoing.invoke].filter((channel) => !handlers.has(channel)),
+      ...[...outgoing.send].filter((channel) => !(listeners.get(channel) || []).length),
+    ]
+    assert.deepEqual(missing, [], `没有接收端的通道：${missing.join('、')}`)
+    return `invoke ${outgoing.invoke.size} 个 + send ${outgoing.send.size} 个，全部配对`
+  })
+
+  await check('main.cjs 注册的每个接收端，preload 都有入口能调到', async () => {
+    const { outgoing } = preloadChannels()
+    const { handlers, listeners } = harnessU.state
+    for (const channel of RETIRED_CHANNELS) {
+      assert.ok(handlers.has(channel), `${channel} 已经不在 main.cjs 里了，请从 RETIRED_CHANNELS 删掉`)
+      assert.equal(outgoing.invoke.has(channel), false, `${channel} 又被 preload 用上了，请从 RETIRED_CHANNELS 删掉`)
+    }
+    const dead = [
+      ...[...handlers.keys()].filter((channel) => !outgoing.invoke.has(channel) && !RETIRED_CHANNELS.includes(channel)),
+      ...[...listeners.keys()].filter((channel) => !outgoing.send.has(channel)),
+    ]
+    assert.deepEqual(dead, [], `没人能调到的接收端：${dead.join('、')}`)
+    return `${handlers.size} 个 handler + ${listeners.size} 个 listener（其中保留但已下线 ${RETIRED_CHANNELS.length} 个）`
+  })
+
+  await check('main.cjs 推给界面的事件与 preload 的订阅双向配对', async () => {
+    const { subscribed } = preloadChannels()
+    const pushed = mainPushChannels()
+    const unheard = [...pushed].filter((channel) => !subscribed.has(channel))
+    const silent = [...subscribed].filter((channel) => !pushed.has(channel))
+    assert.deepEqual(unheard, [], `发了没人听：${unheard.join('、')}`)
+    assert.deepEqual(silent, [], `听了没人发：${silent.join('、')}`)
+    return `${pushed.size} 个事件通道`
   })
 
   // ------------------------------------------------------------------ summary
