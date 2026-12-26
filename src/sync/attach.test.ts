@@ -226,6 +226,7 @@ describe("knownCursorFor：什么情况下**不认**游标", () => {
       cryptoMode: "none",
       protocolVersion: 1,
     });
+    ledger.cursorVersion = "v1";
     paths.forEach((path, index) => {
       ledger.files[path] = { bid: index + 1, localHash: "l", remoteHash: "r", rev: "1-a", imported: true, syncedAt: 0 };
     });
@@ -241,14 +242,25 @@ describe("knownCursorFor：什么情况下**不认**游标", () => {
      * 这正是「换成一个空文件夹后什么都不拉、必须手点同步」的那条：
      * 游标和服务端一致只说明**远端没动过**，不说明**本机有文件**。
      */
-    const store = createMemoryCursorStore({ [`${NOTEBOOK}|E:/notes`]: "42" });
+    const store = createMemoryCursorStore({ [`${NOTEBOOK}|E:/notes`]: { cursor: "42", ledgerVersion: "v1" } });
     const known = knownCursorFor(ledgerWith([]), store, `${NOTEBOOK}|E:/notes`)!;
     expect(known()).toBeNull();
   });
 
   it("账本非空 ⇒ 返回**该工作区**的游标（不串到别的工作区）", () => {
-    const store = createMemoryCursorStore({ [`${NOTEBOOK}|E:/a`]: "11", [`${NOTEBOOK}|E:/b`]: "22" });
+    const store = createMemoryCursorStore({
+      [`${NOTEBOOK}|E:/a`]: { cursor: "11", ledgerVersion: "v1" },
+      [`${NOTEBOOK}|E:/b`]: { cursor: "22", ledgerVersion: "v1" },
+    });
     expect(knownCursorFor(ledgerWith(["a.md"]), store, `${NOTEBOOK}|E:/a`)!()).toBe("11");
     expect(knownCursorFor(ledgerWith(["a.md"]), store, `${NOTEBOOK}|E:/b`)!()).toBe("22");
+  });
+
+  it("★ 版本号对不上（目录被还原成旧备份 / 旧账本没有版本号）⇒ 返回 null，连上时不会判成「已是最新」", () => {
+    const store = createMemoryCursorStore({ key: { cursor: "42", ledgerVersion: "v2" } });
+    const ledger = ledgerWith(["a.md"]);
+    expect(knownCursorFor(ledger, store, "key")!()).toBeNull();
+    delete ledger.cursorVersion;
+    expect(knownCursorFor(ledger, store, "key")!()).toBeNull();
   });
 });

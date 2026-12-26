@@ -39,18 +39,19 @@ import { createIgnoreRules, shouldSkipEntry, type IgnoreRules } from "./ignore";
 import { getDeviceId } from "./device";
 import { writeSyncLedger, type SyncLedger } from "./state";
 import type { HashCache } from "./hashCache";
-import type { CursorStore } from "./cursor";
+import { cursorForLedger, type CursorStore } from "./cursor";
 
 /** 接不上的原因（返回给 UI 显示 —— 不要只返回 `null` 让界面自己猜）。 */
 /**
  * 造一个「本机游标」读取函数，给 `stream` 连上时比对用。
  *
- * 两条纪律都在这一个函数里（所以它值得被单独测）：
+ * 三条纪律都在这一个函数里（所以它值得被单独测）：
  *
  * 1. **按工作区分键**（`cursorKey` 由调用方拼成「笔记本 + 工作区」）。
  *    共用一个键会让第二个工作区直接继承第一个的进度，然后一条都不拉。
  * 2. **账本为空时不认这个游标**。「游标和服务端一致」只说明远端没动过，
  *    不说明本机有文件 —— 全新 / 被清空的工作区必须老老实实同步一轮。
+ * 3. **与账本版本号对不上时不认**（目录被还原成旧备份）—— 否则连上就判成「已是最新」。
  */
 export function knownCursorFor(
   ledger: SyncLedger,
@@ -60,7 +61,7 @@ export function knownCursorFor(
   if (cursorStore === undefined) return undefined;
   return () => {
     if (Object.keys(ledger.files).length === 0) return null;
-    return cursorStore.load(cursorKey);
+    return cursorForLedger(cursorStore, cursorKey, ledger);
   };
 }
 export type AttachSkipReason =

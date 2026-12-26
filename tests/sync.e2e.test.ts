@@ -59,7 +59,7 @@ import { NotebookStore } from "../server/src/notebooks";
 import { createSyncLedger, readSyncLedger, writeSyncLedger } from "../src/sync/state";
 import { createPairingKeys, createVault, openFromPeer, openVault, pairingSecrets, sealForPeer } from "../src/sync/vault";
 import { createSyncSession } from "../src/sync/session";
-import type { CursorStore } from "../src/sync/cursor";
+import type { CursorStore, StoredCursor } from "../src/sync/cursor";
 import { createOpenNoteProvider } from "../src/sync/providers/opennote";
 import { deriveNotebookKey } from "../src/sync/accountKey";
 import { derivePathMapKey } from "../src/sync/crypto";
@@ -522,29 +522,30 @@ describe("明文模式：两台真实设备经真实 HTTP 互相同步", () => {
     await a.disk.write("notes/doc.md", "v1");
     await syncAndPersist(a);
 
-    let cursor: string | null = null;
+    let stored: StoredCursor | null = null;
     const cursorStore: CursorStore = {
-      load: () => cursor,
+      load: () => stored,
       save: (_key, value) => {
-        cursor = value;
+        stored = value;
       },
       clear: () => {
-        cursor = null;
+        stored = null;
       },
     };
     const b = await world.device({ cryptoMode: "none", authToken: account.authToken, notebookId, cursorStore });
     await syncAndPersist(b);
-    expect(cursor).not.toBeNull();
+    expect(stored).not.toBeNull();
 
     await a.disk.write("notes/doc.md", "v2 · 设备 A 改");
     await syncAndPersist(a);
-    cursor = "expired-cursor";
+    // 只让游标过期，账本版本号不动（对不上的话不会拿它去问服务端）。
+    stored = { ...stored!, cursor: "expired-cursor" };
 
     // `resynced: true` 只有收到服务端的 `resync: true` 才会出现；请求失败退回全树时是 false。
     const expired = await syncAndPersist(b);
     expect(expired.resynced).toBe(true);
     expect(await b.disk.read("notes/doc.md")).toBe("v2 · 设备 A 改");
-    expect(cursor).not.toBe("expired-cursor");
+    expect(stored!.cursor).not.toBe("expired-cursor");
 
     // 新游标可用：下一轮恢复成普通的增量同步。
     const next = await syncAndPersist(b);

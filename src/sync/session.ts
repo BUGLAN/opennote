@@ -40,7 +40,7 @@ import { pendingPushPaths } from "./pendingPush";
 import type { SyncLedger } from "./state";
 import type { WorkspaceSyncConfig } from "../data/workspaces";
 import type { HashCache } from "./hashCache";
-import type { CursorStore } from "./cursor";
+import { advanceCursor, cursorForLedger, type CursorStore } from "./cursor";
 import { createWorkspaceEngineDeps, openRemoteBytes, type SyncFileBackend } from "./workspaceFiles";
 import type { EngineLocalFile } from "./engine";
 
@@ -261,10 +261,10 @@ export function createSyncSession(options: SyncSessionOptions): SyncSession {
        * ★ 走**增量**：先问远端「自上轮以来变了吗」。
        *
        * 游标来自站点存储（`cursor.ts`：它是设备属性，不能跟着笔记本目录走）。
-       * 没有游标 ⇒ `since = null` ⇒ 引擎自动退化成全树比对（正确性优先）。
+       * 没有游标，或账本被还原成了旧备份（版本号对不上）⇒ `since = null` ⇒ 引擎自动退化成全树比对（正确性优先）。
        */
       const cursorKey = options.cursorKey ?? options.notebookId;
-      const since = options.cursorStore?.load(cursorKey) ?? null;
+      const since = options.cursorStore === undefined ? null : cursorForLedger(options.cursorStore, cursorKey, options.ledger);
       const base: SyncOnceInput = {
         provider: options.provider,
         ledger: options.ledger,
@@ -304,7 +304,9 @@ export function createSyncSession(options: SyncSessionOptions): SyncSession {
         await pathMap.publish(Object.keys(options.ledger.files), [...(result.deletedPaths ?? []), ...(result.remoteDeletedPaths ?? [])]);
       }
       // 只有真的拿到了游标才推进；拿不到就保持旧值 —— 下一轮会再问一次（安全方向）。
-      if (result.checkpoint !== null) options.cursorStore?.save(cursorKey, result.checkpoint);
+      if (result.checkpoint !== null && options.cursorStore !== undefined) {
+        advanceCursor(options.cursorStore, cursorKey, options.ledger, result.checkpoint);
+      }
       return result;
     },
     ...(options.onStatus === undefined ? {} : { onStatus: options.onStatus }),

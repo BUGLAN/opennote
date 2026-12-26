@@ -362,13 +362,15 @@ describe("每轮同步只扫描一次本地工作区", () => {
    ============================================================================ */
 
 describe("游标存储", () => {
+  const stored = (cursor: string) => ({ cursor, ledgerVersion: "v" });
+
   it("按笔记本分别保存，清掉后回到 null（= 退化成全树）", () => {
     const store = createMemoryCursorStore();
     expect(store.load("nb-1")).toBeNull();
-    store.save("nb-1", "5-g1AAAA");
-    store.save("nb-2", "7-g1AAAB");
-    expect(store.load("nb-1")).toBe("5-g1AAAA");
-    expect(store.load("nb-2")).toBe("7-g1AAAB");
+    store.save("nb-1", stored("5-g1AAAA"));
+    store.save("nb-2", stored("7-g1AAAB"));
+    expect(store.load("nb-1")).toEqual(stored("5-g1AAAA"));
+    expect(store.load("nb-2")).toEqual(stored("7-g1AAAB"));
     store.clear("nb-1");
     expect(store.load("nb-1")).toBeNull();
   });
@@ -387,8 +389,8 @@ describe("游标存储", () => {
     };
     const reasons: string[] = [];
     const store = createWebCursorStore(broken, { onUnavailable: (reason) => reasons.push(reason) });
-    expect(() => store.save("nb", "1-x")).not.toThrow();
-    expect(store.load("nb")).toBe("1-x");
+    expect(() => store.save("nb", stored("1-x"))).not.toThrow();
+    expect(store.load("nb")).toEqual(stored("1-x"));
     expect(reasons.length).toBe(1);
   });
 
@@ -399,11 +401,18 @@ describe("游标存储", () => {
       setItem: (key, value) => void map.set(key, value),
       removeItem: (key) => void map.delete(key),
     });
-    store.save("nb-a", "1-a");
-    store.save("nb-b", "1-b");
-    expect(store.load("nb-a")).toBe("1-a");
-    expect(store.load("nb-b")).toBe("1-b");
-    expect([...map.keys()].every((key) => key.startsWith("opennote.sync.cursor.v1."))).toBe(true);
+    store.save("nb-a", stored("1-a"));
+    store.save("nb-b", stored("1-b"));
+    expect(store.load("nb-a")).toEqual(stored("1-a"));
+    expect(store.load("nb-b")).toEqual(stored("1-b"));
+    expect([...map.keys()].every((key) => key.startsWith("opennote.sync.cursor.v2."))).toBe(true);
+  });
+
+  it("存着的内容不是认识的格式 ⇒ 当作没有游标", () => {
+    for (const raw of ["5-g1AAAA", "42", "null", '{"cursor":"42"}']) {
+      const store = createWebCursorStore({ getItem: () => raw, setItem: () => undefined, removeItem: () => undefined });
+      expect(store.load("nb")).toBeNull();
+    }
   });
 });
 

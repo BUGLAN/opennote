@@ -110,6 +110,12 @@ export interface SyncLedger {
   files: Record<string, SyncLedgerFile>;
   /** `path → 已经发出去、还没确认的推送`（见 `pendingPush.ts`）；没有时整个字段不存在。 */
   pendingPushes?: Record<string, PendingPush>;
+  /**
+   * 与本机游标配对的版本号（见 `cursor.ts`「账本被还原成旧备份怎么办」）。
+   *
+   * 只由 `advanceCursor()` 改。旧账本没有它 ⇒ 下一轮走一次全树，之后就有了。
+   */
+  cursorVersion?: string;
 }
 
 export interface CreateLedgerInput {
@@ -195,6 +201,7 @@ export async function readSyncLedger(target: FileSystemBackend): Promise<SyncLed
       bids: parsed.bids as Record<string, number>,
       files: parsed.files as Record<string, SyncLedgerFile>,
       ...(parsed.pendingPushes === undefined ? {} : { pendingPushes: parsed.pendingPushes }),
+      ...(typeof parsed.cursorVersion === "string" ? { cursorVersion: parsed.cursorVersion } : {}),
     };
   } catch (error) {
     console.warn("[opennote] 同步账本不是合法 JSON，按「还没开始同步」处理", error);
