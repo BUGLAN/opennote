@@ -145,8 +145,16 @@ export function Sidebar(rawProps: SidebarProps): ReactNode {
   const view = viewOf(tab);
   const [query, setQuery] = useState("");
   const searching = query.trim() !== "";
-  /** 命中的标签会整枝展开、一次画出几百行，晚一拍再画：先让输入的字和文件结果出来。 */
-  const tagQuery = useDeferredValue(query);
+  /*
+   * 命中的标签会整枝展开、一次画出几百行，整块晚一拍再画：先让输入的字（搜索框里的、正文里的）
+   * 和文件结果出来。`SearchTags` 有 memo，抢先的那次渲染里它的 props 都没变，直接跳过。
+   */
+  const tagSearch = useDeferredValue(useMemo(() => ({ query, library }), [query, library]));
+  const latestOpenNote = useRef(props.onOpenNote);
+  useEffect(() => {
+    latestOpenNote.current = props.onOpenNote;
+  });
+  const openFromTags = useCallback((id: Id) => latestOpenNote.current(id), []);
   const sections = ui.sidebarSections;
   const toggleSection = (key: keyof SidebarSections): void => {
     patchUi({ sidebarSections: { ...getUi().sidebarSections, [key]: !getUi().sidebarSections[key] } });
@@ -435,15 +443,15 @@ export function Sidebar(rawProps: SidebarProps): ReactNode {
               ) : (
                 <SearchBody query={query} activeId={activeId} onOpen={props.onOpenNote} showFolders={false} />
               )}
-              {tagQuery.trim() ? (
-                <TagsBody
-                  library={library}
+              {tagSearch.query.trim() ? (
+                <SearchTags
+                  library={tagSearch.library}
                   ui={ui}
                   scope={scope}
                   activeId={activeId}
-                  filter={tagQuery}
+                  filter={tagSearch.query}
                   onScope={props.onScope}
-                  onOpen={props.onOpenNote}
+                  onOpen={openFromTags}
                   asSearchResult
                 />
               ) : null}
@@ -1415,6 +1423,9 @@ function TagsBody({
     </div>
   );
 }
+
+/** 搜索结果里的标签：行多，props 没变就不重画。 */
+const SearchTags = memo(TagsBody);
 
 interface TagBranchProps {
   entry: VisibleTagNode;

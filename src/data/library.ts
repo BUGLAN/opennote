@@ -3471,16 +3471,19 @@ export function tagTree(state: LibraryState, options: { sort?: SortKey } = {}): 
   return roots;
 }
 
+/** 一次搜索最多要多少条。 */
+const SEARCH_LIMIT = 80;
+
 export interface SearchHit {
   note: Note;
   score: number;
   snippet: string;
 }
 
-export function searchNotes(query: string, options: { limit?: number; sort?: SortKey } = {}): SearchHit[] {
+/** 命中的笔记，按相关度排好、截到 `limit` 条。不带摘要：生成摘要要把正文再去一遍标记，只在要显示时才做。 */
+function rankNotes(query: string, limit: number): { note: Note; score: number; position: number }[] {
   const q = query.trim().toLowerCase();
   if (!q) return [];
-  const { limit = 80, sort = "updated" } = options;
   const state = libraryStore.get();
   const terms = q.split(/\s+/).filter(Boolean);
   const raw: { note: Note; score: number; position: number }[] = [];
@@ -3512,7 +3515,11 @@ export function searchNotes(query: string, options: { limit?: number; sort?: Sor
     score += Math.max(0, 8 - Math.floor((Date.now() - note.updatedAt) / 86_400_000));
     raw.push({ note, score, position });
   }
+  return raw.sort((a, b) => b.score - a.score || b.note.updatedAt - a.note.updatedAt).slice(0, limit);
+}
 
+export function searchNotes(query: string, options: { limit?: number; sort?: SortKey } = {}): SearchHit[] {
+  const { limit = SEARCH_LIMIT, sort = "updated" } = options;
   const buildSnippet = (note: Note, position: number): string => {
     const text = (
       noteKind(note) === "note" ? stripMarkdown(splitFrontMatter(note.content).body) : searchableText(note)
@@ -3526,10 +3533,7 @@ export function searchNotes(query: string, options: { limit?: number; sort?: Sor
     return `${start > 0 ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}`;
   };
 
-  const hits = raw
-    .sort((a, b) => b.score - a.score || b.note.updatedAt - a.note.updatedAt)
-    .slice(0, limit)
-    .map((entry) => ({ note: entry.note, score: entry.score, snippet: buildSnippet(entry.note, entry.position) }));
+  const hits = rankNotes(query, limit).map((entry) => ({ note: entry.note, score: entry.score, snippet: buildSnippet(entry.note, entry.position) }));
   return sort === "updated" ? hits : hits.sort((a, b) => a.note.title.localeCompare(b.note.title, "zh-Hans-CN"));
 }
 
@@ -3609,7 +3613,7 @@ export function treeFilterFor(query: string): { notes: Set<Id>; folders: Set<Id>
   const notes = new Set<Id>();
   const folders = new Set<Id>();
 
-  for (const hit of searchNotes(text)) {
+  for (const hit of rankNotes(text, SEARCH_LIMIT)) {
     notes.add(hit.note.id);
     if (!hit.note.folderId) continue;
     for (const folder of folderPath(hit.note.folderId, state.folders)) folders.add(folder.id);
