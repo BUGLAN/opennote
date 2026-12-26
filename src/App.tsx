@@ -100,7 +100,7 @@ import { collectLocalFiles, planPull, planPush, pullChanges, pushChanges, resolv
 import { GithubDialogHost } from "./components/GithubDialog";
 import { ShareDialogHost } from "./components/ShareDialog";
 import { StoragePersistenceNotice } from "./components/StoragePersistenceNotice";
-import { CommandPalette, type PaletteEntry } from "./components/CommandPalette";
+import { CommandPalette } from "./components/CommandPalette";
 import { ContentWidthHandles } from "./components/ContentWidthHandles";
 import { EditorPane } from "./components/EditorPane";
 import { cursorStore, reportCursor } from "./components/cursorStore";
@@ -277,7 +277,6 @@ export default function App(): ReactNode {
     headingsRef.current = next;
     return next;
   }, [activeIsNote, deferredContent]);
-  const tags = useMemo(() => allTags(library), [library]);
   const workspaces = useMemo(() => listWorkspaces(), [registry]);
 
   /* ------------------------------------------------------------- lifecycle */
@@ -1463,63 +1462,6 @@ export default function App(): ReactNode {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scope, hasWorkspace]);
 
-  /* --------------------------------------------------------------- palette */
-
-  const paletteEntries = useMemo<PaletteEntry[]>(() => {
-    const noteEntries: PaletteEntry[] = Object.values(library.notes)
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-      .slice(0, 500)
-      .map((note) => ({
-        id: `note:${note.id}`,
-        kind: "note",
-        title: note.title,
-        sub: [folderPathLabel(note.folderId, library.folders), note.tags.join(" ")].filter(Boolean).join(" · "),
-        icon: "note",
-        keywords: `${note.tags.join(" ")} ${note.id}`,
-        run: () => openNote(note.id),
-      }));
-
-    const commandEntries: PaletteEntry[] = commands
-      .filter((command) => !command.enabled || command.enabled())
-      .map((command) => ({
-        id: `cmd:${command.id}`,
-        kind: "command",
-        title: command.label,
-        sub: command.group,
-        icon: command.icon,
-        shortcut: command.shortcut,
-        keywords: `${command.group} ${command.id}`,
-        run: () => command.run(),
-      }));
-
-    const headingEntries: PaletteEntry[] = headings.map((heading, index) => ({
-      id: `heading:${index}`,
-      kind: "heading",
-      title: heading.text,
-      sub: `本页 · H${heading.level}`,
-      icon: "outline",
-      run: () => jumpToHeading(heading.line),
-    }));
-
-    const tagEntries: PaletteEntry[] = tags.map(({ tag, count }) => ({
-      id: `tag:${tag}`,
-      kind: "tag",
-      title: `#${tag}`,
-      sub: `${count} 篇笔记`,
-      icon: "hash",
-      run: () => {
-        setSidebarOpen(true);
-        setTab("tags");
-        // 跳进来先把祖先链展开（revealNoteInTree 的标签版），不然记号落在收着的分支里。
-        revealTag(tag);
-        setScope({ kind: "tag", tag });
-      },
-    }));
-
-    return [...commandEntries, ...headingEntries, ...noteEntries, ...tagEntries];
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [library.notes, library.folders, commands, headings, tags]);
-
   /* ---------------------------------------------------------------- render */
 
   const locationLabel = activeNote ? folderPathLabel(activeNote.folderId, library.folders) : "—";
@@ -1747,7 +1689,7 @@ export default function App(): ReactNode {
           lockedIds={editorLockedIds}
           settings={ui}
           getTitles={() => Object.values(library.notes).map((note) => note.title)}
-          getTags={() => tags.map((entry) => entry.tag)}
+          getTags={() => allTags(library).map((entry) => entry.tag)}
           onDocChange={(id, doc) => {
             updateNoteContent(id, doc);
           }}
@@ -1881,7 +1823,24 @@ export default function App(): ReactNode {
 
       {/* 浮层统一套 Presence：关掉时多留 120ms 放退场动画（见 components/presence.tsx）。 */}
       <Presence>
-        {palette ? <CommandPalette mode={palette} entries={paletteEntries} onClose={() => setPalette(null)} /> : null}
+        {palette ? (
+          <CommandPalette
+            mode={palette}
+            library={library}
+            commands={commands}
+            headings={headings}
+            onOpenNote={openNote}
+            onOpenTag={(tag) => {
+              setSidebarOpen(true);
+              setTab("tags");
+              // 跳进来先把祖先链展开（revealNoteInTree 的标签版），不然记号落在收着的分支里。
+              revealTag(tag);
+              setScope({ kind: "tag", tag });
+            }}
+            onJumpToHeading={jumpToHeading}
+            onClose={() => setPalette(null)}
+          />
+        ) : null}
       </Presence>
       <Presence>
         {settingsOpen ? (

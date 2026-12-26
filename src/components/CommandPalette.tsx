@@ -1,24 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { fuzzyRank, highlightRanges } from "../lib/fuzzy";
+import { highlightRanges } from "../lib/fuzzy";
+import { buildPaletteEntries, searchPalette, type PaletteEntry, type PaletteSource } from "../lib/palette";
 import { cn } from "../lib/utils";
-import { Icon, type IconName } from "./Icons";
+import { Icon } from "./Icons";
 
-export interface PaletteEntry {
-  id: string;
-  kind: "note" | "command" | "heading" | "tag";
-  title: string;
-  sub?: string;
-  icon: IconName;
-  shortcut?: string;
-  keywords?: string;
-  /** Filled in by the palette when a query matches. */
-  ranges?: [number, number][];
-  run(): void;
-}
-
-interface CommandPaletteProps {
+interface CommandPaletteProps extends PaletteSource {
   mode: "all" | "commands";
-  entries: PaletteEntry[];
   onClose(): void;
 }
 
@@ -29,7 +16,9 @@ const KIND_LABEL: Record<PaletteEntry["kind"], string> = {
   tag: "标签",
 };
 
-export function CommandPalette({ mode, entries, onClose }: CommandPaletteProps): ReactNode {
+/** 只在打开时挂载，条目也在这里构建：关着时打字改动笔记库，不会重建条目和标签汇总。 */
+export function CommandPalette({ mode, onClose, ...source }: CommandPaletteProps): ReactNode {
+  const { library, commands, headings } = source;
   const [query, setQuery] = useState(mode === "commands" ? ">" : "");
   const [active, setActive] = useState(0);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -40,29 +29,12 @@ export function CommandPalette({ mode, entries, onClose }: CommandPaletteProps):
     inputRef.current?.setSelectionRange(1, 1);
   }, []);
 
-  const results = useMemo<PaletteEntry[]>(() => {
-    const raw = query.trim();
-    let scoped = entries;
-    let text = raw;
-    if (raw.startsWith(">")) {
-      scoped = entries.filter((entry) => entry.kind === "command" || entry.kind === "heading");
-      text = raw.slice(1).trim();
-    } else if (raw.startsWith("#")) {
-      scoped = entries.filter((entry) => entry.kind === "tag");
-      text = raw.slice(1).trim();
-    }
-    if (!text) return scoped.slice(0, 60);
-    return fuzzyRank(
-      text,
-      scoped,
-      (entry) => [
-        { text: entry.title, weight: 1 },
-        { text: entry.keywords ?? "", weight: 0.5 },
-        { text: entry.sub ?? "", weight: 0.35 },
-      ],
-      60,
-    ).map((ranked) => ({ ...ranked.item, ranges: ranked.ranges }));
-  }, [entries, query]);
+  const entries = useMemo(
+    () => buildPaletteEntries(source),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [library.notes, library.folders, commands, headings],
+  );
+  const results = useMemo(() => searchPalette(entries, query), [entries, query]);
 
   useEffect(() => {
     setActive(0);
