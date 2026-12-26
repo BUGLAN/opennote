@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
   collapseFolder,
   deleteFolder,
@@ -145,6 +145,8 @@ export function Sidebar(rawProps: SidebarProps): ReactNode {
   const view = viewOf(tab);
   const [query, setQuery] = useState("");
   const searching = query.trim() !== "";
+  /** 命中的标签会整枝展开、一次画出几百行，晚一拍再画：先让输入的字和文件结果出来。 */
+  const tagQuery = useDeferredValue(query);
   const sections = ui.sidebarSections;
   const toggleSection = (key: keyof SidebarSections): void => {
     patchUi({ sidebarSections: { ...getUi().sidebarSections, [key]: !getUi().sidebarSections[key] } });
@@ -433,16 +435,18 @@ export function Sidebar(rawProps: SidebarProps): ReactNode {
               ) : (
                 <SearchBody query={query} activeId={activeId} onOpen={props.onOpenNote} showFolders={false} />
               )}
-              <TagsBody
-                library={library}
-                ui={ui}
-                scope={scope}
-                activeId={activeId}
-                filter={query}
-                onScope={props.onScope}
-                onOpen={props.onOpenNote}
-                asSearchResult
-              />
+              {tagQuery.trim() ? (
+                <TagsBody
+                  library={library}
+                  ui={ui}
+                  scope={scope}
+                  activeId={activeId}
+                  filter={tagQuery}
+                  onScope={props.onScope}
+                  onOpen={props.onOpenNote}
+                  asSearchResult
+                />
+              ) : null}
             </>
           ) : (
             <>
