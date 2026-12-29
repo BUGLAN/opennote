@@ -48,7 +48,7 @@ import { resolveCursorStore } from "./cursor";
 import { createDesktopEventStream, supportsDesktopStream } from "./desktopStream";
 import type { EventStreamLike } from "./stream";
 import { createWorkspaceSyncBinding, type BindingPhase } from "./binding";
-import { createDefaultIgnoreRules, GITIGNORE_FILE, readGitignoreText, shouldSkipEntry } from "./ignore";
+import { createDefaultIgnoreRules, createIgnoreRules, GITIGNORE_FILE, GitignoreReadError, readGitignoreText, shouldSkipEntry } from "./ignore";
 import { onWorkspaceWrite } from "../fs/writeLog";
 import { normalizePath } from "../fs/paths";
 import { setUnsavedEditKeeper, type KeepOutcome, type UnsavedEdit } from "./mode";
@@ -100,6 +100,8 @@ export interface SyncUiState {
   phase: BindingPhase;
   /** `skipped` 时的原因（对话框据此解释「为什么没同步」）。 */
   reason: AttachSkipReason | null;
+  /** 因为根 `.gitignore` 停下时的具体错误（第几行 / 读文件报的错）；别的情况没有。 */
+  message?: string | null;
   status: SyncStatus | null;
   /** 最近一次成功同步的概要；null = 本次会话还没同步过。 */
   last: LastSyncSummary | null;
@@ -270,7 +272,12 @@ function onBindingStatus(status: SyncStatus): void {
 function onBindingPhase(phase: BindingPhase): void {
   // 跳过 = 没有会话在跑，原因由 `reason` 说；之前那次的失败不能还挂着。
   if (phase === "skipped") clearStatus();
-  syncUiStore.set((prev) => ({ ...prev, phase, reason: phase === "skipped" ? binding.reason() : null }));
+  syncUiStore.set((prev) => ({
+    ...prev,
+    phase,
+    reason: phase === "skipped" ? binding.reason() : null,
+    message: phase === "skipped" ? (gitignoreProblem?.message ?? null) : null,
+  }));
 }
 
 function onBindingLog(line: string): void {
@@ -788,8 +795,99 @@ const SUPERSEDED: AttachResult = { ok: false, reason: "disabled", message: "已�
  */
 async function attachCurrent(): Promise<AttachResult> {
   const result = await attachCurrentInner();
-  if (!result.ok && result !== SUPERSEDED && result.reason !== "other-tab") releaseSyncLock();
+  if (result === SUPERSEDED) return result;
+  if (!result.ok && result.reason !== "other-tab") releaseSyncLock();
+  gitignoreProblem = asGitignoreProblem(result);
+  gitignoreOff?.();
+  gitignoreOff = gitignoreProblem === null ? null : listenForGitignore();
   return result;
+}
+
+/* ============================================================================
+   因为根 `.gitignore` 停着
+   ============================================================================ */
+
+interface GitignoreProblem {
+  reason: "gitignore-unreadable" | "gitignore-invalid";
+  message: string;
+}
+/** 最近一次接入是不是停在根 `.gitignore` 上（读不出来 / 解析失败）。 */
+let gitignoreProblem: GitignoreProblem | null = null;
+/** 停着时除了写入通知还在听的（见 `listenForGitignore`）；接上 / 关掉时退订。 */
+let gitignoreOff: (() => void) | null = null;
+/** 每次核对 +1：先后两次核对交错时，只有后一次的结论算数。 */
+let gitignoreCheck = 0;
+/** 读到空的 / 读不到时，隔这么久再看一次：别的程序可能正写到一半（先清空或先删掉，再写）。 */
+const GITIGNORE_SETTLE_MS = 1000;
+
+function asGitignoreProblem(result: AttachResult): GitignoreProblem | null {
+  if (result.ok || (result.reason !== "gitignore-unreadable" && result.reason !== "gitignore-invalid")) return null;
+  return { reason: result.reason, message: result.message };
+}
+
+const pausedByGitignore = (): boolean => gitignoreProblem !== null && binding.phase() === "skipped";
+
+function unreadableGitignore(error: unknown): GitignoreProblem {
+  // 界面标题已经说了「同步已暂停」，这里只要读文件报的那句。
+  const message = error instanceof GitignoreReadError ? error.detail : error instanceof Error ? error.message : String(error);
+  return { reason: "gitignore-unreadable", message };
+}
+
+/** 写入通知里没有的两种：别的标签页改的（停着的时候没有锁，没在听它们），和桌面版只改了权限的（文件监听不一定报，回到窗口时再看）。 */
+function listenForGitignore(): () => void {
+  const recheck = (): void => void recheckGitignore();
+  const key = currentRecord === null ? null : lockKeyFor(currentRecord);
+  if (key !== null) {
+    return onTabMessage(key, (message) => {
+      if (message.type === "files" && message.paths.includes(GITIGNORE_FILE)) recheck();
+    });
+  }
+  if (typeof window === "undefined") return () => undefined;
+  window.addEventListener("focus", recheck);
+  return () => window.removeEventListener("focus", recheck);
+}
+
+/**
+ * `.gitignore` 可能变了：因为它停着的话，好了就重新接上，还是坏的就只更新原因。
+ *
+ * 先自己读一遍再决定，不直接去接：改来改去都是坏的时，不该每次都重走一遍接入。
+ * 真正用的规则由接入时重新读，不用这里读到的。
+ */
+async function recheckGitignore(): Promise<void> {
+  // 正在接：它可能已经读过旧的那一份，等它有结论再看。
+  await attaching;
+  const backend = currentBackend;
+  if (backend === null || !pausedByGitignore()) return;
+  const check = ++gitignoreCheck;
+  const token = attachToken;
+  const outdated = (): boolean => check !== gitignoreCheck || token !== attachToken;
+  const problem = await findGitignoreProblem(backend, outdated);
+  if (outdated()) return;
+  if (problem === null) {
+    void startBinding();
+    return;
+  }
+  gitignoreProblem = problem;
+  syncUiStore.set((prev) => ({ ...prev, ...problem }));
+}
+
+async function findGitignoreProblem(backend: FileSystemBackend, outdated: () => boolean): Promise<GitignoreProblem | null> {
+  const read = (): Promise<string> => readGitignoreText((path) => backend.readText(path));
+  let text: string;
+  try {
+    text = await read();
+    if (text.trim() === "") {
+      await new Promise((resolve) => setTimeout(resolve, GITIGNORE_SETTLE_MS));
+      if (outdated()) return null;
+      // 整个文件夹都读不到（移动硬盘拔了）时也是「找不到」，不能当成删掉了它。
+      await backend.list("");
+      text = await read();
+    }
+  } catch (error) {
+    return unreadableGitignore(error);
+  }
+  const invalid = createIgnoreRules(text).lastError();
+  return invalid === null ? null : { reason: "gitignore-invalid", message: invalid.message };
 }
 
 /** attach 的真身：读密钥 → 标签页互斥 → （E2EE）解锁 → 账本 → attach。可预期的跳过返回 ok:false。 */
@@ -883,11 +981,8 @@ async function attachCurrentInner(): Promise<AttachResult> {
   try {
     gitignoreText = await readGitignoreText((path) => backend.readText(path));
   } catch (error) {
-    return {
-      ok: false,
-      reason: "gitignore-unreadable",
-      message: error instanceof Error ? error.message : String(error),
-    };
+    if (token !== attachToken) return SUPERSEDED;
+    return { ok: false, ...unreadableGitignore(error) };
   }
   /*
    * 实时推送：网页/移动用 `EventSource`；桌面端由主进程建流、经 IPC 推事件
@@ -987,7 +1082,7 @@ async function attachCurrentInner(): Promise<AttachResult> {
    */
   if (token !== attachToken) {
     void ledgerWrites.seal();
-    return result;
+    return result.ok ? result : SUPERSEDED;
   }
   if (result.ok) {
     activeSession = result.session;
@@ -1037,6 +1132,8 @@ export function closeWorkspaceSync(): Promise<void> {
   currentRecord = null;
   currentBackend = null;
   attachToken += 1;
+  gitignoreOff?.();
+  gitignoreOff = null;
   unsubscribeWorkspaceWrites();
   binding.stop();
   releaseSyncLock();
@@ -1085,16 +1182,21 @@ function subscribeWorkspaceWrites(): void {
     // 说不出路径的外部改动：没法按路径过滤，先核对本地有没有真改动再决定推不推。
     if (write.pathsUnknown) {
       if (!activeSession && lockWait) postToTabs({ type: "local-write", key: lockWait.key });
-      else void checkLocalChangesAndSchedule();
+      else {
+        void checkLocalChangesAndSchedule();
+        void recheckGitignore();
+      }
       return;
     }
     /*
      * `.gitignore` 自己不同步，但它改变的是同步范围：运行中改了之后必须重新扫描。
      * 具体重读发生在下一轮 `syncOnce` 开头（`loadIgnoreRules`），这里只负责触发。
+     * 因为它停着（没有会话）时看它好了没有。
      */
     if (write.paths.some((path) => normalizePath(path) === GITIGNORE_FILE)) {
       if (activeSession) activeSession.runner.scheduleAfterLocalWrite();
       else if (lockWait) postToTabs({ type: "local-write", key: lockWait.key });
+      else void recheckGitignore();
       return;
     }
     // 全是忽略路径（账本 / 元数据 / 收件箱暂存）⇒ 这一批与同步范围无关。
@@ -1149,7 +1251,8 @@ export async function manualSync(): Promise<SyncOnceResult | null> {
   if (activeSession === null && lockWait !== null) return askHolder(lockWait, { method: "sync" }).then(() => null);
   // 接入失败、正等着退避重试：点「现在重试」就立刻重新接，不等定时器。
   // 云端笔记本已不存在时没有退避在等，重试也不会好：等用户决定要不要重新上传。
-  if (binding.phase() === "idle" && currentRecord !== null && sessionStatus?.phase !== "notebook-gone") await startBinding();
+  const waitingToRetry = binding.phase() === "idle" && sessionStatus?.phase !== "notebook-gone";
+  if (currentRecord !== null && (waitingToRetry || pausedByGitignore())) await startBinding();
   return (await binding.controller()?.syncNow()) ?? null;
 }
 

@@ -651,7 +651,8 @@ async function main() {
   console.log('Opennote IPC 安全自测（stub electron + 真实 electron/main.cjs）')
   console.log(`node=${process.version} platform=${process.platform}`)
 
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'opennote-ipc-check-'))
+  // macOS 的临时目录在符号链接后面，监听报的是真实路径：用真实路径，路径断言才对得上。
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'opennote-ipc-check-')))
   const userDataA = path.join(base, 'userData-a')
   const userDataC = path.join(base, 'userData-c')
   const ws = path.join(base, 'workspace')
@@ -1029,6 +1030,31 @@ async function main() {
     const total = workspaceEvents().length - before
     assert.equal(total, 1, '一次改动只通知一次（去抖）')
     return `收到 ${total} 次 v2 通知`
+  })
+  await check('外部改、删根目录 .gitignore 会通知；别的忽略路径不会', async () => {
+    const contents = stateA.windows[0].webContents
+    const paths = () =>
+      contents.sent
+        .filter((item) => item.channel === 'opennote:fs:workspace-changed')
+        .flatMap((item) => item.args[0].changes.map((change) => change.path))
+    const waitFor = async (from) => {
+      const deadline = Date.now() + 3000
+      while (Date.now() < deadline && !paths().slice(from).includes('.gitignore')) await delay(25)
+      return paths().slice(from)
+    }
+    const target = path.join(ws, '.gitignore')
+    const start = paths().length
+    fs.mkdirSync(path.join(ws, 'dist'), { recursive: true })
+    fs.writeFileSync(path.join(ws, 'dist', 'out.md'), 'x', 'utf8')
+    fs.writeFileSync(path.join(ws, 'dist', '.gitignore'), 'x', 'utf8')
+    fs.writeFileSync(target, 'build/\n', 'utf8')
+    const written = await waitFor(start)
+    assert.ok(written.includes('.gitignore'), '改了应通知')
+    assert.ok(!written.some((item) => item.startsWith('dist/')), 'dist 里的不通知')
+    const changed = paths().length
+    fs.rmSync(target)
+    assert.deepEqual(await waitFor(changed), ['.gitignore'])
+    return '改、删都通知'
   })
   await check('unwatchWorkspace 生效（不再通知）', async () => {
     assert.equal(await callA('opennote:fs:unwatchWorkspace', ws), true)

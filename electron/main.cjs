@@ -115,7 +115,8 @@ function createIgnoreFilter(safeRoot) {
   if (!ignoreRulesModule) return fallbackShouldIgnore
   try {
     const rules = ignoreRulesModule.createIgnoreRules(readWorkspaceGitignore(safeRoot))
-    return (rel) => rules.shouldIgnore(rel)
+    // 根目录 `.gitignore` 自己不同步，但它变了同步范围就变了，要让渲染层知道。
+    return (rel) => rel !== '.gitignore' && rules.shouldIgnore(rel)
   } catch (error) {
     console.warn('[opennote] 构造忽略规则失败，退回内置过滤', error && error.message)
     return fallbackShouldIgnore

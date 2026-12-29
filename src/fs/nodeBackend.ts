@@ -3,6 +3,19 @@ import { assertSafeRelative } from "./paths";
 import type { FileSystemBackend } from "./types";
 
 /**
+ * Electron 给 `ipcRenderer.invoke` 的报错加了前缀（`Error invoking remote method '…': Error: `），
+ * 去掉它，让错误和别的后端一样以「找不到：<path>」这类原话开头（调用方靠它区分「不存在」和「读不出来」）。
+ */
+async function viaIpc<T>(call: Promise<T>): Promise<T> {
+  try {
+    return await call;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(message.replace(/^Error invoking remote method '[^']*': (?:Error: )?/, ""), { cause: error });
+  }
+}
+
+/**
  * Desktop backend: the renderer talks to Node's `fs` through the Electron
  * preload bridge, so a workspace is a real folder on the user's disk.
  */
@@ -14,18 +27,18 @@ export function createNodeBackend(rootPath: string, bridge: OpennoteBridge): Fil
     label: "本机磁盘",
     canWrite: true,
 
-    list: (relPath) => bridge.fs.list(rootPath, safe(relPath)),
-    readText: (relPath) => bridge.fs.readText(rootPath, safe(relPath)),
-    readBytes: (relPath) => bridge.fs.readBytes(rootPath, safe(relPath)),
-    writeText: (relPath, text) => bridge.fs.writeText(rootPath, safe(relPath), text),
+    list: (relPath) => viaIpc(bridge.fs.list(rootPath, safe(relPath))),
+    readText: (relPath) => viaIpc(bridge.fs.readText(rootPath, safe(relPath))),
+    readBytes: (relPath) => viaIpc(bridge.fs.readBytes(rootPath, safe(relPath))),
+    writeText: (relPath, text) => viaIpc(bridge.fs.writeText(rootPath, safe(relPath), text)),
     writeBytes: async (relPath, data) => {
       const bytes = data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : data;
-      await bridge.fs.writeBytes(rootPath, safe(relPath), bytes);
+      await viaIpc(bridge.fs.writeBytes(rootPath, safe(relPath), bytes));
     },
-    mkdir: (relPath) => bridge.fs.mkdir(rootPath, safe(relPath)),
-    remove: (relPath, options) => bridge.fs.remove(rootPath, safe(relPath), options),
-    move: (from, to) => bridge.fs.move(rootPath, safe(from), safe(to)),
-    exists: (relPath) => bridge.fs.exists(rootPath, safe(relPath)),
-    stat: (relPath) => bridge.fs.stat(rootPath, safe(relPath)),
+    mkdir: (relPath) => viaIpc(bridge.fs.mkdir(rootPath, safe(relPath))),
+    remove: (relPath, options) => viaIpc(bridge.fs.remove(rootPath, safe(relPath), options)),
+    move: (from, to) => viaIpc(bridge.fs.move(rootPath, safe(from), safe(to))),
+    exists: (relPath) => viaIpc(bridge.fs.exists(rootPath, safe(relPath))),
+    stat: (relPath) => viaIpc(bridge.fs.stat(rootPath, safe(relPath))),
   };
 }

@@ -64,8 +64,7 @@ describe("根 .gitignore 解析失败", () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.reason).toBe("gitignore-invalid");
-      expect(result.message).toContain("解析失败");
-      expect(result.message).toContain("坏行");
+      expect(result.message).toBe("坏行");
     }
   });
 });

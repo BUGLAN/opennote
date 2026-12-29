@@ -49,6 +49,7 @@ import { manualSync, setWorkspaceSyncEnabled, syncUiStore } from "../../sync/app
 import { passphraseProblem } from "../../sync/vault";
 import { SyncFailures } from "./SyncFailures";
 import { ConflictPanel } from "../ConflictPanel";
+import { GitignoreHero, describeGitignorePause } from "./GitignoreHero";
 import { PendingDeletions } from "./PendingDeletions";
 import { Icon } from "../Icons";
 import { Modal } from "../Overlays";
@@ -762,6 +763,8 @@ function currentStatusText(ui: ReturnType<typeof syncUiStore.get>): string | nul
   if (ui.reason === "other-server") return "绑的是另一台服务器";
   if (ui.reason === "other-tab") return ui.last?.conflicts.length ? `${ui.last.conflicts.length} 篇待处理` : "正在另一个标签页里同步";
   if (ui.reason === "other-account" || ui.status?.phase === "notebook-gone") return describeRebind(ui);
+  const paused = describeGitignorePause(ui.reason);
+  if (paused !== null) return paused;
   const status = ui.status;
   if (!status) return ui.phase === "attaching" ? "正在连接…" : null;
   if (status.phase === "syncing") return status.progress && status.progress.total > 0 ? `同步中 ${status.progress.done} / ${status.progress.total}` : "同步中…";
@@ -795,6 +798,7 @@ function Hero({ workspace }: { workspace: WorkspaceRecord | null }): ReactNode {
     return <HeroBox attn icon="info" title="这个笔记本绑的是另一台服务器" sub={`它绑的是 ${config.baseUrl}，而这台设备登录的是 ${account.account?.server}。关掉它的同步再打开，就会改绑到当前服务器（按名字合并）。`} />;
   }
   if (ui.reason === "other-account" || ui.status?.phase === "notebook-gone") return <RebindHero workspace={workspace} ui={ui} />;
+  if (describeGitignorePause(ui.reason) !== null) return <GitignoreHero ui={ui} />;
   if (ui.reason === "other-tab" && conflicts.length === 0) {
     return <HeroBox icon="info" title="这个笔记本正在另一个标签页里同步" sub="同一时间只让一个标签页同步，免得重复上传、互相覆盖同步记录。这里照常编辑，改动会交给那边上传；关掉那个标签页后，这里会自动接手。" />;
   }

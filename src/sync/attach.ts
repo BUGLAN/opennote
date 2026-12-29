@@ -87,7 +87,7 @@ export type AttachSkipReason =
 export type AttachResult =
   | { ok: true; controller: SyncController; /** 建好的会话（provider/ledger 供冲突裁决用）。 */
       session: SyncSession }
-  | { ok: false; reason: AttachSkipReason; message: string };
+  | { ok: false; reason: AttachSkipReason; /** `gitignore-*` 时只有具体错误（第几行 / 读文件报的错），别的是一句完整的话。 */ message: string };
 
 export interface AttachWorkspaceSyncOptions {
   record: WorkspaceRecord;
@@ -221,11 +221,7 @@ export async function attachWorkspaceSync(options: AttachWorkspaceSyncOptions): 
   const scanRules = options.rules ?? createIgnoreRules(options.gitignoreText ?? "");
   const gitignoreError = scanRules.lastError();
   if (gitignoreError !== null) {
-    return {
-      ok: false,
-      reason: "gitignore-invalid",
-      message: `根目录 .gitignore 解析失败：${gitignoreError.message}；为避免同步范围被意外放大，这个笔记本暂时不同步`,
-    };
+    return { ok: false, reason: "gitignore-invalid", message: gitignoreError.message };
   }
   const session = createSyncSession({
     config,

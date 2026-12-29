@@ -211,6 +211,17 @@ describe("读取与热更新 .gitignore", () => {
     await expect(readGitignoreText(async () => "*.log\n")).resolves.toBe("*.log\n");
   });
 
+  it("编译不出来的行（含取反的）当场报出是第几行，不等扫描到一半才抛", () => {
+    const rules = createIgnoreRules("*.log\n");
+    for (const [line, text] of [["\\\\(", "build/\r\n\\\\(\r\n"], ["!\\\\(", "# 注释\n!\\\\(\n"], ["!!\\\\(", "\n!!\\\\("]] as const) {
+      expect(rules.replace(text)).toEqual({ code: "parse", message: `第 2 行「${line}」` });
+      expect(rules.shouldIgnore("x.log")).toBe(true);
+      expect(createIgnoreRules(text).lastError()?.message).toBe(`第 2 行「${line}」`);
+    }
+    // 看着古怪、git 也接受的行照常放行。
+    expect(createIgnoreRules("[z-a]\n(\n!\n\\!x\n\\#x\n*.[a-\n").lastError()).toBeNull();
+  });
+
   it("replace 成功才替换；解析失败保留旧规则并返回结构化错误", () => {
     const rules = createIgnoreRules("*.log\n");
     expect(rules.replace("*.bak\n")).toBeNull();

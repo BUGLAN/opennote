@@ -54,7 +54,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.GITIGNORE_FILE = void 0;
+exports.GitignoreReadError = exports.GITIGNORE_FILE = void 0;
 exports.isMissingFileError = isMissingFileError;
 exports.readGitignoreText = readGitignoreText;
 exports.createIgnoreRules = createIgnoreRules;
@@ -71,6 +71,15 @@ function isMissingFileError(error) {
     const message = error instanceof Error ? error.message : String(error ?? "");
     return message.startsWith("找不到：") || /ENOENT|no such file|does not exist|not found/i.test(message);
 }
+/** 根 `.gitignore` 在，但读不出来。`detail` 是读文件时报的原话。 */
+class GitignoreReadError extends Error {
+    detail;
+    constructor(detail) {
+        super(`读取根目录 .gitignore 失败：${detail}；为避免同步范围被意外放大，同步已暂停`);
+        this.detail = detail;
+    }
+}
+exports.GitignoreReadError = GitignoreReadError;
 /**
  * 读根目录 `.gitignore`：**只有「不存在」才返回空串**。
  *
@@ -85,7 +94,7 @@ async function readGitignoreText(readText) {
         if (isMissingFileError(error))
             return "";
         const detail = error instanceof Error ? error.message : String(error);
-        throw new Error(`读取根目录 .gitignore 失败：${detail}；为避免同步范围被意外放大，同步已暂停`);
+        throw new GitignoreReadError(detail);
     }
 }
 /**
@@ -162,6 +171,23 @@ function builtInIgnored(relPath, isDir) {
     return false;
 }
 /**
+ * 逐行试编译，坏的那行抛出「第几行、写的什么」。
+ *
+ * `ignore` 到第一次匹配才编译正则，坏行在 `add()` 时不报错，要等扫描到一半才抛。
+ */
+function assertRulesCompile(text) {
+    text.split(/\r?\n/).forEach((line, index) => {
+        // 取反的规则单独匹配时会被跳过，编译不到：去掉 `!` 再试（后面若还有 `!` / `#`，那是字面量）。
+        const pattern = line.startsWith("!") ? line.slice(1).replace(/^[!#]/, "\\$&") : line;
+        try {
+            (0, ignore_1.default)().add(pattern).ignores("a");
+        }
+        catch (error) {
+            throw new Error(`第 ${index + 1} 行「${line}」`, { cause: error });
+        }
+    });
+}
+/**
  * 造一份判定器。`gitignoreText` 是**工作区根目录** `.gitignore` 的内容（没有就传 `""`）。
  *
  * 解析失败（罕见：`.gitignore` 里有 `ignore` 包不接受的行）时**降级为「没有 .gitignore」**
@@ -184,6 +210,7 @@ function createIgnoreRules(gitignoreText = "") {
                 lastError = null;
                 return null;
             }
+            assertRulesCompile(nextSource);
             // `ignore()` 默认就是 gitignore 语义；显式传空 base 表示「相对工作区根」。
             matcher = (0, ignore_1.default)().add(nextSource);
             source = nextSource;

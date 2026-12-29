@@ -61,6 +61,13 @@ export function isMissingFileError(error: unknown): boolean {
   return message.startsWith("找不到：") || /ENOENT|no such file|does not exist|not found/i.test(message);
 }
 
+/** 根 `.gitignore` 在，但读不出来。`detail` 是读文件时报的原话。 */
+export class GitignoreReadError extends Error {
+  constructor(readonly detail: string) {
+    super(`读取根目录 .gitignore 失败：${detail}；为避免同步范围被意外放大，同步已暂停`);
+  }
+}
+
 /**
  * 读根目录 `.gitignore`：**只有「不存在」才返回空串**。
  *
@@ -73,7 +80,7 @@ export async function readGitignoreText(readText: (path: string) => Promise<stri
   } catch (error) {
     if (isMissingFileError(error)) return "";
     const detail = error instanceof Error ? error.message : String(error);
-    throw new Error(`读取根目录 .gitignore 失败：${detail}；为避免同步范围被意外放大，同步已暂停`);
+    throw new GitignoreReadError(detail);
   }
 }
 
@@ -176,6 +183,23 @@ function builtInIgnored(relPath: string, isDir: boolean): boolean {
 }
 
 /**
+ * 逐行试编译，坏的那行抛出「第几行、写的什么」。
+ *
+ * `ignore` 到第一次匹配才编译正则，坏行在 `add()` 时不报错，要等扫描到一半才抛。
+ */
+function assertRulesCompile(text: string): void {
+  text.split(/\r?\n/).forEach((line, index) => {
+    // 取反的规则单独匹配时会被跳过，编译不到：去掉 `!` 再试（后面若还有 `!` / `#`，那是字面量）。
+    const pattern = line.startsWith("!") ? line.slice(1).replace(/^[!#]/, "\\$&") : line;
+    try {
+      ignore().add(pattern).ignores("a");
+    } catch (error) {
+      throw new Error(`第 ${index + 1} 行「${line}」`, { cause: error });
+    }
+  });
+}
+
+/**
  * 造一份判定器。`gitignoreText` 是**工作区根目录** `.gitignore` 的内容（没有就传 `""`）。
  *
  * 解析失败（罕见：`.gitignore` 里有 `ignore` 包不接受的行）时**降级为「没有 .gitignore」**
@@ -199,6 +223,7 @@ export function createIgnoreRules(gitignoreText = ""): IgnoreRules {
         lastError = null;
         return null;
       }
+      assertRulesCompile(nextSource);
       // `ignore()` 默认就是 gitignore 语义；显式传空 base 表示「相对工作区根」。
       matcher = ignore().add(nextSource);
       source = nextSource;
