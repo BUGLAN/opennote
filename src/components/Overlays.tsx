@@ -247,6 +247,12 @@ export function DialogHost(): ReactNode {
     );
   }
 
+  const decline = () => {
+    if (request.kind === "confirm") request.resolve(false);
+    else request.resolve(null);
+    dialogStore.set(null);
+  };
+
   const submit = () => {
     if (request.kind === "prompt") {
       const next = value.trim();
@@ -266,7 +272,7 @@ export function DialogHost(): ReactNode {
         footer={
           <>
             <div className="spacer" />
-            <button type="button" className="btn" onClick={closeDialog} autoFocus={request.danger === true}>
+            <button type="button" className="btn" onClick={decline} autoFocus={request.danger === true}>
               {request.cancelLabel ?? "取消"}
             </button>
             <button

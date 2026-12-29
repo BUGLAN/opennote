@@ -34,7 +34,8 @@ export interface PromptRequest extends BaseRequest {
 
 export interface ConfirmRequest extends BaseRequest {
   kind: "confirm";
-  resolve: (value: boolean) => void;
+  /** 两个按钮是 `true` / `false`；按 Esc、点叉、点外面关掉是 `null`。 */
+  resolve: (value: boolean | null) => void;
 }
 
 /**
@@ -93,6 +94,16 @@ export function askText(options: {
   });
 }
 
+interface ConfirmOptions {
+  title: string;
+  message?: string;
+  note?: string;
+  rows?: { k: string; v: string }[];
+  confirmLabel?: string;
+  cancelLabel?: string;
+  danger?: boolean;
+}
+
 /**
  * 应用内确认框（**不要用 `window.confirm` / 主进程的系统框**）。
  *
@@ -101,15 +112,12 @@ export function askText(options: {
  * 2. `rows` 说清后果；`confirmLabel` 用**动词**（「停止同步」），不用「确定」。
  * 3. 危险动作用 `danger: true` —— 红色只给真正的危险，默认焦点落在「取消」。
  */
-export function askConfirm(options: {
-  title: string;
-  message?: string;
-  note?: string;
-  rows?: { k: string; v: string }[];
-  confirmLabel?: string;
-  cancelLabel?: string;
-  danger?: boolean;
-}): Promise<boolean> {
+export async function askConfirm(options: ConfirmOptions): Promise<boolean> {
+  return (await askEither(options)) === true;
+}
+
+/** 两个按钮各做一件事（`cancelLabel` 那个不是「取消」）时用这个：直接关掉返回 `null`，什么都不该做。 */
+export function askEither(options: ConfirmOptions): Promise<boolean | null> {
   return new Promise((resolve) => {
     dialogStore.set({
       kind: "confirm",
@@ -129,9 +137,7 @@ export function askConfirm(options: {
 export function closeDialog(): void {
   const request = dialogStore.get();
   if (!request) return;
-  if (request.kind === "prompt") request.resolve(null);
-  else if (request.kind === "folder") request.resolve(null);
-  else request.resolve(false);
+  request.resolve(null);
   dialogStore.set(null);
 }
 

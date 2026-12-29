@@ -2827,9 +2827,10 @@ export async function purgeNote(id: Id): Promise<void> {
   }
 }
 
-export async function emptyTrash(): Promise<number> {
+/** 返回清掉了几条；没清成是 `null`。 */
+export async function emptyTrash(): Promise<number | null> {
   const target = backend;
-  if (!target) return 0;
+  if (!target) return null;
   const ids = Object.keys(libraryStore.get().trash);
   const purging = new Set(ids);
   const count = ids.length;
@@ -2842,7 +2843,7 @@ export async function emptyTrash(): Promise<number> {
     return count;
   } catch (error) {
     reportError(error, "清空回收站失败");
-    return 0;
+    return null;
   }
 }
 
@@ -2964,13 +2965,16 @@ export function isDescendant(candidate: Id, ancestor: Id): boolean {
   return descendantFolderIds(ancestor).includes(candidate);
 }
 
-/** `trash` 时返回文件夹在回收站里的路径（撤回要用，见 `restoreFolder`）；没删成、或只删文件夹时是 `null`。 */
+/**
+ * 返回里面的东西去了哪：`trash` 是文件夹在回收站里的路径（撤回要用，见 `restoreFolder`），
+ * `promote` 是上一级文件夹（根目录是空串）。没删成是 `null`。
+ */
 export async function deleteFolder(id: Id, mode: "trash" | "promote"): Promise<Id | null> {
   const folder = libraryStore.get().folders[id];
   const target = backend;
   if (!folder || !target) return null;
   const within = (path: Id): boolean => path === id || path.startsWith(`${id}/`);
-  let trashed: Id | null = null;
+  let movedTo: Id | null = null;
   try {
     await flushAll();
     if (mode === "trash") {
@@ -2980,7 +2984,7 @@ export async function deleteFolder(id: Id, mode: "trash" | "promote"): Promise<I
       // Move the entire directory, including nested notes and their assets,
       // before touching the in-memory tree. No recursive delete follows this.
       await target.move(id, trashPath);
-      trashed = trashPath;
+      movedTo = trashPath;
       await moveHistory(target, id, trashPath);
       meta = {
         ...meta,
@@ -3017,16 +3021,18 @@ export async function deleteFolder(id: Id, mode: "trash" | "promote"): Promise<I
       // Everything moved out, so the now-empty directory must go recursively:
       // `recursive: false` throws ERR_FS_EISDIR on the desktop backend (D06).
       await target.remove(id, { recursive: true });
+      movedTo = parent;
       meta = { ...meta, expanded: meta.expanded.filter((path) => !within(path)) };
     }
     patchUi({ expanded: getUi().expanded.filter((path) => !within(path)) });
     await flushMeta();
     await rescanWorkspace();
   } catch (error) {
-    reportError(error, "删除文件夹失败");
     await rescanWorkspace().catch(() => undefined);
+    // 重扫会清掉旧的 error，得放在后面说（同 restoreNote）。
+    reportError(error, "删除文件夹失败");
   }
-  return trashed;
+  return movedTo;
 }
 
 /**

@@ -25,7 +25,6 @@ import {
   setEditorComposing,
   setSidebarTab,
   setStarred,
-  trashNote,
   updateNoteContent,
   useLibrary,
   watchLibraryErrors,
@@ -120,6 +119,7 @@ import { finishGithubSignIn, loadAccount, signInPrefillStore, syncAccountStore }
 import type { NotebookSummary } from "../shared/contract";
 import { activeBackend } from "./data/library";
 import { TabBar } from "./components/TabBar";
+import { announceCreated, trashOne } from "./components/treeBatchMenu";
 import { WindowControls } from "./components/WindowControls";
 import { bridge as editorBridge, setBridge } from "./editor/bridge";
 /* 画布（无限画布 MVP）：types 与 controller 都无三方依赖，静态 import 不破坏懒加载；
@@ -1209,7 +1209,7 @@ export default function App(): ReactNode {
     const note = createNote({ folderId: folderId === undefined ? currentFolderId(scope) : folderId, content: "" });
     // 新建的空白笔记就是要写：移动端直接进编辑器，不先给一页空的阅读视图。
     markMobileEditing(note.id, true);
-    notify("已新建笔记", { action: { label: "移到回收站", run: () => trashNote(note.id) } });
+    announceCreated(note, "已新建笔记");
     // 焦点由 EditorPane 的「成为活跃标签」effect 接管：新标签的实例挂载后它自己会
     // requestMeasure + focus —— 这里再抢一次 rAF 反而会扑在旧的（已隐藏的）实例上。
   };
@@ -1219,7 +1219,7 @@ export default function App(): ReactNode {
     // 无 folder 参数（命令面板）：落在工作区根目录，落点可预测（笔记则跟随当前文件夹）；
     // 侧栏文件夹右键菜单传入所在文件夹，画布就建在那里。
     const canvas = createCanvas(folderId == null ? undefined : { folderId });
-    notify("已新建画布", { action: { label: "移到回收站", run: () => trashNote(canvas.id) } });
+    announceCreated(canvas, "已新建画布");
   };
 
   /*
@@ -1368,9 +1368,7 @@ export default function App(): ReactNode {
           duplicateLibraryNote(activeNote.id);
         },
         trashNote: () => {
-          if (!activeNote) return;
-          trashNote(activeNote.id);
-          notify(`「${activeNote.title}」已移入回收站`);
+          if (activeNote) void trashOne(activeNote);
         },
         copyMarkdown: async () => {
           if (!activeNote) return;

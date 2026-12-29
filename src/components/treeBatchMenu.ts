@@ -1,4 +1,4 @@
-import { folderChoiceList, folderPath, folderPathLabel, getLibrary, setStarred } from "../data/library";
+import { folderChoiceList, folderPath, folderPathLabel, getLibrary, onIdsRemapped, setStarred, trashNote } from "../data/library";
 import { commonParent, moveItems, topLevelItems, trashItems, type BatchResult, type TreeItem, type UndoableBatch } from "../data/treeBatch";
 import type { Id, Note } from "../data/types";
 import { askConfirm, askFolder } from "../lib/dialogs";
@@ -61,8 +61,21 @@ async function trashBatch(items: readonly TreeItem[]): Promise<void> {
   report(await trashItems(items), "移入回收站");
 }
 
-export async function trashOne({ id, title }: Note): Promise<void> {
+export async function trashOne({ id, title, trashed }: Note): Promise<void> {
+  if (trashed) {
+    notify(`「${title}」已经在回收站里`);
+    return;
+  }
   report(await trashItems([{ kind: "note", id }]), "移入回收站", `「${title}」`);
+}
+
+/** 新建之后的提示。文件可能马上被改名（磁盘上已有同名的、用户自己改了），「移到回收站」要跟着新路径走。 */
+export function announceCreated(note: Note, message: string): void {
+  let { id } = note;
+  const stop = onIdsRemapped((replace) => (id = replace(id)));
+  const duration = 6000;
+  notify(message, { duration, action: { label: "移到回收站", run: () => void trashNote(id) } });
+  setTimeout(stop, duration);
 }
 
 export function batchMenu(selected: readonly TreeItem[]): MenuItem[] {

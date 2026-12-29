@@ -41,7 +41,7 @@ import type { WorkspaceRecord } from "../data/workspaces";
 import { topLevelItems, type TreeItem } from "../data/treeBatch";
 import { CANVAS_NOTE_DRAG_MIME } from "../canvas/types";
 import { isCapacitorNative } from "../fs";
-import { askConfirm, askFolder, askText } from "../lib/dialogs";
+import { askConfirm, askEither, askFolder, askText } from "../lib/dialogs";
 import { copyPathToClipboard, noteAbsolutePath } from "../lib/notePath";
 import { sealIconUrl } from "../lib/sealIcon";
 import { createStore, useStore } from "../lib/store";
@@ -1124,15 +1124,16 @@ function folderMenu(folder: Folder, props: SidebarProps): MenuItem[] {
       danger: true,
       separatorBefore: true,
       run: async () => {
-        const mode = await askConfirm({
+        const withNotes = await askEither({
           title: `删除「${folder.name}」？`,
           message: "文件夹里的笔记可以一起放进回收站，也可以移到上一层保留。",
           confirmLabel: "连同笔记一起删除",
           cancelLabel: "只删文件夹",
           danger: true,
         });
-        await deleteFolder(folder.id, mode ? "trash" : "promote");
-        notify(mode ? "文件夹与笔记已移入回收站" : "文件夹已删除，笔记已上移");
+        if (withNotes === null) return;
+        if ((await deleteFolder(folder.id, withNotes ? "trash" : "promote")) === null) return;
+        notify(withNotes ? "文件夹与笔记已移入回收站" : "文件夹已删除，笔记已上移");
       },
     },
   ];
@@ -1424,11 +1425,12 @@ function TrashList({ library, onOpen }: { library: LibraryState; onOpen: (id: Id
               className="icon-btn"
               style={{ width: 20, height: 20 }}
               title="恢复"
-              onClick={(event) => {
+              onClick={async (event) => {
                 // 行本身可点（在编辑器里打开），动作按钮不许把这一下也带上。
                 event.stopPropagation();
-                restoreNote(note.id);
-                notify("已恢复");
+                const { path, assetsWarning } = await restoreNote(note.id);
+                // 没恢复成、附件没跟上，数据层都已经说了。
+                if (path !== null && !assetsWarning) notify("已恢复");
               }}
             >
               <Icon name="rotate" size={13} />
@@ -1470,6 +1472,7 @@ function TrashList({ library, onOpen }: { library: LibraryState; onOpen: (id: Id
             });
             if (!ok) return;
             const removed = await emptyTrash();
+            if (removed === null) return;
             notify(
               removed
                 ? `已清空回收站：${removed} 条笔记及其历史快照、附件都已删除`
