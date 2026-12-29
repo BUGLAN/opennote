@@ -109,7 +109,7 @@ import { HistoryDialog, SettingsDialog, ShortcutsDialog, type SettingsSectionId 
 import { Icon } from "./components/Icons";
 import { InboxPanel } from "./components/InboxPanel";
 import { ConflictDialogHost, installImportConflictDialog, uninstallImportConflictDialog } from "./components/ConflictDialog";
-import { DialogHost, MenuHost, Toasts, openMenu } from "./components/Overlays";
+import { DialogHost, MenuHost, Toasts, menuStore, openMenu } from "./components/Overlays";
 import { Outline } from "./components/Outline";
 import { ReadingView, scrollReadingToLine } from "./components/ReadingView";
 import { Sidebar, currentFolderId, focusSidebarSearch, revealTag, type Scope } from "./components/Sidebar";
@@ -1403,6 +1403,8 @@ export default function App(): ReactNode {
 
   const commandsRef = useRef(commands);
   commandsRef.current = commands;
+  const switcherOpenRef = useRef(switcherOpen);
+  switcherOpenRef.current = switcherOpen;
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -1424,7 +1426,8 @@ export default function App(): ReactNode {
         setShortcutsOpen(false);
         setHistoryOpen(false);
         setSwitcherOpen(false);
-        setDrawer((current) => (current === "outline" ? null : current));
+        // 抽屉上面还开着菜单或笔记本切换器时，这一下只关它们。
+        if (menuStore.get() === null && !switcherOpenRef.current) setDrawer(null);
       }
     };
     window.addEventListener("keydown", onKey);
