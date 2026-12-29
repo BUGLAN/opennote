@@ -252,9 +252,10 @@ export interface SyncOnceInput {
    */
   skipPush?: (path: string, hash: string) => { reason: RejectedPush["reason"] | "refused"; message: string } | null;
   /**
-   * 把账本**立刻**落盘，写完才 resolve；写不进去就 reject（这一轮随之中止，一个字节都不推）。
+   * 把账本**立刻**落盘，写完才 resolve；写不进去就 reject（这一轮随之中止，还没推 / 没写的都不再动）。
    *
-   * 引擎在发推送请求之前调一次：要发的是哪一版必须先记到盘上，见 `pendingPush.ts`。
+   * 引擎在发推送请求之前、把下载写进本机之前各调一次：要发 / 要写的是哪一版必须先记到盘上，
+   * 见 `pendingPush.ts`、`pendingPull.ts`。
    * 不给 = 调用方不落盘（纯内存的用例）。
    */
   persistLedger?: () => Promise<void>;

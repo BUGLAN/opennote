@@ -147,6 +147,7 @@ describe("旧账本（1 号版本，没有远端视图）", () => {
     downgrade(disk, (ledger) => {
       ledger.files["a.md"]!.pendingConflict = { kind: "both-modified", localId: "l", remoteId: "r", at: 5 };
       ledger.pendingPushes = { "n.md": { base: null, hashes: ["h"] } };
+      ledger.pendingPulls = { "docs/c.md": { base: null, hash: "h", diskPath: "Docs/c.md" } };
       ledger.pendingDeletions = [{ side: "pull", path: "b.md" }, { side: "push", path: "x.md", decision: "restore" }];
       ledger.diskPaths = { "docs/b.md": "Docs/b.md" };
     });

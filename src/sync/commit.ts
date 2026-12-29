@@ -15,6 +15,7 @@
 
 import { advanceCursor, type CursorStore } from "./cursor";
 import type { ItemFailure } from "./itemFailures";
+import { clearPendingPull } from "./pendingPull";
 import { clearPendingPush } from "./pendingPush";
 import type { SyncProvider } from "./provider-types";
 import type { EngineConflict, RejectedPush, SyncLogEvent, SyncOnceResult } from "./roundTypes";
@@ -85,6 +86,7 @@ export function recordOutcome(ledger: SyncLedger, outcome: ItemOutcome, now: num
       return;
     case "pulled":
       alignBaseline(ledger, outcome.path, outcome, now);
+      clearPendingPull(ledger, outcome.path);
       if (outcome.diskPath !== undefined) (ledger.diskPaths ??= {})[outcome.path] = outcome.diskPath;
       return;
     case "removed":
@@ -100,12 +102,17 @@ export function recordOutcome(ledger: SyncLedger, outcome: ItemOutcome, now: num
       // 基线（CAS 依据）**一个字都不改**，远端现在那一版只进视图和冲突标记。
       markConflict(ledger, outcome.conflict, now, { formatChecked: outcome.formatChecked === true });
       if (outcome.current !== undefined) noteRemote(ledger, outcome.conflict.path, outcome.current);
+      clearPendingPull(ledger, outcome.conflict.path);
       // 远端有了明确的答复，不再是「没确认」。
       if (outcome.during === "push") clearPendingPush(ledger, outcome.conflict.path);
       return;
-    case "rejected":
     case "failed":
+      clearPendingPull(ledger, outcome.failure.path);
+      return;
     case "vanished":
+      clearPendingPull(ledger, outcome.path);
+      return;
+    case "rejected":
       return;
   }
 }

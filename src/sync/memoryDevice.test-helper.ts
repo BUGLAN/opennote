@@ -39,7 +39,7 @@ export type Disk = ReturnType<typeof memoryDisk>;
 
 /** 打开一次应用：账本从盘上读（没有就新建），游标沿用这台设备的。 */
 export async function openApp(disk: Disk, provider: SyncProvider, extra: Partial<AttachWorkspaceSyncOptions> = {}) {
-  const ledger = (await readSyncLedger(disk.backend)) ?? createSyncLedger({ baseUrl: BASE, notebookId: NOTEBOOK, cryptoMode: "none", protocolVersion: 2 });
+  const ledger = (await readSyncLedger(disk.backend)) ?? createSyncLedger({ baseUrl: BASE, notebookId: NOTEBOOK, cryptoMode: extra.record?.sync?.cryptoMode ?? "none", protocolVersion: 2 });
   const attached = await attachWorkspaceSync({
     record: { id: "w", name: "笔记", kind: "node", location: "/x", addedAt: 0, lastOpenedAt: 0, sync: { enabled: true, baseUrl: BASE, notebookId: NOTEBOOK, cryptoMode: "none", accountRef: "a" } },
     backend: disk.backend,

@@ -97,7 +97,7 @@ export interface SyncSessionOptions {
   onApplied?: (paths: string[]) => void;
   /** 一轮之中每完成一个文件回调一次（账本心跳落盘的挂点；界面用的进度在 `onStatus` 里）。 */
   onProgress?: (progress: SyncProgress) => void;
-  /** 推送之前把账本立刻落盘（见 `SyncOnceInput.persistLedger`）。 */
+  /** 推送、写本机之前把账本立刻落盘（见 `SyncOnceInput.persistLedger`）。 */
   persistLedger?: () => Promise<void>;
   /** 每一轮成功都回调（含纯推送）—— 账本落盘的挂点，见 runner 的说明。 */
   onSynced?: (result: SyncOnceResult) => void;

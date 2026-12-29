@@ -43,6 +43,7 @@ import type { FileSystemBackend } from "../fs/types";
 import type { ConflictKind } from "./conflicts";
 import { assertSafeLocalMetaPayload } from "./boundary";
 import type { CryptoMode } from "../../shared/contract";
+import type { PendingPull } from "./pendingPull";
 import type { PendingPush } from "./pendingPush";
 
 /** 账本文件（`.opennote/sync.json`）。与 `.opennote/github.json`（旧的手动通道）**互相独立，绝不合并**。 */
@@ -158,6 +159,8 @@ export interface SyncLedger {
   remoteView?: RemoteView;
   /** `path → 已经发出去、还没确认的推送`（见 `pendingPush.ts`）；没有时整个字段不存在。 */
   pendingPushes?: Record<string, PendingPush>;
+  /** `path → 正要写进本机、还没记账的拉取`（见 `pendingPull.ts`）；没有时整个字段不存在。 */
+  pendingPulls?: Record<string, PendingPull>;
   /**
    * 与本机游标配对的版本号（见 `cursor.ts`「账本被还原成旧备份怎么办」）。
    *
@@ -233,6 +236,19 @@ function readPendingDeletions(value: unknown): PendingDeletion[] {
   });
 }
 
+/** 没记账的拉取：形状不对的条目不认 —— 不认只是多问一次，认错会盖掉本机的改动。 */
+function readPendingPulls(value: unknown): Record<string, PendingPull> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value as Record<string, Partial<PendingPull> | null>).filter(
+      ([, item]) =>
+        typeof item?.hash === "string" &&
+        (item.base === null || typeof item.base === "string") &&
+        (item.diskPath === undefined || typeof item.diskPath === "string"),
+    ),
+  ) as Record<string, PendingPull>;
+}
+
 /** 远端视图：有一条形状不对就整份不要（当成没有，下一轮列整棵树），不拿残缺的视图去推断删除。 */
 function readRemoteView(value: unknown): RemoteView | undefined {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
@@ -272,6 +288,7 @@ export async function readSyncLedger(target: FileSystemBackend): Promise<SyncLed
     if (!parsed.bids || typeof parsed.bids !== "object") return null;
     if (!parsed.files || typeof parsed.files !== "object") return null;
     const pendingDeletions = readPendingDeletions(parsed.pendingDeletions);
+    const pendingPulls = readPendingPulls(parsed.pendingPulls);
     const remoteView = parsed.version === SYNC_LEDGER_VERSION ? readRemoteView(parsed.remoteView) : undefined;
     return {
       version: SYNC_LEDGER_VERSION,
@@ -286,6 +303,7 @@ export async function readSyncLedger(target: FileSystemBackend): Promise<SyncLed
       files: parsed.files as Record<string, SyncLedgerFile>,
       ...(remoteView === undefined ? {} : { remoteView }),
       ...(parsed.pendingPushes === undefined ? {} : { pendingPushes: parsed.pendingPushes }),
+      ...(Object.keys(pendingPulls).length > 0 ? { pendingPulls } : {}),
       ...(typeof parsed.cursorVersion === "string" ? { cursorVersion: parsed.cursorVersion } : {}),
       ...(pendingDeletions.length > 0 ? { pendingDeletions } : {}),
       ...(parsed.diskPaths && typeof parsed.diskPaths === "object" ? { diskPaths: parsed.diskPaths as Record<string, string> } : {}),
@@ -350,8 +368,8 @@ export function noteRemote(ledger: SyncLedger, path: string, entry: { hash: stri
     : { hash: entry.hash, rev: entry.rev };
 }
 
-/** 两边对上了：本机这一版与远端这一版配成一对，记成新的基线。冲突标记随之去掉。 */
-export function alignBaseline(
+/** 本机这一版与远端这一版配成一对，记成新的基线。冲突标记随之去掉。**不碰远端视图**，平常用 `alignBaseline`。 */
+export function setBaseline(
   ledger: SyncLedger,
   path: string,
   sides: { localHash: string; remote: { hash: string; rev: string | null } },
@@ -365,6 +383,16 @@ export function alignBaseline(
     imported: true,
     syncedAt,
   };
+}
+
+/** 两边**此刻**对上了：记成新的基线，远端视图也跟到这一版。 */
+export function alignBaseline(
+  ledger: SyncLedger,
+  path: string,
+  sides: { localHash: string; remote: { hash: string; rev: string | null } },
+  syncedAt: number,
+): void {
+  setBaseline(ledger, path, sides, syncedAt);
   noteRemote(ledger, path, sides.remote);
 }
 

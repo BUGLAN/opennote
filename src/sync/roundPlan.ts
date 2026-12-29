@@ -6,7 +6,7 @@
  *
  * ## 谁先谁后
  *
- * 1. 整理账本：清掉旧墓碑；上一轮其实推成功了的先认账（`pendingPush.ts`）；换上新的远端视图；
+ * 1. 整理账本：清掉旧墓碑；上一轮其实写成了、推成了的先认账（`pendingPull.ts`、`pendingPush.ts`）；换上新的远端视图；
  * 2. 只改大小写的改名：别的设备改了名 ⇒ 先返回 `follow-renames`，本机跟着改完名、重新扫描后**再算一次**；
  * 3. 大小写碰撞整组隔离；挂着的冲突重新核对；执行用户点过的「恢复」；
  * 4. `planPush` / `planPull` 三方比对，再减去不该动的；
@@ -24,6 +24,7 @@ import { recheckConflict } from "./conflictRecheck";
 import { applyRestores, guardDeletions, pendingPullPaths } from "./deletionGuard";
 import { applyTruncationGuard, planPull, planPush, type BaselineLike } from "./diff";
 import { nameLocal, type LocalScan } from "./localScan";
+import { settlePendingPulls } from "./pendingPull";
 import { settlePendingPushes } from "./pendingPush";
 import type { RemoteState } from "./remoteView";
 import type { EngineConflict, EngineLocalFile, SyncLogEvent } from "./roundTypes";
@@ -135,6 +136,7 @@ function draftOf(ledger: SyncLedger, remote: PlanInput["remote"]): SyncLedger {
   // 没列全的树不能存成视图：下一轮要重新列，而不是拿残缺的一份去叠变更。
   if (remote.truncated) delete draft.remoteView;
   if (ledger.pendingPushes !== undefined) draft.pendingPushes = structuredClone(ledger.pendingPushes);
+  if (ledger.pendingPulls !== undefined) draft.pendingPulls = structuredClone(ledger.pendingPulls);
   if (ledger.pendingDeletions !== undefined) draft.pendingDeletions = ledger.pendingDeletions.map((item) => ({ ...item }));
   if (ledger.diskPaths !== undefined) draft.diskPaths = { ...ledger.diskPaths };
   return draft;
@@ -157,6 +159,9 @@ export function planRound(input: PlanInput): RoundPlan | FollowRenamesPlan {
   const remote = new Map<string, RemoteEntry>(Object.entries(input.remote.view).filter(([path]) => !ignored(path)));
   /** 磁盘上的真名；`localFiles` 则是账本里的名字，两者只在目录大小写上可能不同（见 `diskPaths`）。 */
   const onDisk = new Set([...scan.files, ...scan.failed].map((file) => file.path));
+  // 上一轮写进了本机但没记下来的，先认成基线（见 `pendingPull.ts`）；它可能补上磁盘上的真名，所以要在换名字之前。
+  const pulledLate = settlePendingPulls(ledger, remote, { scan, now, ignored });
+  if (pulledLate.length > 0) logs.push({ kind: "pull", detail: { confirmedLate: pulledLate.length } });
   if (!scanIncomplete) pruneDiskPaths(ledger, onDisk);
   const named = nameLocal(ledger, scan);
   const unreadable = named.unreadableFiles;

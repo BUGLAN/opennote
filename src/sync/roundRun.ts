@@ -10,7 +10,7 @@ import type { SyncLedger } from "./state";
 export interface RoundRun {
   provider: SyncProvider;
   deps: SyncEngineDeps;
-  /** 正在用的账本。除了「没确认的推送」（`pendingPush.ts`），只能经 `record` 改。 */
+  /** 正在用的账本。除了「没确认的推送」「没记账的拉取」（`pendingPush.ts`、`pendingPull.ts`），只能经 `record` 改。 */
   ledger: SyncLedger;
   plan: RoundPlan;
   concurrency: number;

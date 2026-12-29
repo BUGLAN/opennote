@@ -2,12 +2,17 @@
 
 import { runBounded, splitBatches } from "./batching";
 import { foldersToAlign } from "./caseRename";
+import { notePendingPull } from "./pendingPull";
 import { SyncProviderError, type ProviderReadResult } from "./provider-types";
 import type { PlannedPull } from "./roundPlan";
 import { recordChangedSinceScan, type RoundRun } from "./roundRun";
 
 export async function pullItems(run: RoundRun): Promise<void> {
   const items = await alignFolders(run);
+  if (items.length === 0) return;
+  // ★ 先落盘、再写本机（整轮一次）：写完还没记账就退出时，下一次要靠它认出「本机那版就是拉下来的」。
+  for (const item of items) notePendingPull(run.ledger, item.path, item.sha, diskPathOf(run, item.path));
+  await run.persist();
   if (typeof run.provider.readMany !== "function" || items.length <= 1) {
     await runBounded(items, run.concurrency, (item) => pullOne(run, item));
     return;
@@ -48,6 +53,20 @@ async function alignFolders(run: RoundRun): Promise<PlannedPull[]> {
   return items;
 }
 
+/** 这一条写下去之后，在磁盘上叫什么。 */
+function diskPathOf({ plan }: RoundRun, path: string): string {
+  return plan.local.has(path) ? path : plan.spellOnDisk(path);
+}
+
+/** 取到的比计划里的又新了：真正要写的是取到的这一版，改记它，写之前再落一次盘。一批最多一次，平时不发生。 */
+async function noteReadVersions(run: RoundRun, reads: readonly [PlannedPull, ProviderReadResult | null][]): Promise<void> {
+  let changed = false;
+  for (const [{ path }, read] of reads) {
+    if (read !== null && notePendingPull(run.ledger, path, read.hash, diskPathOf(run, path))) changed = true;
+  }
+  if (changed) await run.persist();
+}
+
 /** 单独取一条并落地；取不到（只关它自己的错）记进清单。 */
 async function pullOne(run: RoundRun, item: PlannedPull): Promise<void> {
   let read: ProviderReadResult | null;
@@ -57,6 +76,7 @@ async function pullOne(run: RoundRun, item: PlannedPull): Promise<void> {
     run.fail(item.path, "pull", error);
     return;
   }
+  await noteReadVersions(run, [[item, read]]);
   await writePulled(run, item, read);
 }
 
@@ -92,12 +112,13 @@ async function pullChunk(run: RoundRun, items: PlannedPull[]): Promise<void> {
     await pullChunk(run, items.slice(middle));
     return;
   }
-  for (const [index, item] of items.entries()) await writePulled(run, item, results.get(dids[index]!) ?? null);
+  const reads = items.map((item, index): [PlannedPull, ProviderReadResult | null] => [item, results.get(dids[index]!) ?? null]);
+  await noteReadVersions(run, reads);
+  for (const [item, read] of reads) await writePulled(run, item, read);
 }
 
 /** 把取到的一条写进本机。 */
 async function writePulled(run: RoundRun, item: PlannedPull, read: ProviderReadResult | null): Promise<void> {
-  const { plan } = run;
   const { path } = item;
   if (read === null) {
     run.record({ type: "vanished", path });
@@ -106,13 +127,13 @@ async function writePulled(run: RoundRun, item: PlannedPull, read: ProviderReadR
     return;
   }
   try {
-    const written = await run.deps.writeLocal(path, read.bytes, plan.local.get(path)?.hash ?? null);
+    const written = await run.deps.writeLocal(path, read.bytes, run.plan.local.get(path)?.hash ?? null);
     if (!written.applied) {
       recordChangedSinceScan(run, path, item.sha, written.currentHash);
       run.finish();
       return;
     }
-    const diskPath = plan.local.has(path) ? path : plan.spellOnDisk(path);
+    const diskPath = diskPathOf(run, path);
     // 远端这一版以**视图里的**为准：读的时候若又前进了，下一轮会再看见那次变更。
     run.record({ type: "pulled", path, localHash: written.hash, remote: { hash: item.sha, rev: read.rev }, ...(diskPath === path ? {} : { diskPath }) });
     run.log("pull", { path, bytes: read.bytes.byteLength });
