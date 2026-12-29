@@ -117,7 +117,7 @@ export async function trashItems(items: readonly TreeItem[]): Promise<UndoableBa
       const { path, assetsWarning } = await trashNote(id, { collectWarning: true });
       if (assetsWarning) warnings.push(assetsWarning);
       if (path === null) failed += 1;
-      else undo.push(() => restoreNote(path, { collectWarning: true }));
+      else undo.push(() => restoreNote(path, { to: id, collectWarning: true }));
     }
   }
   return {

@@ -32,7 +32,6 @@ import {
   setStarred,
   starredNotes,
   tagTree,
-  trashNote,
   type LibraryState,
 } from "../data/library";
 import type { EntryOptions } from "../data/entryOptions";
@@ -53,7 +52,7 @@ import { Icon, type IconName } from "./Icons";
 import { menuStore, openMenu, type MenuItem } from "./Overlays";
 import { createTreeRows, folderRowKey, noteRowKey, type TreeFilter, type TreePlace, type TreeRow } from "./fileTreeRows";
 import { flattenTags, type TagRow } from "./tagRows";
-import { batchMenu, moveBatch } from "./treeBatchMenu";
+import { batchMenu, moveBatch, trashOne } from "./treeBatchMenu";
 import { createTreeLocator } from "./treeLocate";
 import { anchorAt, itemKey, NO_SELECTION, pruneSelection, remapSelection, selectedItems, selectRange, toggleRow } from "./treeSelect";
 import { useTreeFocus, useTreeKeys } from "./useTreeFocus";
@@ -1264,10 +1263,7 @@ const NoteRow = memo(function NoteRow({
         icon: "trash",
         danger: true,
         separatorBefore: true,
-        run: () => {
-          trashNote(note.id);
-          notify(`「${note.title}」已移入回收站`, { action: { label: "撤销", run: () => restoreNote(note.id) } });
-        },
+        run: () => void trashOne(note),
       },
     ]);
 

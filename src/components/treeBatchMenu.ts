@@ -1,30 +1,31 @@
 import { folderChoiceList, folderPath, folderPathLabel, getLibrary, setStarred } from "../data/library";
 import { commonParent, moveItems, topLevelItems, trashItems, type BatchResult, type TreeItem, type UndoableBatch } from "../data/treeBatch";
-import type { Id } from "../data/types";
+import type { Id, Note } from "../data/types";
 import { askConfirm, askFolder } from "../lib/dialogs";
 import { notify } from "../lib/toast";
 import type { MenuItem } from "./Overlays";
 
 /*
  * 文件树多选之后能做的事：移动到…、加 / 取消星标、移到回收站，以及整批拖放。
- * 每一批只说一次结果，撤销也是整批。
+ * 每一批只说一次结果，撤销也是整批。单独一篇移到回收站也走这里，只是提示里写它的标题。
  */
 
-async function undoBatch(undo: UndoableBatch["undo"]): Promise<void> {
+async function undoBatch(undo: UndoableBatch["undo"], title?: string): Promise<void> {
   const { failed, warnings } = await undo();
-  if (failed) notify(`${failed} 项没能撤销`, { kind: "danger", detail: warnings.join("；") || undefined });
+  if (failed) notify(`${title ?? `${failed} 项`}没能撤销`, { kind: "danger", detail: warnings.join("；") || undefined });
   else if (warnings.length) notify("已撤销，但有图片没跟上", { kind: "danger", detail: warnings.join("；") });
 }
 
-function report(result: UndoableBatch, what: string): void {
+/** `title` = 只有一篇时用它的标题称呼，不说「1 项」。 */
+function report(result: UndoableBatch, what: string, title?: string): void {
   // 一项都没成：每一项的原因数据层已经报过了。
   if (!result.done) return;
   const { failed, warnings }: BatchResult = result;
   const problems = [failed ? `${failed} 项没成功` : "", warnings.length ? "有图片没跟上" : ""].filter(Boolean).join("，");
-  notify(`${result.done} 项已${what}${problems && `，但${problems}`}`, {
+  notify(`${title ?? `${result.done} 项`}已${what}${problems && `，但${problems}`}`, {
     kind: problems ? "danger" : "info",
     detail: warnings.join("；") || undefined,
-    action: { label: "撤销", run: () => void undoBatch(result.undo) },
+    action: { label: "撤销", run: () => void undoBatch(result.undo, title) },
   });
 }
 
@@ -58,6 +59,10 @@ async function trashBatch(items: readonly TreeItem[]): Promise<void> {
     if (!confirmed) return;
   }
   report(await trashItems(items), "移入回收站");
+}
+
+export async function trashOne({ id, title }: Note): Promise<void> {
+  report(await trashItems([{ kind: "note", id }]), "移入回收站", `「${title}」`);
 }
 
 export function batchMenu(selected: readonly TreeItem[]): MenuItem[] {

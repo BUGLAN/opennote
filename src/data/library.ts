@@ -2600,12 +2600,15 @@ export async function trashNote(id: Id, options: WarningOptions = {}): Promise<M
   }
 }
 
-/** `id` 是笔记在回收站里的路径；返回的 `path` 是恢复后的路径。 */
-export async function restoreNote(id: Id, options: WarningOptions = {}): Promise<MoveNoteResult> {
+/**
+ * `id` 是笔记在回收站里的路径；返回的 `path` 是恢复后的路径。
+ * `to` = 它原来的路径，撤回时要给：回收站里已有同名的时，回收站里的名字带序号，从那儿推不回原名。
+ */
+export async function restoreNote(id: Id, options: WarningOptions & { to?: Id } = {}): Promise<MoveNoteResult> {
   const note = libraryStore.get().trash[id];
   const target = backend;
   if (!note || !target) return NO_MOVE;
-  const original = id.startsWith(`${TRASH_DIR}/`) ? id.slice(TRASH_DIR.length + 1) : baseName(id);
+  const original = options.to ?? (id.startsWith(`${TRASH_DIR}/`) ? id.slice(TRASH_DIR.length + 1) : baseName(id));
   const taken = new Set(Object.keys(libraryStore.get().notes));
   try {
     cancelAutoRename(id);
