@@ -11,6 +11,9 @@ import { setBlockPad } from "./blockHeight";
 import { clearTableWidths, rememberTableWidths, tableMetricKey, tableSource } from "./tableMetrics";
 import { markdownSupport } from "./markdown";
 import { editorSettings, setEditorSettings, type EditorSettings } from "./settings";
+import { freezeParseClock } from "./parseClock.test-helper";
+
+freezeParseClock();
 
 /* --------------------------------------------------------------- test tools */
 
@@ -603,7 +606,8 @@ describe("列表、引用里的表格", () => {
 });
 
 /* ----------------------------------------------------------------- D24 · 增量重建 */
-describe("D24 大文档增量重建", () => {
+// 每一步都整篇解析、整篇重建再逐条比，机器忙时几秒做不完；这里验的是结果相等，不是快慢。
+describe("D24 大文档增量重建", { timeout: 60_000 }, () => {
   const doc = bigDoc(250); // ≈22k 字符，超过全量重建阈值
 
   it("uses the incremental path above the threshold and the full build below it", () => {

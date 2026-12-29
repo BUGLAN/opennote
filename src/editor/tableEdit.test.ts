@@ -5,6 +5,9 @@ import { markdownSupport } from "./markdown";
 import { opennoteParser } from "./mdExtensions";
 import { canEditTable, editTable, nextTableCell, previousTableCell, type TableEdit } from "./tableEdit";
 import { clearTableWidths, rememberTableWidths, splitTableRow, tableMetricKey, tableWidthsFor } from "./tableMetrics";
+import { freezeParseClock } from "./parseClock.test-helper";
+
+freezeParseClock();
 
 /** `‸` 是光标；有两个时是选区。 */
 function parse(marked: string) {

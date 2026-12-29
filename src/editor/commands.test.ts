@@ -16,6 +16,9 @@ import {
 } from "./commands";
 import { markdownSupport } from "./markdown";
 import { opennoteParser } from "./mdExtensions";
+import { freezeParseClock } from "./parseClock.test-helper";
+
+freezeParseClock();
 
 function run(command: Command, doc: string, from: number, to = from, readOnly = false) {
   let state = EditorState.create({
