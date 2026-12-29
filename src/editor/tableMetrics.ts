@@ -1,3 +1,6 @@
+import type { Text } from "@codemirror/state";
+import type { SyntaxNode } from "@lezer/common";
+
 /**
  * 渲染态表格的**列宽**，以及表格行/单元格的解析。
  *
@@ -93,6 +96,26 @@ export function tableWidthsFor(key: string): readonly TableColumn[] | null {
 /** 最近一次量到的、同样列数的列宽（精确键失配时的兜底，见 `byColumns`）。 */
 export function lastTableWidths(columns: number): readonly TableColumn[] | null {
   return byColumns.get(columns) ?? null;
+}
+
+/**
+ * 表格的每一行，按文档顺序：表头、分隔行、正文各行。
+ *
+ * 节点从**表格内容**开始，前面的容器前缀（引用的 `>`、列表的缩进与标记）不在里面。
+ * 要切单元格就从 `node.from` 切，从行首切会把前缀当成一格。
+ */
+export function tableRows(table: SyntaxNode): SyntaxNode[] {
+  const rows: SyntaxNode[] = [];
+  // 续行的 `>` 也是表格的子节点，不是行。
+  for (let child = table.firstChild; child; child = child.nextSibling) if (child.name !== "QuoteMark") rows.push(child);
+  return rows;
+}
+
+/** 去掉每行容器前缀的表格源码。 */
+export function tableSource(doc: Text, table: SyntaxNode): string {
+  return tableRows(table)
+    .map((row) => doc.sliceString(row.from, row.to))
+    .join("\n");
 }
 
 /**

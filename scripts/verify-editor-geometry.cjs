@@ -647,6 +647,18 @@ async function main() {
   const quoteRows = await evaluate(cdp, `return await GEOM.measureListQuotes("${quoteShot}")`, 60_000);
   console.log("[measure] 不变量 7：上锁…");
   const lockRows = await evaluate(cdp, "return await GEOM.measureLock()", 60_000);
+  console.log("[measure] 不变量 8：列表、引用里的表格…");
+  const tableRows = [];
+  for (const spec of await evaluate(cdp, "return GEOM.nestedTables")) {
+    const read = async () => {
+      const { data } = await cdp.send("Page.captureScreenshot", { format: "png" });
+      return evaluate(cdp, `return await GEOM.readNestedTable("${data}")`, 60_000);
+    };
+    await evaluate(cdp, `await GEOM.mountNestedTable("${spec.id}")`, 60_000);
+    const rendered = await read();
+    const click = rendered && (await evaluate(cdp, "return await GEOM.clickNestedTable()", 60_000));
+    tableRows.push({ ...spec, rendered, click, editing: rendered && (await read()) });
+  }
   console.log(`[measure] 采集完成（${((Date.now() - t0) / 1000).toFixed(1)}s）`);
 
   /* ---------------------------------------------------------- 判定 */
@@ -767,6 +779,43 @@ async function main() {
   for (const row of quoteRows) push("q", row.id, row.label, row.delta, row.reason, row.detail);
   for (const row of lockRows) push("k", row.id, row.label, row.delta, row.reason, row.detail);
 
+  /*
+   * 不变量 8：列数、内容、光标落点不对是实测到的错误，记 FAIL；竖线要与前后参照行的逐条相同。
+   */
+  const TABLE_TEXT = [["甲列", "乙列", "丙列"], ["一", "二", "长一点的三"], ["四", "五", "六"]];
+  const widest = (deltas) => deltas.reduce((a, b) => (Math.abs(b) > Math.abs(a) ? b : a), 0);
+  const tableDelta = (state, plain) => {
+    if (!state) return { wrong: "没有画成表格" };
+    const text = JSON.stringify(state.cells.map((row) => row.map((cell) => cell.text)));
+    if (text !== JSON.stringify(TABLE_TEXT)) return { wrong: `单元格不对：${text}` };
+    for (const ref of state.refs) {
+      if (ref.bars.length !== state.bars.length) return { wrong: `前后的行有 ${ref.bars.length} 条竖线，表格有 ${state.bars.length} 条` };
+    }
+    // 最外层的表格贴着正文栏的边，其余的与前后的文字同列。
+    const lefts = plain ? [state.left - state.column] : state.refs.map((ref) => state.left - ref.left);
+    return { delta: widest([...lefts, ...state.refs.flatMap((ref) => ref.bars.map((bar, i) => state.bars[i] - bar))]) };
+  };
+  const pushTable = (id, label, { wrong, delta }, row) =>
+    wrong
+      ? results.push({ invariant: "t", id, label, status: STATUS.FAIL, reason: wrong, delta: null, detail: row })
+      : push("t", id, label, Math.round(delta * 100) / 100, null, row);
+  for (const row of tableRows) {
+    const { rendered, click, editing } = row;
+    pushTable(`show-${row.id}`, `渲染 · ${row.label}`, tableDelta(rendered, row.id === "plain"), row);
+    let edit = tableDelta(editing, row.id === "plain");
+    if (!edit.wrong && !(click.before.endsWith("| 四 | ") && click.after === "五 | 六 |")) {
+      edit = { wrong: `点「五」，光标落在 ${JSON.stringify(`${click.before}^${click.after}`)}` };
+    }
+    if (!edit.wrong && !rendered.cells.every((cells, r) => cells.length === editing.cells[r].length)) edit = { wrong: "渲染时的列数就不对" };
+    if (!edit.wrong) {
+      const moved = rendered.cells.flatMap((cells, r) =>
+        cells.flatMap((cell, c) => [editing.cells[r][c].left - cell.left, editing.cells[r][c].top - cell.top]),
+      );
+      edit.delta = widest([edit.delta, ...moved, editing.tail - rendered.tail]);
+    }
+    pushTable(`edit-${row.id}`, `点进去编辑 · ${row.label}`, edit, row);
+  }
+
   /* ---------------------------------------------------------- 报告 */
 
   printInvariantHeader("不变量 1 · 切换不位移（纵向）", "光标在块外 → 移进块 → 块下方第一个标记段落的 rect.top 位移");
@@ -807,6 +856,14 @@ async function main() {
 
   printInvariantHeader("不变量 7 · 上锁、解锁文字不位移", "同一篇笔记，编辑器里 → 阅读视图里，标题、横线、正文上沿的位移（取最大的）");
   for (const r of results.filter((x) => x.invariant === "k")) {
+    printRow(r.status, r.label, r.delta, r.status === STATUS.PASS ? "" : r.reason || "");
+  }
+
+  printInvariantHeader(
+    "不变量 8 · 列表、引用里的表格",
+    "表格左缘 − 前后文字的左缘；竖线与前后的行逐条相同；点进去之后列数、内容、光标落点，以及每格文字和下文的位移",
+  );
+  for (const r of results.filter((x) => x.invariant === "t")) {
     printRow(r.status, r.label, r.delta, r.status === STATUS.PASS ? "" : r.reason || "");
   }
 
@@ -863,7 +920,7 @@ async function main() {
           const tail = tl.length > 6 ? `  …  末帧 ${tl[tl.length - 1].at}ms:${tl[tl.length - 1].markerTop}` : "";
           console.log(`        时间线 top: ${head}${tail}`);
         }
-      } else if (["l", "q", "k"].includes(r.invariant)) {
+      } else if (["l", "q", "k", "t"].includes(r.invariant)) {
         console.log(`        ${JSON.stringify(d)}`);
       } else if (r.invariant === "e") {
         console.log(
@@ -901,7 +958,7 @@ async function main() {
     console.log("─".repeat(78));
     console.log("原始测量数据");
     console.log("─".repeat(78));
-    console.log(JSON.stringify({ env, vertical, horizontal, asyncRows, externalRows, listRows, quoteRows, lockRows }, null, 2));
+    console.log(JSON.stringify({ env, vertical, horizontal, asyncRows, externalRows, listRows, quoteRows, lockRows, tableRows }, null, 2));
   }
 
   /* ---------------------------------------------------------- 汇总 */
@@ -933,7 +990,7 @@ async function main() {
           chromeWindow: CHROME_WINDOW,
           tolerancePx: TOLERANCE_PX,
           results: results.map((r) => ({ invariant: r.invariant, id: r.id, label: r.label, status: r.status, delta: r.delta, reason: r.reason })),
-          raw: { vertical, horizontal, asyncRows, externalRows, listRows, quoteRows, lockRows },
+          raw: { vertical, horizontal, asyncRows, externalRows, listRows, quoteRows, lockRows, tableRows },
         },
         null,
         2,

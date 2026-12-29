@@ -337,10 +337,14 @@
 }
 
 .cm-content .cm-line.md-quote {
+  color: var(--ink-2);
+}
+
+/* 就地编辑的表格行不画自己的竖线和缩进，都在外面那层 `.md-table-box` 上（`editor/listHang.ts`）。 */
+.cm-content .cm-line.md-quote:where(:not(.md-trow)) {
   --line-start: var(--quote-gap);
   position: relative;
   border-left: 2px solid var(--rule-strong);
-  color: var(--ink-2);
   background-repeat: no-repeat;
   background-size: 2px 100%;
 }
@@ -349,7 +353,7 @@
  * 选区色块从栏的左边画起，这里用纸色把引用的缩进盖住，色块看上去就从文字开始。
  * `-1` 夹在选区层（`-2`）和正文之间；代码块的同一条见 `.md-code-line` 的 `background`。
  */
-.cm-content .cm-line.md-quote:not(.md-code-line)::before {
+.cm-content .cm-line.md-quote:not(.md-code-line, .md-trow)::before {
   content: "";
   position: absolute;
   inset: 0 auto 0 0;
@@ -358,13 +362,13 @@
   background: var(--paper);
 }
 
-.cm-content .cm-line.md-quote-2 {
+.cm-content .cm-line.md-quote-2:where(:not(.md-trow)) {
   --line-start: calc(2 * var(--quote-gap) + 2px);
   background-image: var(--quote-bar);
   background-position: var(--quote-gap) 0;
 }
 
-.cm-content .cm-line.md-quote-3 {
+.cm-content .cm-line.md-quote-3:where(:not(.md-trow)) {
   --line-start: calc(3 * var(--quote-gap) + 4px);
   background-image: var(--quote-bar), var(--quote-bar);
   background-position:
@@ -374,7 +378,7 @@
 
 /*
  * 列表里的引用：竖线在圆点右边，和阅读视图一样。位置随标记的宽度走，由 `editor/listHang.ts` 写进 `--li-bars`；
- * `-1` 让竖线压在选区层上面。代码行、就地编辑的表格有自己的排版，不画。
+ * `-1` 让竖线压在选区层上面。代码行有自己的排版，不画；表格的画在 `.md-table-box` 上。
  */
 .cm-content .cm-line.md-quote-li {
   position: relative;
@@ -577,11 +581,42 @@
   display: none;
 }
 
+/* 引用里的表格，文字颜色与引用的正文相同；加粗的字两种形态都用正文色，进出编辑不变色。 */
+.cm-content .md-table-quoted .md-table {
+  color: var(--ink-2);
+}
+
+.cm-content .md-table-quoted .md-tcell .md-strong {
+  color: var(--ink);
+}
+
+/* 与列表标记写在同一行的表格（`- | 甲 |`）：标记挂在表格左边，与表头文字同高
+   （表格的上间距 + 单元格的上内边距，都换算成正文字号）。渲染态和编辑态共用。 */
+.cm-content :is(.md-table-item, .cm-line.md-tmark) {
+  position: relative;
+}
+
+.cm-content .md-tlead {
+  position: absolute;
+  top: calc(1.358em + 1px);
+  right: 100%;
+  font-size: var(--doc-fs);
+  font-weight: 400;
+  line-height: calc(0.8836 * var(--doc-lh));
+  white-space: pre;
+  color: var(--ink-3);
+}
+
 /* 竖线：零宽隐藏，但**不能用 display:none** —— 那会让「行尾」这个位置在 DOM 里
    无法落点，光标走到表格末尾会被夹回最后一个可见字，Backspace 就拆不开表格。
    font-size: 0 保留了一个零宽的行内盒：看不见、不占宽，位置却仍可寻址。 */
 .cm-content .md-tskip {
   font-size: 0;
+}
+
+/* 缩进里的制表符不随字号变窄，会把第一格撑到折行。 */
+.cm-content .md-table-box .md-tskip {
+  tab-size: 0;
 }
 
 

@@ -1,4 +1,6 @@
+import { syntaxTree } from "@codemirror/language";
 import { EditorView, WidgetType } from "@codemirror/view";
+import type { SyntaxNode } from "@lezer/common";
 import { imageUrl, resolveImageSrc, resolveWorkspacePath } from "../data/assets";
 import type { ThemeId } from "../data/types";
 import { parentPath } from "../fs";
@@ -6,9 +8,10 @@ import { blockHeightFor, rememberBlockHeight } from "./blockHeight";
 import { imageSizeFor, markImageLoaded, parkImageElement, pooledImageElement, rememberImageSize, rememberSourceSize, sourceSizeFor } from "./imagePool";
 import { bridge } from "./bridge";
 import { caretRectBeside, createCaretStrut } from "./caret";
+import type { PrefixPart } from "./listPrefix";
 import { mathHtmlSync, renderMath } from "./math";
 import { mermaidHtmlSync, renderMermaid } from "./mermaid";
-import { rememberTableWidths, splitTableRow, tableMetricKey, type TableColumn } from "./tableMetrics";
+import { rememberTableWidths, splitTableRow, tableMetricKey, tableRows, type TableColumn } from "./tableMetrics";
 
 /* ------------------------------------------------------- block height report */
 
@@ -411,6 +414,17 @@ export class QuoteSpaceWidget extends WidgetType {
   }
 }
 
+/** 把标记里的一段画出来：量宽度（`listHang.ts`）和画表格左边的标记用的是同一份。 */
+export function drawPrefix(part: PrefixPart, view: EditorView): HTMLElement {
+  if (part.kind === "bullet") return new BulletWidget(part.depth).toDOM();
+  if (part.kind === "task") return new CheckboxWidget(false).toDOM(view);
+  if (part.kind === "quote") return new QuoteSpaceWidget().toDOM();
+  const span = document.createElement("span");
+  if (part.kind === "tab") span.className = "md-li-tab";
+  span.textContent = part.kind === "tab" ? "\t" : part.text;
+  return span;
+}
+
 export class CheckboxWidget extends WidgetType {
   constructor(readonly checked: boolean) {
     super();
@@ -480,6 +494,20 @@ export class WikiLinkWidget extends WidgetType {
   }
 }
 
+/** 渲染态表格的第 `index` 个源码行（表头 = 0，分隔行 = 1）；从语法树取，不含行首的引用与列表前缀。 */
+function tableRowAt(view: EditorView, host: HTMLElement, index: number): SyntaxNode | null {
+  const first = view.state.doc.lineAt(view.posAtDOM(host));
+  let table: SyntaxNode | null = null;
+  syntaxTree(view.state).iterate({
+    from: first.from,
+    to: first.to,
+    enter: ({ name, node }) => {
+      if (name === "Table" && node.from >= first.from) table = node;
+    },
+  });
+  return table ? (tableRows(table)[index] ?? null) : null;
+}
+
 /**
  * 点到渲染态表格的哪一格 ⇒ 源码里的哪个位置。
  *
@@ -491,14 +519,12 @@ function tableCellAnchor(
   view: EditorView,
   host: HTMLElement,
   target: EventTarget | null,
-  source: string,
 ): number | null {
   const cell = (target as HTMLElement | null)?.closest?.("td,th") as HTMLTableCellElement | null;
   if (!cell || !host.contains(cell)) return null;
   const row = cell.closest("tr");
   const table = cell.closest("table");
   if (!row || !table) return null;
-  const lines = source.split("\n");
   let lineIndex: number;
   if (row.parentElement?.tagName === "THEAD") {
     lineIndex = 0;
@@ -506,16 +532,15 @@ function tableCellAnchor(
     const bodyRows = Array.from(table.querySelectorAll("tbody tr"));
     lineIndex = 2 + Math.max(0, bodyRows.indexOf(row));
   }
-  const line = lines[lineIndex];
-  if (line == null) return null;
+  const source = tableRowAt(view, host, lineIndex);
+  if (!source) return null;
+  const line = view.state.sliceDoc(source.from, source.to);
   const { cells } = splitTableRow(line);
   const segment = cells[cell.cellIndex] ?? cells[cells.length - 1];
   if (!segment) return null;
   const raw = line.slice(segment.from, segment.to);
   const lead = raw.length - raw.trimStart().length;
-  let offset = segment.from + lead;
-  for (let i = 0; i < lineIndex; i += 1) offset += lines[i].length + 1;
-  return view.posAtDOM(host) + offset;
+  return source.from + segment.from + lead;
 }
 
 
@@ -561,12 +586,16 @@ export class TableWidget extends WidgetType {
     readonly rows: number,
     /** 表格原文 —— 源码态补白的钥匙，见 `blockHeight.ts`。 */
     readonly blockKey: string = "",
+    /** 表格与列表标记写在同一行（`- | 甲 |`）时，画在表格左边的标记。 */
+    readonly lead: readonly PrefixPart[] = [],
   ) {
     super();
   }
 
   eq(other: TableWidget): boolean {
-    return other.html === this.html && other.rows === this.rows;
+    return (
+      other.html === this.html && other.rows === this.rows && JSON.stringify(other.lead) === JSON.stringify(this.lead)
+    );
   }
 
   /**
@@ -651,14 +680,22 @@ export class TableWidget extends WidgetType {
         if (columns) rememberTableWidths(tableMetricKey(this.blockKey), columns);
       }
       // resolved from the DOM: the table may have moved since it was rendered
-      const start = view.posAtDOM(host);
-      const cell = tableCellAnchor(view, host, event.target, this.blockKey);
+      const start = tableRowAt(view, host, 0)?.from ?? view.posAtDOM(host);
+      const cell = tableCellAnchor(view, host, event.target);
       // 不加 `scrollIntoView`：用户点的就是眼前这张表，光标落点必然可见；
       // 一带滚动，整页会跟着挪一下（实测 15px），看起来就像「点一下跳一下」。
       view.dispatch({ selection: { anchor: cell ?? start } });
       view.focus();
     });
-    return host;
+    if (!this.lead.length) return host;
+    // 标记在表格外面，而 `.md-table` 会裁掉伸出去的内容，所以外面再包一层。
+    const box = document.createElement("div");
+    box.className = "md-table-item";
+    const lead = document.createElement("span");
+    lead.className = "md-tlead";
+    lead.append(...this.lead.map((part) => drawPrefix(part, view)));
+    box.append(lead, host);
+    return box;
   }
 
   destroy(): void {

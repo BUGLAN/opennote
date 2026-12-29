@@ -74,10 +74,10 @@ function parentItem(item: SyntaxNode): SyntaxNode | null {
   return node;
 }
 
-/** 列表项与上级列表项之间隔着的引用，每层一段。 */
-function quotesAbove(item: SyntaxNode): PrefixPart[] {
+/** 节点与它所在的列表项之间隔着的引用，每层一段；不在列表里时是外面的每一层引用。 */
+function quotesAbove(inner: SyntaxNode): PrefixPart[] {
   const parts: PrefixPart[] = [];
-  for (let node = item.parent; node && node.name !== "ListItem"; node = node.parent) {
+  for (let node = inner.parent; node && node.name !== "ListItem"; node = node.parent) {
     if (node.name === "Blockquote") parts.push({ kind: "quote" });
   }
   return parts;
@@ -149,6 +149,28 @@ function contentColumn(view: PrefixView, item: SyntaxNode, marker: ItemMarker): 
   // 隔着引用时，两级的缩进从不同的地方数起，不能相减。
   const indent = ownIndent(view, item).slice(parent && !quotes.length ? ownIndent(view, parent).length : 0);
   return [...before, ...textParts(indent), ...markerParts(view, item, marker, false)];
+}
+
+/** 列表、引用里的表格画在哪一列。最外层的表格没有这一条。 */
+export interface TableIndent extends ListHang {
+  /** 列表外面的引用有几层。 */
+  outerQuotes: number;
+}
+
+/** `column` 是表格的左缘；表格与列表标记写在同一行时，`lead` 是表格左边要画的标记。 */
+export function tableIndent(view: PrefixView, table: SyntaxNode): TableIndent | null {
+  const item = parentItem(table);
+  const marker = item && itemMarker(view, item);
+  const quotes = quotesAbove(table);
+  if (!item || !marker) return quotes.length ? { outerQuotes: quotes.length, column: [], lead: [] } : null;
+  let outermost = item;
+  for (let up = parentItem(item); up; up = parentItem(up)) outermost = up;
+  const sameLine = item.from >= view.doc.lineAt(table.from).from;
+  return {
+    outerQuotes: quotesAbove(outermost).length,
+    column: [...contentColumn(view, item, marker), ...quotes],
+    lead: sameLine ? [...firstLineLead(view, item, marker), ...quotes] : [],
+  };
 }
 
 /** 自带排版的块：行首空格不悬出。 */

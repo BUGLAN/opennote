@@ -5,10 +5,10 @@ import type { DecorationSet, EditorView } from "@codemirror/view";
 import { Decoration } from "@codemirror/view";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FULL_REBUILD_LENGTH, findImageSource, livePreviewDecorations, livePreviewField, prefixView, unwrapSource } from "./livePreview";
-import { listHangs, type PrefixPart } from "./listPrefix";
+import { listHangs, type PrefixPart, tableIndent } from "./listPrefix";
 import { unwrapBackspace } from "./unwrap";
 import { setBlockPad } from "./blockHeight";
-import { clearTableWidths, rememberTableWidths, tableMetricKey } from "./tableMetrics";
+import { clearTableWidths, rememberTableWidths, tableMetricKey, tableSource } from "./tableMetrics";
 import { markdownSupport } from "./markdown";
 import { editorSettings, setEditorSettings, type EditorSettings } from "./settings";
 
@@ -461,6 +461,117 @@ describe("表格：就地编辑态（样式不消失）", () => {
   });
 });
 
+/** 行首的 `>`、缩进、列表标记不是单元格：列数和内容都从表格内容数起。 */
+describe("列表、引用里的表格", () => {
+  const rows = ["| 甲 | 乙 | 丙 |", "| --- | :-: | --: |", "| 一 | **二** | 三 |"];
+  /** `first` 是表头那一行的前缀，`rest` 是后面各行的。 */
+  const cases: { name: string; before?: string; first: string; rest?: string; outer: number; column: string; lead?: string }[] = [
+    { name: "顶层引用", first: "> ", outer: 1, column: "" },
+    { name: "顶层引用，前面有正文", before: "> 前文\n", first: "> ", outer: 1, column: "" },
+    { name: "两层引用", first: "> > ", rest: ">> ", outer: 2, column: "" },
+    { name: "列表里", before: "- 项\n\n", first: "  ", outer: 0, column: "•¹ " },
+    { name: "三级列表里", before: "- 甲\n  - 乙\n    - 丙\n\n", first: "      ", outer: 0, column: "•¹   •²   •³ " },
+    { name: "有序列表里", before: "1. 项\n\n", first: "   ", outer: 0, column: "1. " },
+    { name: "制表符缩进的列表里", before: "- 项\n\n", first: "\t", outer: 0, column: "•¹ " },
+    { name: "列表里的引用", before: "- 项\n", first: "  > ", outer: 0, column: "•¹ │" },
+    { name: "二级列表里的引用", before: "- 甲\n  - 乙\n", first: "    > ", outer: 0, column: "•¹   •² │" },
+    { name: "引用里的列表", before: "> - 项\n>\n", first: ">   ", outer: 1, column: "•¹ " },
+    { name: "与列表标记同一行", first: "- ", rest: "  ", outer: 0, column: "•¹ ", lead: "•¹ " },
+    { name: "与列表标记、引用同一行", first: "- > ", rest: "  > ", outer: 0, column: "•¹ │", lead: "•¹ │" },
+  ];
+  const docOf = ({ before = "", first, rest = first }: (typeof cases)[number]) =>
+    `${before}${first}${rows[0]}\n${rest}${rows[1]}\n${rest}${rows[2]}`;
+  const tableOf = (state: EditorState) => {
+    let node = ensureSyntaxTree(state, state.doc.length)!.topNode.cursor();
+    while (node.name !== "Table") if (!node.next()) throw new Error("没有表格");
+    return node.node;
+  };
+  const draw = (parts: readonly PrefixPart[]) =>
+    parts
+      .map((p) => (p.kind === "text" ? p.text : p.kind === "bullet" ? `•${"¹²³"[p.depth - 1]}` : p.kind === "quote" ? "│" : p.kind))
+      .join("");
+  /** 就地编辑时每一格看得见的字：格子里去掉藏起来的部分。 */
+  const cellsOf = (state: EditorState) => {
+    const cells: { from: number; to: number }[] = [];
+    const hidden: { from: number; to: number }[] = [];
+    for (const it = state.field(livePreviewField).set.iter(); it.value; it.next()) {
+      const { class: cls = "", widget } = it.value.spec as Spec;
+      if (cls.startsWith("md-tcell")) cells.push({ from: it.from, to: it.to });
+      else if (/md-t(skip|lead)/.test(cls) || (!cls && !widget && it.to > it.from)) hidden.push({ from: it.from, to: it.to });
+    }
+    const text = ({ from, to }: { from: number; to: number }) =>
+      [...state.sliceDoc(from, to)].filter((_, i) => !hidden.some((h) => from + i >= h.from && from + i < h.to)).join("");
+    const lines = new Map<number, string[]>();
+    for (const cell of cells) {
+      const line = state.doc.lineAt(cell.from).number;
+      lines.set(line, [...(lines.get(line) ?? []), text(cell)]);
+    }
+    return [...lines.values()];
+  };
+
+  beforeEach(() => clearTableWidths());
+
+  it.each(cases)("$name：就地编辑时每一列都在，内容不带前缀", (spec) => {
+    const doc = docOf(spec);
+    expect(cellsOf(stateFor(doc, { anchor: doc.length - 3 }))).toEqual([
+      ["甲", "乙", "丙"],
+      ["一", "二", "三"],
+    ]);
+  });
+
+  it.each(cases)("$name：每一格在同一层里，前缀并进第一格", (spec) => {
+    const doc = docOf(spec);
+    const state = stateFor(doc, { anchor: doc.length - 3 });
+    const line = state.doc.lineAt(doc.length);
+    const cells = keysContaining(currentKeys(state), "md-tcell").filter((key) => Number.parseInt(key) >= line.from);
+    expect(cells).toHaveLength(3);
+    expect(cells.some((key) => key.startsWith(`${line.from}-`))).toBe(true);
+  });
+
+  it.each(cases)("$name：渲染的只是表格本身", (spec) => {
+    const doc = `${docOf(spec)}\n\n尾`;
+    const state = stateFor(doc, { anchor: doc.length });
+    expect(tableSource(state.doc, tableOf(state))).toBe(rows.join("\n"));
+    const [widget] = keysContaining(currentKeys(state), "TableWidget");
+    expect(widget.match(/<t[hd]\b/g)).toHaveLength(6);
+    expect(widget).not.toMatch(/blockquote|<li|<pre/);
+  });
+
+  it.each(cases)("$name：画在所属的那一列", (spec) => {
+    const state = stateFor(docOf(spec));
+    const indent = tableIndent(prefixView(state), tableOf(state))!;
+    expect({ outer: indent.outerQuotes, column: draw(indent.column), lead: draw(indent.lead) }).toEqual({
+      outer: spec.outer,
+      column: spec.column,
+      lead: spec.lead ?? "",
+    });
+  });
+
+  it("最外层的表格不缩进", () => {
+    const state = stateFor(rows.join("\n"));
+    expect(tableIndent(prefixView(state), tableOf(state))).toBeNull();
+  });
+
+  it("改一格、加一列，写回的每一行前缀不变", () => {
+    for (const spec of cases) {
+      const doc = docOf(spec);
+      let state = stateFor(doc, { anchor: doc.indexOf("一") + 1 });
+      state = state.update({ changes: { from: doc.indexOf("一") + 1, insert: "改" } }).state;
+      const table = state.doc.lines - 2;
+      state = state.update({
+        changes: [0, 1, 2].map((i) => ({ from: state.doc.line(table + i).to, insert: i === 1 ? " --- |" : " 新 |" })),
+      }).state;
+      const rest = spec.rest ?? spec.first;
+      expect(state.doc.toString()).toBe(
+        `${spec.before ?? ""}${spec.first}| 甲 | 乙 | 丙 | 新 |\n${rest}${rows[1]} --- |\n${rest}| 一改 | **二** | 三 | 新 |`,
+      );
+      expect(cellsOf(state)).toEqual([
+        ["甲", "乙", "丙", "新"],
+        ["一改", "二", "三", "新"],
+      ]);
+    }
+  });
+});
 
   it("专注模式：只给光标所在块加行类", () => {
     const doc = "# 标题\n\n正文一\n\n正文二\n";

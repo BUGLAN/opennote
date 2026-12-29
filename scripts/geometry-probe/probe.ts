@@ -879,8 +879,8 @@ function barLefts(shot: ImageData, scale: number, line: HTMLElement, color: numb
   return lefts;
 }
 
-async function measureListQuotes(png: string) {
-  const v = listQuoteView!;
+/** 解开判据脚本拍的截图，顺带取竖线的颜色。 */
+async function decodeShot(v: EditorView, png: string) {
   const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
   const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d")!;
   context.drawImage(bitmap, 0, 0);
@@ -891,7 +891,12 @@ async function measureListQuotes(png: string) {
   v.dom.appendChild(swatch);
   const color = getComputedStyle(swatch).color.match(/\d+/g)!.slice(0, 3).map(Number);
   swatch.remove();
+  return { shot, scale, color };
+}
 
+async function measureListQuotes(png: string) {
+  const v = listQuoteView!;
+  const { shot, scale, color } = await decodeShot(v, png);
   const doc = v.state.doc.toString();
   const column = v.contentDOM.getBoundingClientRect().left;
   const worst = (deltas: number[]) => deltas.reduce((a, b) => (Math.abs(b) > Math.abs(a) ? b : a), 0);
@@ -1028,6 +1033,128 @@ async function measureLock() {
   box.remove();
   style.remove();
   return rows;
+}
+
+/* =========================================== 不变量 8：列表、引用里的表格 */
+
+interface NestedTableSpec {
+  id: string;
+  label: string;
+  /** 表格前后的行，`【前】` `【后】` 是参照文字：与表格同列、竖线相同。没有 `【后】` 就只比前面。 */
+  before: string[];
+  after: string[];
+  /** 表头那一行的前缀，以及后面各行的。 */
+  first: string;
+  rest?: string;
+}
+
+const NESTED_TABLES: NestedTableSpec[] = [
+  { id: "plain", label: "对照：最外层", before: ["【前】", ""], after: ["", "【后】"], first: "" },
+  { id: "quote", label: "顶层引用", before: ["> 【前】", ">"], after: [">", "> 【后】"], first: "> " },
+  { id: "quote-2", label: "两层引用", before: ["> 外", "> > 【前】", "> >"], after: ["> >", "> > 【后】"], first: "> > " },
+  { id: "list", label: "列表里，没有引用", before: ["- 【前】", ""], after: ["", "  【后】"], first: "  " },
+  { id: "list-3", label: "三级列表里", before: ["- 甲", "  - 乙", "    - 【前】", ""], after: ["", "      【后】"], first: "      " },
+  // 制表符比圆点宽，续行的文字会被推到这一列右边，所以只和列表项比
+  { id: "list-tab", label: "列表里，制表符缩进", before: ["- 【前】", ""], after: ["", "- 下一项"], first: "\t" },
+  { id: "ordered", label: "有序列表里", before: ["10. 【前】", ""], after: ["", "    【后】"], first: "    " },
+  { id: "list-quote", label: "列表里的引用", before: ["- 项", "  > 【前】", "  >"], after: ["  >", "  > 【后】"], first: "  > " },
+  {
+    id: "list-2-quote",
+    label: "二级列表里的引用",
+    before: ["- 甲", "  - 乙", "    > 【前】", "    >"],
+    after: ["    >", "    > 【后】"],
+    first: "    > ",
+  },
+  { id: "quote-list", label: "引用里的列表", before: ["> - 【前】", ">"], after: [">", ">   【后】"], first: ">   " },
+  { id: "marker", label: "与列表标记同一行", before: ["- 【前】"], after: ["- 【后】"], first: "- ", rest: "  " },
+  { id: "marker-quote", label: "与列表标记、引用同一行", before: ["- > 【前】"], after: ["- 下一项"], first: "- > ", rest: "  > " },
+];
+
+const nestedTableDoc = ({ before, after, first, rest = first }: NestedTableSpec) =>
+  [
+    ...before,
+    `${first}| 甲列 | 乙列 | 丙列 |`,
+    `${rest}| --- | :-: | --: |`,
+    `${rest}| 一 | **二** | 长一点的三 |`,
+    `${rest}| 四 | 五 | 六 |`,
+    ...after,
+    "",
+    "尾",
+  ].join("\n");
+
+let nestedTableView: EditorView | null = null;
+
+/** 一次只挂一种：前后几种列表紧挨着会被并成一个。 */
+async function mountNestedTable(id: string): Promise<void> {
+  nestedTableView?.dom.parentElement!.remove();
+  nestedTableView?.destroy();
+  const box = document.createElement("div");
+  box.className = "probe-host";
+  box.style.height = "600px";
+  document.body.appendChild(box);
+  await showHost(box);
+  nestedTableView = newView(box, nestedTableDoc(NESTED_TABLES.find((spec) => spec.id === id)!));
+  setCursor(nestedTableView, nestedTableView.state.doc.length);
+  await settle();
+}
+
+/** 每一格看得见的文字和它的位置；渲染态和就地编辑态同一种量法。 */
+function tableCells(v: EditorView): { text: string; left: number; top: number }[][] {
+  const table = v.contentDOM.querySelector("table");
+  const rows = table
+    ? [...table.rows].map((row) => [...row.cells])
+    : [...v.contentDOM.querySelectorAll(".md-trow:not(.md-tsep)")].map((row) =>
+        [...row.querySelectorAll<HTMLElement>(".md-tcell")].filter((cell) => cell.offsetWidth > 0),
+      );
+  return rows.map((row) =>
+    row.map((cell) => {
+      const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT, (node) =>
+        node.parentElement!.closest(".md-tskip, .md-tlead") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+      );
+      const range = document.createRange();
+      let text = "";
+      while (walker.nextNode()) {
+        if (!text) range.setStart(walker.currentNode, 0);
+        text += walker.currentNode.nodeValue;
+        range.setEnd(walker.currentNode, walker.currentNode.nodeValue!.length);
+      }
+      const rect = range.getBoundingClientRect();
+      return { text, left: r2(rect.left), top: r2(rect.top) };
+    }),
+  );
+}
+
+/** 表格左缘、它占的整块高度里的竖线，以及前后参照行的文字左缘和竖线。没有画成表格时是 `null`。 */
+async function readNestedTable(png: string) {
+  const v = nestedTableView!;
+  const table = v.contentDOM.querySelector("table") ?? v.contentDOM.querySelector(".md-thead > .md-tcell");
+  if (!table) return null;
+  const { shot, scale, color } = await decodeShot(v, png);
+  const doc = v.state.doc.toString();
+  const block = v.contentDOM.querySelector<HTMLElement>(".md-table-box, .md-table, .md-thead")!;
+  const refs = ["【前】", "【后】"].flatMap((ref) => {
+    const at = doc.indexOf(ref);
+    return at < 0 ? [] : [{ left: r2(v.coordsAtPos(at, 1)!.left), bars: barLefts(shot, scale, lineByText(v, ref)!, color) }];
+  });
+  return {
+    left: r2(table.getBoundingClientRect().left),
+    column: r2(v.contentDOM.getBoundingClientRect().left),
+    bars: barLefts(shot, scale, block, color),
+    refs,
+    cells: tableCells(v),
+    tail: rectOf(lineByText(v, "尾"))!.top,
+  };
+}
+
+/** 点进最后一行第二格，返回光标左边、右边的文字。 */
+async function clickNestedTable(): Promise<{ before: string; after: string }> {
+  const v = nestedTableView!;
+  const cell = [...v.contentDOM.querySelectorAll("table tr")].at(-1)!.children[1];
+  cell.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+  await settle();
+  const { head } = v.state.selection.main;
+  const line = v.state.doc.lineAt(head);
+  return { before: v.state.sliceDoc(line.from, head), after: v.state.sliceDoc(head, line.to) };
 }
 
 /* =========================================================== 调试用接口 */
@@ -1378,6 +1505,10 @@ const GEOM = {
   mountListQuotes,
   measureListQuotes,
   measureLock,
+  nestedTables: NESTED_TABLES.map(({ id, label }) => ({ id, label })),
+  mountNestedTable,
+  readNestedTable,
+  clickNestedTable,
   dumpLines,
   internals,
 };

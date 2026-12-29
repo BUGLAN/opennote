@@ -7,11 +7,11 @@ import {
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { bracketMatching } from "@codemirror/language";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
-import { EditorState, Compartment, type Extension } from "@codemirror/state";
+import { EditorState, Compartment, Prec, type Extension } from "@codemirror/state";
 import { EditorView, keymap, drawSelection, dropCursor, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { blockPad } from "./blockPad";
 import { caretAlignment } from "./caret";
-import { markdownCommands, setHeading, toggleLinePrefix } from "./commands";
+import { markdownCommands, newTableRow, setHeading, toggleLinePrefix } from "./commands";
 import { slashCompletion, tagCompletion, wikiCompletion } from "./completion";
 import { createFindPanel } from "./findPanel";
 import { tripleClickSelectsLine } from "./lineSelection";
@@ -200,6 +200,8 @@ export function buildEditorExtensions(hooks: EditorHooks): Extension[] {
     typewriterScroll,
     // 「光标停在边界按删除 ⇒ 先拆开这一段」——必须排在 defaultKeymap 之前抢下 Backspace/Delete。
     unwrapKeymap,
+    // 要抢在 markdown 自带的回车（`Prec.high`）前面；排在补全之后，补全列表开着时回车仍归它。
+    Prec.highest(keymap.of([{ key: "Enter", run: newTableRow }])),
     keymap.of([
       ...customKeys,
       ...closeBracketsKeymap,

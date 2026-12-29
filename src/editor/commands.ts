@@ -1,5 +1,8 @@
+import { syntaxTree } from "@codemirror/language";
 import { EditorSelection, type ChangeSpec, type EditorState } from "@codemirror/state";
 import type { Command, EditorView } from "@codemirror/view";
+import type { SyntaxNode } from "@lezer/common";
+import { tableRows } from "./tableMetrics";
 
 function delimiterRunBefore(state: EditorState, position: number, delimiter: string): number {
   const text = state.doc.sliceString(0, position);
@@ -226,6 +229,30 @@ function selectedLines(doc: EditorView["state"]["doc"], from: number, to: number
   for (let n = first; n <= last; n += 1) lines.push(doc.line(n));
   return lines;
 }
+
+/* ---------------------------------------------------------------------- tables */
+
+/**
+ * 列表、引用里的表格按回车：新的一行照抄这一行的前缀（`>` 与缩进），接着就能写下一行。
+ *
+ * 不交给 markdown 自带的回车：列表项之间隔着空行时它会先插一个空行，表格就断开了。
+ * 表头行除外 —— 它的前缀里可能有列表标记。
+ */
+export const newTableRow: Command = (view) => {
+  const { state } = view;
+  const { main, ranges } = state.selection;
+  if (state.readOnly || ranges.length > 1 || !main.empty) return false;
+  let table: SyntaxNode | null = syntaxTree(state).resolveInner(main.head, -1);
+  while (table && table.name !== "Table") table = table.parent;
+  if (!table) return false;
+  const line = state.doc.lineAt(main.head);
+  const row = tableRows(table).findIndex(({ from }) => from >= line.from && from <= main.head);
+  if (row < 1) return false;
+  const prefix = state.sliceDoc(line.from, tableRows(table)[row].from);
+  if (!prefix) return false;
+  view.dispatch(state.replaceSelection(state.lineBreak + prefix), { userEvent: "input", scrollIntoView: true });
+  return true;
+};
 
 /* --------------------------------------------------------------- block inserts */
 

@@ -9,17 +9,19 @@ import {
   insertTable,
   insertWikiLink,
   markdownCommands,
+  newTableRow,
   toggleBold,
   toggleItalic,
   toggleLinePrefix,
 } from "./commands";
+import { markdownSupport } from "./markdown";
 import { opennoteParser } from "./mdExtensions";
 
 function run(command: Command, doc: string, from: number, to = from, readOnly = false) {
   let state = EditorState.create({
     doc,
     selection: { anchor: from, head: to },
-    extensions: readOnly ? EditorState.readOnly.of(true) : [],
+    extensions: [markdownSupport, readOnly ? EditorState.readOnly.of(true) : []],
   });
   const view = {
     get state() {
@@ -54,6 +56,38 @@ function nodeNames(source: string): string[] {
   });
   return names;
 }
+
+describe("newTableRow：列表、引用里的表格按回车", () => {
+  const table = (first: string, rest = first) => `${first}| a | b |\n${rest}| - | - |\n${rest}| 1 | 2 |`;
+
+  it.each([
+    ["顶层引用", "", table("> "), "> "],
+    ["两层引用", "", table("> > "), "> > "],
+    ["列表里的引用", "- 项\n", table("  > "), "  > "],
+    ["列表里", "- 项\n\n", table("  "), "  "],
+    ["项之间有空行的列表里", "- 甲\n\n- 乙\n\n", table("  "), "  "],
+    ["制表符缩进", "- 项\n\n", table("\t"), "\t"],
+    ["与列表标记同一行", "", table("- ", "  "), "  "],
+    ["引用里的列表", "> - 甲\n>\n> - 乙\n>\n", table(">   "), ">   "],
+  ])("%s：新的一行接着上一行，前缀照抄", (_, before, source, prefix) => {
+    const doc = before + source;
+    const { handled, state } = run(newTableRow, `${doc}\n\n尾`, doc.length);
+    expect(handled).toBe(true);
+    expect(state.doc.toString()).toBe(`${doc}\n${prefix}\n\n尾`);
+    expect(state.selection.main.head).toBe(doc.length + 1 + prefix.length);
+    // 接着写一行，它就是这张表的第二行
+    const typed = state.update(state.replaceSelection("| 3 | 4 |")).state.doc.toString();
+    expect(slicesFor(typed, "TableRow")).toEqual(["| 1 | 2 |", "| 3 | 4 |"]);
+  });
+
+  it("最外层的表格、表头行、表格外面、只读时都不接管", () => {
+    const quoted = table("> ");
+    expect(run(newTableRow, table(""), table("").length).handled).toBe(false);
+    expect(run(newTableRow, quoted, quoted.indexOf("\n")).handled).toBe(false);
+    expect(run(newTableRow, `${quoted}\n>\n> 后文`, quoted.length + 7).handled).toBe(false);
+    expect(run(newTableRow, quoted, quoted.length, quoted.length, true).handled).toBe(false);
+  });
+});
 
 describe("toggleWrap：按定界符层次切换格式", () => {
   it("粗体里按斜体得到粗斜体", () => {

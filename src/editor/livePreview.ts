@@ -5,7 +5,7 @@ import { Decoration, type DecorationSet, EditorView, type WidgetType } from "@co
 import { renderMarkdown } from "../lib/markdown";
 import { setBlockPad } from "./blockHeight";
 import { bridge } from "./bridge";
-import { bulletDepth, type PrefixView, showsListMarkSource } from "./listPrefix";
+import { bulletDepth, type PrefixView, showsListMarkSource, tableIndent } from "./listPrefix";
 import { stripMathDollars, stripMathFence } from "./math";
 import {
   defaultEditorSettings,
@@ -21,11 +21,19 @@ import {
   ImageWidget,
   MathWidget,
   MermaidWidget,
+  QuoteSpaceWidget,
   TableCellWidget,
   TableWidget,
   WikiLinkWidget,
 } from "./widgets";
-import { lastTableWidths, parseTableAlignments, splitTableRow, tableMetricKey, tableWidthsFor } from "./tableMetrics";
+import {
+  lastTableWidths,
+  parseTableAlignments,
+  splitTableRow,
+  tableMetricKey,
+  tableSource,
+  tableWidthsFor,
+} from "./tableMetrics";
 
 /** Above this size we stop decorating and fall back to plain markdown highlighting. */
 const MAX_DECORATED_LENGTH = 800_000;
@@ -104,6 +112,12 @@ export function prefixView(state: EditorState): PrefixView {
   const { showMarks } = state.field(editorSettingsField, false) ?? defaultEditorSettings;
   const unwrapped = state.field(livePreviewField, false)?.unwrapped ?? null;
   return { doc: state.doc, showsSource: (from, to) => showMarks || touches(unwrapped, from, to) };
+}
+
+/** 这张表此刻露着源码：光标在里面，而且它被拆开了或打开了 `showMarks`。与 `decorate()` 同一条判断。 */
+export function showsTableSource(state: EditorState, table: SyntaxNode): boolean {
+  if (!prefixView(state).showsSource(table.from, table.to)) return false;
+  return state.field(livePreviewField).active.some(([from, to]) => table.from <= to && table.to >= from);
 }
 
 function selectionSpans(state: EditorState): SelectionSpan[] {
@@ -296,7 +310,10 @@ function decorate(
     if (!rows.length) return;
     const aligns = sep ? parseTableAlignments(state.sliceDoc(sep.from, sep.to)) : [];
     const lines = rows.map((row) => doc.lineAt(row.node.from));
-    const splits = lines.map((line) => splitTableRow(line.text));
+    // 从表格内容切起：行首的引用、列表前缀不是单元格。
+    const texts = rows.map(({ node }, r) => state.sliceDoc(node.from, lines[r].to));
+    const splits = texts.map(splitTableRow);
+    const hasLead = !!tableIndent(marksView, table)?.lead.length;
     // 列数以**分隔行/表头**为准（渲染态就是按它建的表格）：某一行多写了几格
     // （例如整行被缩进、或多打了一根竖线）不能把整张表的列数带偏。
     const headerCells = splits.find((_, index) => rows[index]?.header)?.cells.length ?? 0;
@@ -308,7 +325,7 @@ function decorate(
     for (let r = 0; r < rows.length; r += 1) {
       splits[r].cells.forEach((cell, i) => {
         if (i >= columns) return;
-        weights[i] = Math.max(weights[i], lines[r].text.slice(cell.from, cell.to).trim().length);
+        weights[i] = Math.max(weights[i], texts[r].slice(cell.from, cell.to).trim().length);
       });
     }
     /** 设备像素比：竖线必须落在整设备像素上，否则被抗锯齿摊成半透明、看着像没画。 */
@@ -376,17 +393,27 @@ function decorate(
       return `padding-left:${pad.toFixed(2)}px;padding-right:${pad.toFixed(2)}px`;
     };
 
+    // 前缀里的标记（圆点、隐藏的 `>`）与格子从同一处开始，`inclusiveStart` 才会把它们包进来，否则会各占一格。
+    const markWithPrefix = (from: number, to: number, cls: string, attributes?: Record<string, string>) => {
+      if (to > from) decorations.push(Decoration.mark({ class: cls, attributes, inclusiveStart: true }).range(from, to));
+    };
+
     for (let r = 0; r < rows.length; r += 1) {
       const line = lines[r];
+      const text = texts[r];
+      const start = rows[r].node.from;
       const { pipes, segments } = splits[r];
+      const lead = rows[r].header && hasLead;
+      const head = rows[r].header ? ` md-thead${lead ? " md-tmark" : ""}` : "";
       const tail = r === rows.length - 1 ? " md-tlast" : "";
       const first = r === firstBody ? " md-tfirst" : "";
-      lineDeco(line.from, `md-trow${rows[r].header ? " md-thead" : ""}${tail}${first}`, rowAttrs(rows[r].header));
+      lineDeco(line.from, `md-trow${head}${tail}${first}`, rowAttrs(rows[r].header));
       /*
        * 每一段（含行首竖线与两侧空白）整体包成一个单元格。为什么不能只包内容：
        * 竖线如果留在格子外面，它就是 grid 的直系子元素、会占掉一格，整行错位。
        * 包进来之后，竖线藏在格子**内部**（`md-tskip`，零宽），而「行尾」这个
        * 位置仍然可寻址 —— 它落在最后一个格子的末尾（见 `editor.css` 那段注释）。
+       * 行首的引用、列表前缀同理，并进第一格。
        */
       for (let i = 0; i < segments.length && i < columns; i += 1) {
         const segment = segments[i];
@@ -397,17 +424,27 @@ function decorate(
           // 否则窄列里就是「这边两行、那边三行」——文字整块上下错位。
           const col = measured && measured.length === columns ? measured[i] : null;
           const attrs = col ? { style: cellStyle(i, tracks[i]) } : undefined;
-          mark(line.from + segment.from, line.from + segment.to, `md-tcell${alignCls}`, attrs);
+          if (i > 0 || start === line.from) mark(start + segment.from, start + segment.to, `md-tcell${alignCls}`, attrs);
+          else markWithPrefix(line.from, start + segment.to, `md-tcell${alignCls}`, attrs);
         } else {
           // 零宽单元格（`||`）：插一个占位元素，这一列才不会被后面的格子顶掉
-          decorations.push(Decoration.widget({ widget: new TableCellWidget() }).range(line.from + segment.from));
+          decorations.push(Decoration.widget({ widget: new TableCellWidget() }).range(start + segment.from));
+        }
+      }
+      // 与列表标记同一行时标记要画出来，挂在表格左边；其余的前缀藏起来。
+      markWithPrefix(line.from, start, lead ? "md-tlead" : "md-tskip");
+      if (lead) {
+        // 列表标记后面的每层引用给竖线留一格（列表外面的引用不在这里留）。
+        const prefix = state.sliceDoc(line.from, start);
+        for (let at = prefix.indexOf(">", prefix.search(/[^\s>]/)); at >= 0; at = prefix.indexOf(">", at + 1)) {
+          decorations.push(Decoration.widget({ widget: new QuoteSpaceWidget(), side: -1 }).range(line.from + at));
         }
       }
       // 超出列数的分段整段藏掉（与渲染态一致：markdown-it 只取前 N 格），
       // 否则它会变成 grid 的直系文本节点、多占一格。
       for (let i = columns; i < segments.length; i += 1) {
         const extra = segments[i];
-        if (extra.to > extra.from) mark(line.from + extra.from, line.from + extra.to, "md-tskip");
+        if (extra.to > extra.from) mark(start + extra.from, start + extra.to, "md-tskip");
       }
       // 竖线藏起来。它必须落在某个单元格内部 —— 这里只对有内容的分段里的竖线生效，
       // 悬空的竖线由 CSS 的兜底规则压掉（`> :not(.md-tcell)`）。
@@ -416,17 +453,17 @@ function decorate(
       // 长内容就会「渲染态两行、编辑态三行」，整块高度对不上（实测差 26px）。
       for (const pipe of pipes) {
         let end = pipe + 1;
-        while (end < line.text.length && (line.text[end] === " " || line.text[end] === "\t")) end += 1;
-        mark(line.from + pipe, line.from + end, "md-tskip");
+        while (end < text.length && (text[end] === " " || text[end] === "\t")) end += 1;
+        mark(start + pipe, start + end, "md-tskip");
       }
       // 单元格**末尾的空白**也要藏：它会参与断行计算 —— 51px 的窄列里，
       // 「列一」+ 一个空格刚好放不下，渲染态一行、编辑态两行（整行高 26px）。
       for (const segment of segments) {
         let end = segment.to;
-        if (end > segment.from && line.text[end - 1] === "|") end -= 1;
-        let start = end;
-        while (start > segment.from && (line.text[start - 1] === " " || line.text[start - 1] === "\t")) start -= 1;
-        if (start < end) mark(line.from + start, line.from + end, "md-tskip");
+        if (end > segment.from && text[end - 1] === "|") end -= 1;
+        let blank = end;
+        while (blank > segment.from && (text[blank - 1] === " " || text[blank - 1] === "\t")) blank -= 1;
+        if (blank < end) mark(start + blank, start + end, "md-tskip");
       }
     }
     // 分隔行：整行隐藏，只留 1px 高的一行，由 CSS 画成表头与正文之间的那道线
@@ -768,11 +805,13 @@ function decorate(
           const startLine = doc.lineAt(from);
           const endLine = doc.lineAt(to);
           if (!isActive(from, to)) {
-            const source = state.sliceDoc(startLine.from, endLine.to);
+            // 只渲染表格本身；引用的竖线、列表的缩进由 `listHang.ts` 画在外面一层。
+            const html = renderMarkdown(tableSource(doc, node));
+            const lead = tableIndent(marksView, node)?.lead;
             replaceWith(
               startLine.from,
               Math.max(endLine.to, startLine.to),
-              new TableWidget(renderMarkdown(source), endLine.number - startLine.number + 1, state.sliceDoc(from, to)),
+              new TableWidget(html, endLine.number - startLine.number + 1, state.sliceDoc(from, to), lead),
               true,
             );
             return false;
