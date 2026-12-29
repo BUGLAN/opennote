@@ -2,6 +2,7 @@
  * 同步引擎的对外形状：一轮的输入、输出、外部依赖。实现见 `engine.ts`。
  */
 
+import type { TrashedDiscard } from "../data/trash";
 import type { ConflictKind } from "./conflicts";
 import type { ItemFailure } from "./itemFailures";
 import type { SyncProvider } from "./provider-types";
@@ -86,10 +87,20 @@ export interface SyncEngineDeps {
    * 也不要拿 `hashOf(provider 给来的字节)`：E2EE 下那是密文的标识。
    */
   writeLocal: (path: string, bytes: Uint8Array, expected: string | null) => Promise<{ applied: true; hash: string } | LocalChanged>;
-  /** 删本地一条（远端已确认删除）。`expected` 同 `writeLocal`；文件已经不在算删成功。 */
-  removeLocal: (path: string, expected: string | null) => Promise<{ applied: true } | LocalChanged>;
+  /**
+   * 删本地一条（远端已确认删除）。`expected` 同 `writeLocal`；文件已经不在算删成功。
+   *
+   * `how`：`trash` = 笔记移进回收站（返回放在了哪里），附件和其他文件仍是直接删；
+   * `delete` = 直接删，给「其实是改名」用。移不动就抛，不许退成直接删。
+   */
+  removeLocal: (path: string, expected: string | null, how: "trash" | "delete") => Promise<{ applied: true; trashPath?: string } | LocalChanged>;
   /** 冲突裁决前，把将被放弃的那一份**明文**存进这条路径的历史；存不上就抛。引擎自己不用它。 */
   saveDiscarded?: (path: string, plain: Uint8Array) => Promise<void>;
+  /**
+   * 本机已经没有这一篇：把放弃的那一份**明文**放进回收站，存进历史的那些也跟过去。放不进去就抛。
+   * 不是笔记（附件等）返回 `null`，它只留在历史里。`previous` = 同一次裁决里上一回放的。
+   */
+  trashDiscarded?: (path: string, plain: Uint8Array, previous: TrashedDiscard | null) => Promise<TrashedDiscard | null>;
   /**
    * 本机的一条改成**只差大小写**的另一个名字（见 `caseRename.ts`）。
    * 没给 = 这个后端做不到，这种改名按大小写碰撞列出来。
@@ -172,7 +183,7 @@ export interface SyncOnceResult {
    */
   pushedPaths?: string[];
   pulledPaths?: string[];
-  /** 远端删了 ⇒ 本机跟着删掉的。 */
+  /** 远端删了 ⇒ 本机跟着删掉的（笔记是移进了回收站）。 */
   deletedPaths?: string[];
   /** 本机删了 ⇒ 在远端留下墓碑的。 */
   remoteDeletedPaths?: string[];

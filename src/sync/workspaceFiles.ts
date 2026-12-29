@@ -31,7 +31,8 @@
  */
 
 import { sha256 } from "@noble/hashes/sha2.js";
-import { assertSafeRelative } from "../fs/paths";
+import type { TrashedDiscard } from "../data/trash";
+import { assertSafeRelative, isShownAsNote } from "../fs/paths";
 import type { CryptoMode } from "../../shared/contract";
 import { normalizeNfc, normalizePath } from "../../shared/paths";
 import { decryptContent, didForPath, didForPlainPath, ehashOf, encryptContent, notebookKeysFrom, type NotebookKeys } from "./crypto";
@@ -61,6 +62,8 @@ export interface SyncFileAccess {
   read(path: string): Promise<Uint8Array>;
   write(path: string, bytes: Uint8Array): Promise<void>;
   remove(path: string): Promise<void>;
+  /** 把一篇笔记连同它的历史移进回收站，返回放在了哪里（见 `data/trash.ts`）；移不动就抛。`bytes` = 它现在的内容。 */
+  trash(path: string, bytes: Uint8Array): Promise<string>;
   /**
    * 文件元数据（**可选**）。给了才能让「拉取落地后」的那一条也进哈希缓存 ——
    * 否则刚拉下来的文件下一轮会被当成「本地改了」再读一遍重算哈希。
@@ -99,6 +102,8 @@ export interface SyncFileBackend extends SyncFileAccess {
   exclusive?<T>(path: string, run: (files: SyncFileAccess) => Promise<T>): Promise<T>;
   /** 把冲突裁决中放弃的那一份存进这条路径的历史（见 `fs/history.ts`）；存不上就抛。 */
   saveDiscarded?(path: string, bytes: Uint8Array): Promise<void>;
+  /** 本机已经没有这一篇：把放弃的那一份放进回收站（见 `data/trash.ts` 的 `placeDiscardedInTrash`）。 */
+  trashDiscarded?(path: string, bytes: Uint8Array, previous: TrashedDiscard | null): Promise<TrashedDiscard>;
 }
 
 export interface WorkspaceEngineOptions {
@@ -197,12 +202,12 @@ export function createWorkspaceEngineDeps(options: WorkspaceEngineOptions): Sync
   const exclusive = <T>(path: string, run: (files: SyncFileAccess) => Promise<T>): Promise<T> =>
     options.backend.exclusive === undefined ? run(options.backend) : options.backend.exclusive(path, run);
 
-  /** 磁盘上**此刻**的内容标识；没有这个文件 = `null`。不走哈希缓存：这是覆盖用户文件前的最后一道核对。 */
-  const currentHash = async (files: SyncFileAccess, path: string): Promise<string | null> => {
+  /** 磁盘上**此刻**的内容；没有这个文件 = `null`。不走哈希缓存：这是动用户文件前的最后一道核对。 */
+  const currentBytes = async (files: SyncFileAccess, path: string): Promise<Uint8Array | null> => {
     const present = files.stat === undefined
       ? (await options.backend.list()).some((entry) => !entry.isDir && normalizePath(entry.path) === path)
       : (await files.stat(path)) !== null;
-    return present ? hashOf(await files.read(path)) : null;
+    return present ? files.read(path) : null;
   };
 
   /**
@@ -346,7 +351,8 @@ export function createWorkspaceEngineDeps(options: WorkspaceEngineOptions): Sync
       }
       const hash = await hashOf(plain);
       return exclusive(normalized, async (files) => {
-        const current = await currentHash(files, normalized);
+        const bytesOnDisk = await currentBytes(files, normalized);
+        const current = bytesOnDisk === null ? null : await hashOf(bytesOnDisk);
         // 盘上已经是要写的那一份：不用写，也不算冲突。
         if (current === hash) return { applied: true, hash };
         if (current !== expected) return { applied: false, currentHash: current } satisfies LocalChanged;
@@ -355,22 +361,34 @@ export function createWorkspaceEngineDeps(options: WorkspaceEngineOptions): Sync
         return { applied: true, hash };
       });
     },
-    removeLocal: async (path, expected) => {
+    removeLocal: async (path, expected, how) => {
       const normalized = normalizeNfc(normalizePath(path));
       return exclusive(normalized, async (files) => {
-        const current = await currentHash(files, normalized);
+        const bytes = await currentBytes(files, normalized);
+        let trashPath: string | undefined;
         // 已经没有了：要的就是这个结果。
-        if (current !== null) {
+        if (bytes !== null) {
+          const current = await hashOf(bytes);
           if (current !== expected) return { applied: false, currentHash: current } satisfies LocalChanged;
-          await files.remove(normalized);
+          // 附件和其他文件放进回收站也看不见，直接删。
+          if (how === "trash" && isShownAsNote(normalized, bytes.byteLength)) trashPath = await files.trash(normalized, bytes);
+          else await files.remove(normalized);
         }
         delete cache?.entries[normalized];
-        return { applied: true };
+        return { applied: true, ...(trashPath === undefined ? {} : { trashPath }) };
       });
     },
     ...(options.backend.saveDiscarded === undefined
       ? {}
       : { saveDiscarded: (path: string, plain: Uint8Array) => options.backend.saveDiscarded!(normalizeNfc(normalizePath(path)), plain) }),
+    ...(options.backend.trashDiscarded === undefined
+      ? {}
+      : {
+          trashDiscarded: async (path: string, plain: Uint8Array, previous: TrashedDiscard | null) => {
+            const normalized = normalizeNfc(normalizePath(path));
+            return isShownAsNote(normalized, plain.byteLength) ? options.backend.trashDiscarded!(normalized, plain, previous) : null;
+          },
+        }),
     ...(options.backend.renameCase === undefined
       ? {}
       : {

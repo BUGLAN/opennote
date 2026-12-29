@@ -83,6 +83,44 @@ function withoutMoved(deletes: { path: string; hash: string | null; bid: number 
     .map((item) => item.path);
 }
 
+function bidIn(ledger: SyncLedger, fresh: ReadonlySet<string>, path: string): number {
+  return fresh.has(path) ? Infinity : (ledger.files[path]?.bid ?? 0);
+}
+
+interface PullDeletes {
+  /** 远端删掉的。 */
+  paths: readonly string[];
+  ledger: SyncLedger;
+  local: readonly LocalFile[];
+  fresh: ReadonlySet<string>;
+}
+
+/** 拉取侧还在的文件。比远端标识；本轮拉下来的已经记进账本，只是不在开头那次扫描里。 */
+function pulledSurvivors({ paths, ledger, local, fresh }: PullDeletes): Survivor[] {
+  const deleting = new Set(paths);
+  const present = new Set(local.map((file) => file.path));
+  const survivors: Survivor[] = [];
+  for (const [path, file] of Object.entries(ledger.files)) {
+    if (file.remoteHash === null || deleting.has(path) || !(present.has(path) || fresh.has(path))) continue;
+    survivors.push({ hash: file.remoteHash, bid: bidIn(ledger, fresh, path) });
+  }
+  return survivors;
+}
+
+/**
+ * 远端删掉的这些里，哪些其实是改名 / 移动：旧文件直接删，不进回收站。
+ *
+ * `unknown` = 远端现存、但还认不出路径的那些的内容标识。加密笔记本改名时，新名要等对照表到了
+ * 才认得出（同一轮里补一次，见 `session.ts`），旧名却已经看到删除了。
+ */
+export function movedAway(input: PullDeletes & { unknown: readonly string[] }): Set<string> {
+  const { paths, ledger, unknown } = input;
+  const survivors = [...pulledSurvivors(input), ...unknown.map((hash): Survivor => ({ hash, bid: Infinity }))];
+  const deletes = paths.map((path) => ({ path, hash: ledger.files[path]?.remoteHash ?? null, bid: ledger.files[path]?.bid ?? 0 }));
+  const lost = new Set(withoutMoved(deletes, survivors));
+  return new Set(paths.filter((path) => !lost.has(path)));
+}
+
 /**
  * 一个方向的删除能不能执行。要么都删、要么都不删（搬走的除外）—— 半删状态比不删更难收拾。
  *
@@ -104,19 +142,9 @@ export function guardDeletions(input: {
     return { run: paths, held: [], message: null };
   }
 
-  const deleting = new Set(paths);
-  const survivors: Survivor[] = [];
-  const bidOf = (path: string): number => (fresh.has(path) ? Infinity : (ledger.files[path]?.bid ?? 0));
-  if (side === "push") {
-    for (const file of input.local) survivors.push({ hash: file.hash, bid: bidOf(file.path) });
-  } else {
-    // 拉取侧比远端标识；本轮拉下来的已经记进账本，只是不在开头那次扫描里。
-    const present = new Set(input.local.map((file) => file.path));
-    for (const [path, file] of Object.entries(ledger.files)) {
-      if (file.remoteHash === null || deleting.has(path) || !(present.has(path) || fresh.has(path))) continue;
-      survivors.push({ hash: file.remoteHash, bid: bidOf(path) });
-    }
-  }
+  const survivors = side === "push"
+    ? input.local.map((file): Survivor => ({ hash: file.hash, bid: bidIn(ledger, fresh, file.path) }))
+    : pulledSurvivors(input);
   const lost = withoutMoved(
     open.map((path) => {
       const file = ledger.files[path];

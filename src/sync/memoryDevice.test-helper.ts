@@ -1,7 +1,7 @@
 /**
  * 测试用：走生产接线 `attachWorkspaceSync` 的一台设备，磁盘和远端都在内存里。
  */
-import type { FileSystemBackend } from "../fs/types";
+import type { EntryInfo, FileSystemBackend } from "../fs/types";
 import { attachWorkspaceSync, type AttachWorkspaceSyncOptions } from "./attach";
 import type { SyncProvider } from "./provider-types";
 import { createSyncLedger, readSyncLedger } from "./state";
@@ -21,15 +21,28 @@ export function memoryDisk(): { files: Map<string, Uint8Array>; backend: FileSys
     kind: "node",
     label: "内存",
     canWrite: true,
-    list: async (dir: string) =>
-      dir === "" ? [...files].filter(([path]) => !path.includes("/")).map(([name, bytes]) => ({ name, kind: "file" as const, size: bytes.byteLength, mtimeMs: 0 })) : [],
+    list: async (dir: string) => {
+      const prefix = dir === "" ? "" : `${dir}/`;
+      const out = new Map<string, EntryInfo>();
+      for (const [path, bytes] of files) {
+        if (!path.startsWith(prefix)) continue;
+        const [name, ...rest] = path.slice(prefix.length).split("/");
+        out.set(name!, { name: name!, kind: rest.length > 0 ? "directory" : "file", size: rest.length > 0 ? 0 : bytes.byteLength, mtimeMs: 0 });
+      }
+      return [...out.values()];
+    },
     readText: async (path: string) => new TextDecoder().decode(read(path)),
     readBytes: async (path: string) => read(path),
     writeText: async (path: string, text: string) => void files.set(path, enc(text)),
     writeBytes: async (path: string, bytes: Uint8Array) => void files.set(path, bytes),
     mkdir: async () => undefined,
     remove: async (path: string) => void files.delete(path),
-    exists: async (path: string) => files.has(path),
+    move: async (from: string, to: string) => {
+      if (files.has(to)) throw new Error(`目标路径已存在：${to}`);
+      files.set(to, read(from));
+      files.delete(from);
+    },
+    exists: async (path: string) => files.has(path) || [...files.keys()].some((name) => name.startsWith(`${path}/`)),
     stat: async (path: string) => (files.has(path) ? { size: read(path).byteLength, mtimeMs: 0 } : null),
   } as unknown as FileSystemBackend;
   return { files, backend };

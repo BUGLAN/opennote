@@ -49,12 +49,49 @@ export {
 } from "../../shared/paths";
 export type { CaseFoldCollision } from "../../shared/paths";
 
+import { isCanvasPath, isHiddenPath, isHtmlPath, isMarkdownPath, pathSegments } from "../../shared/paths";
+
 /** Metadata directory that travels with a workspace. */
 export const ASSETS_DIR = "assets";
 export const STATE_FILE = ".opennote/state.json";
 export const HISTORY_DIR = ".opennote/history";
 export const TRASH_DIR = ".opennote/trash";
 export const INBOX_DIR = ".opennote/inbox";
+
+/**
+ * 扫描时读入内存的 HTML 页面上限：与入库路径的单页上限（receive 的 `MAX_HTML_PAGE_BYTES`）同值。
+ * 更大的只可能是外部塞进来的（coverage 报告之类）：读进来会常驻几十 MB、搜索还要对它跑正则，
+ * 宁可不把它当一篇笔记（文件本身仍在磁盘与同步基线里，不受影响）。
+ */
+export const MAX_HTML_SCAN_BYTES = 24 * 1024 * 1024;
+
+/**
+ * 「这个文件是笔记本里的一篇」：Markdown 笔记、画布、HTML 页面。扫描、外部变更、
+ * 树里的「文件 vs 目录」分派共用这一条，不在各处各写一遍 `isMarkdownPath || …`。
+ */
+export function isNoteFilePath(path: string): boolean {
+  return isMarkdownPath(path) || isCanvasPath(path) || isHtmlPath(path);
+}
+
+/**
+ * 这个目录整棵不进笔记树。
+ *
+ * 附件目录不是「文件夹」：公共 `assets/` 与**按笔记名派生**的 `<笔记名>.assets/`
+ * 都只是图片的家，出现在左栏里会把用户的目录树弄脏（`foo.assets` 不是他建的目录）。
+ * **这条规则的镜像在 `electron/main.cjs` 的 `listWorkspaceFoldersForClip()`**
+ * （剪藏页的落点候选也必须是「真的文件夹」）—— 改一处就要改两处。
+ */
+export function isOutsideNoteTree(dirPath: string): boolean {
+  const name = pathSegments(dirPath).at(-1) ?? "";
+  return isHiddenPath(dirPath) || name === ASSETS_DIR || name.endsWith(".assets") || name === "node_modules" || name === "dist" || name === "release";
+}
+
+/** 应用会把这个文件显示成一篇笔记（与 `scanWorkspace` 同一套判据）。 */
+export function isShownAsNote(path: string, size: number): boolean {
+  if (!isNoteFilePath(path) || (isHtmlPath(path) && size > MAX_HTML_SCAN_BYTES)) return false;
+  const dirs = pathSegments(path).slice(0, -1);
+  return !dirs.some((_, index) => isOutsideNoteTree(dirs.slice(0, index + 1).join("/")));
+}
 
 /** 人类可读的时间戳（列表里展示「最后修改」用）。 */
 export function formatStamp(ms: number): string {

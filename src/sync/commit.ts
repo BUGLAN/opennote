@@ -32,8 +32,8 @@ export type ItemOutcome =
   | { type: "pulled"; path: string; localHash: string; remote: RemoteVersion; diskPath?: string }
   /** 没有传任何东西，但两边其实已经一致（内容相同，或只差格式）。 */
   | { type: "settled"; path: string; localHash: string; remote: RemoteVersion }
-  /** 一边已经没有了，另一边跟着删掉。`gone` = 远端早就没有了，没有真的删。 */
-  | { type: "removed"; side: "local" | "remote"; path: string; gone?: boolean }
+  /** 一边已经没有了，另一边跟着删掉。`gone` = 远端早就没有了，没有真的删；`trashPath` = 本机那篇移进了回收站的哪里。 */
+  | { type: "removed"; side: "local" | "remote"; path: string; gone?: boolean; trashPath?: string }
   /**
    * 列为冲突，两边都不动。
    *

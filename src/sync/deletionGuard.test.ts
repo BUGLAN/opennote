@@ -38,6 +38,10 @@ function device(provider: MemoryProvider, encRoot?: Uint8Array) {
     async remove(path) {
       disk.delete(path);
     },
+    async trash(path) {
+      disk.delete(path);
+      return `.opennote/trash/${path}`;
+    },
   };
   const cryptoMode = encRoot === undefined ? ("none" as const) : ("user-key" as const);
   const ledger = createSyncLedger({ baseUrl: "memory://", notebookId: NOTEBOOK, cryptoMode, protocolVersion: 2 });

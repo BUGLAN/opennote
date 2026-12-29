@@ -24,8 +24,10 @@
  */
 
 import { normalizeNfc } from "../../shared/paths";
+import { moveNoteToTrash, placeDiscardedInTrash } from "../data/trash";
 import { caseMoveTempPath, moveCaseOnly } from "../fs/caseMove";
 import { saveDiscardedVersion } from "../fs/history";
+import { HISTORY_DIR, TRASH_DIR } from "../fs/paths";
 import type { FileSystemBackend } from "../fs/types";
 import { silenceWrites } from "../fs/writeLog";
 import { withPathExclusive } from "../fs/writeObserver";
@@ -193,13 +195,13 @@ async function alignFolderCase(backend: FileSystemBackend, dir: string): Promise
  * 已经变成了目录（或反过来），不递归删会留下半棵树 —— 而半棵树会被下一轮
  * 同步当成「新增」，于是**刚删掉的东西又回来了**。
  *
- * ## ★ 三个写方法都要静默（否则同步会自己触发自己）
+ * ## ★ 每个写方法都要静默（否则同步会自己触发自己）
  *
  * 后端现在是「写完就报告」的（`src/fs/writeObserver.ts`）：所有产地共用一个对象，
  * 于是**同步自己的拉取落地也会报告**。不静默的话：拉一轮 → 触发一轮 → 又拉一轮。
  *
  * 静默点选在**这里**而不是 `attach.ts`，理由是它才是「同步往本地写」的唯一出口
- * （`write` / `remove` 两个方法），而 `attach` 只负责把它们接上。
+ * （`write` / `remove` / `trash`），而 `attach` 只负责把它们接上。
  * 静默是**按路径**的（见 `writeLog.ts` 纪律②）：一次全量拉取写几百篇要十几秒，
  * 期间用户正在打字的那个保存必须照常触发推送。
  */
@@ -209,6 +211,7 @@ export function createBackendSyncFiles(options: BackendSyncFilesOptions): SyncFi
     write: (path, bytes) => silenceWrites([path], () => backend.writeBytes(path, bytes)),
     stat: (path) => backend.stat(path),
     remove: (path) => silenceWrites([path], () => backend.remove(path, { recursive: true })),
+    trash: (path, bytes) => silenceWrites([path, TRASH_DIR, HISTORY_DIR], () => moveNoteToTrash(backend, path, bytes)),
   });
   return {
     list: async () => (await listAll(options)).entries,
@@ -221,6 +224,10 @@ export function createBackendSyncFiles(options: BackendSyncFilesOptions): SyncFi
     // 与应用自己的保存排同一个队（`observeWrites`），核对和写入之间插不进用户的保存。
     exclusive: (path, run) => withPathExclusive(options.backend, [path], (files) => run(access(files))),
     saveDiscarded: (path, bytes) => saveDiscardedVersion(options.backend, path, bytes),
+    trashDiscarded: (path, bytes, previous) =>
+      withPathExclusive(options.backend, [path, `${TRASH_DIR}/${path}`], (files) =>
+        silenceWrites([TRASH_DIR, HISTORY_DIR], () => placeDiscardedInTrash(files, path, bytes, previous)),
+      ),
     renameCase: (from, to) => renameCase(options.backend, from, to),
     alignFolderCase: (dir) => alignFolderCase(options.backend, dir),
   };

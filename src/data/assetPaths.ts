@@ -97,6 +97,34 @@ export function rebaseLegacyAssetRefs(content: string, fromNotePath: string, toN
 }
 
 /**
+ * 笔记换了路径之后，把正文里指向**共享附件目录**的引用按新位置重算前缀
+ * （`a.md` 里的 `.assets/x.png` 搬进 `操作系统/` 后 → `../.assets/x.png`）。
+ *
+ * 只改「字面指向 `.assets/`」的引用：旧布局引用（`<笔记名>.assets/…`、`assets/<笔记名>/…`）
+ * 一格都不碰 —— 那些笔记的图本来就在原处，改了反而指空。
+ *
+ * 两种落点写法都覆盖：Markdown 的 `](…)` / `](<…>)`，以及内联 `<img src="…">`。
+ */
+export function rebaseSharedAssetRefs(content: string, toNotePath: string): string {
+  const dir = parentPath(toNotePath);
+  const prefix = dir ? "../".repeat(dir.split("/").length) : "";
+  const relocate = (file: string): string => `${prefix}.assets/${file}`;
+  let next = String(content ?? "");
+  // Markdown：`](../.assets/x.png)` 与 `](<../../.assets/x.png>)`（可选标题串一起吃掉）。
+  next = next.replace(
+    /\]\((<)?((?:\.\.\/)*)\.assets\/([^\s)">]+)(>)?(\s+"[^"]*")?\)/g,
+    (_match, open: string | undefined, _ups: string, file: string, close: string | undefined, title: string | undefined) =>
+      `](${open && close ? `<${relocate(file)}>` : relocate(file)}${title ?? ""})`,
+  );
+  // HTML：`<img src="../.assets/x.png">`
+  next = next.replace(
+    /(<img\b[^>]*?\bsrc\s*=\s*["'])(?:\.\.\/)*\.assets\/([^\s"'>]+)(["'])/gi,
+    (_match, head: string, file: string, tail: string) => `${head}${relocate(file)}${tail}`,
+  );
+  return next;
+}
+
+/**
  * 取正文里那条**相对引用**：从笔记所在目录走到附件路径。
  *
  * `操作系统/产品/a.md` + `.assets/x.png` → `../../.assets/x.png`

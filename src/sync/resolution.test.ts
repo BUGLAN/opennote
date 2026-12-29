@@ -58,6 +58,13 @@ function memoryBackend(files: Record<string, string> = {}): TestBackend {
     async remove(path) {
       store.delete(path);
     },
+    async trash(path) {
+      store.delete(path);
+      return `.opennote/trash/${path}`;
+    },
+    async trashDiscarded(path, _bytes, previous) {
+      return previous ?? { trashPath: `.opennote/trash/${path}`, created: true };
+    },
   };
 }
 

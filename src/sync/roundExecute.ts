@@ -10,7 +10,7 @@
 
 import { DEFAULT_SYNC_CONCURRENCY, runBounded } from "./batching";
 import { recordOutcome, type ItemOutcome } from "./commit";
-import { guardDeletions, settlePendingDeletions } from "./deletionGuard";
+import { guardDeletions, movedAway, settlePendingDeletions } from "./deletionGuard";
 import { compareFormatting } from "./formatOnly";
 import { isItemError, itemFailure, SyncRoundError } from "./itemFailures";
 import { pullItems } from "./pullItems";
@@ -27,7 +27,8 @@ export interface ExecuteResult {
   heldMessage: string | null;
 }
 
-export async function executePlan(input: SyncOnceInput, plan: RoundPlan): Promise<ExecuteResult> {
+/** `unknownHashes` = 远端有、但认不出路径的那些的内容标识（见 `movedAway`）。 */
+export async function executePlan(input: SyncOnceInput, plan: RoundPlan, unknownHashes: readonly string[]): Promise<ExecuteResult> {
   const { ledger, deps } = input;
   const outcomes: ItemOutcome[] = [];
   const now = input.now ?? (() => Date.now());
@@ -72,7 +73,7 @@ export async function executePlan(input: SyncOnceInput, plan: RoundPlan): Promis
   await pushItems(run);
   await deleteRemoteItems(run);
   await pullItems(run);
-  const { ran, held, message } = await deleteLocalItems(run);
+  const { ran, held, message } = await deleteLocalItems(run, unknownHashes);
   // 被 `truncated` 挂起的删除也在计划里：它们不会被引擎动，但要计入"已处理"（L3）。
   if (plan.suspendedDeletes.length > 0) run.finish(plan.suspendedDeletes.length);
 
@@ -109,17 +110,16 @@ async function compareConflicts(run: RoundRun): Promise<void> {
   });
 }
 
-/** 远端删了、本机没动过的：过一遍删除保护再删。 */
-async function deleteLocalItems(run: RoundRun): Promise<{ ran: string[]; held: string[]; message: string | null }> {
+/** 远端删了、本机没动过的：过一遍删除保护，再把笔记移进回收站。改名留下的旧文件不进，直接删。 */
+async function deleteLocalItems(run: RoundRun, unknownHashes: readonly string[]): Promise<{ ran: string[]; held: string[]; message: string | null }> {
   const { plan, ledger } = run;
   if (plan.deleteLocal.length === 0) return { ran: [], held: [], message: null };
   // 这时账本里已经有这一轮拉下来的新文件了：删除项的内容若在里面，就是改名，不是删除。
+  const deletes = { paths: plan.deleteLocal, ledger, local: [...plan.local.values()], fresh: plan.freshFromRemote };
+  const moved = movedAway({ ...deletes, unknown: unknownHashes });
   const verdict = guardDeletions({
     side: "pull",
-    paths: plan.deleteLocal,
-    ledger,
-    local: [...plan.local.values()],
-    fresh: plan.freshFromRemote,
+    ...deletes,
     confirmed: plan.confirmedDeletes,
     totalKnown: plan.totalKnown,
   });
@@ -129,10 +129,10 @@ async function deleteLocalItems(run: RoundRun): Promise<{ ran: string[]; held: s
   }
   for (const path of verdict.run) {
     try {
-      const removed = await run.deps.removeLocal(path, plan.local.get(path)?.hash ?? null);
+      const removed = await run.deps.removeLocal(path, plan.local.get(path)?.hash ?? null, moved.has(path) ? "delete" : "trash");
       if (removed.applied) {
-        run.record({ type: "removed", side: "local", path });
-        run.log("delete", { path });
+        run.record({ type: "removed", side: "local", path, ...(removed.trashPath === undefined ? {} : { trashPath: removed.trashPath }) });
+        run.log("delete", { path, trashed: removed.trashPath !== undefined });
       } else {
         recordChangedSinceScan(run, path, null, removed.currentHash);
       }

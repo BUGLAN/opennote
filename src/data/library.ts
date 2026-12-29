@@ -1,6 +1,7 @@
 import {
   ASSETS_DIR,
   HISTORY_DIR,
+  MAX_HTML_SCAN_BYTES,
   META_DIR,
   STATE_FILE,
   TRASH_DIR,
@@ -8,10 +9,11 @@ import {
   extName,
   findCaseFoldCollisions,
   isCanvasPath,
-  isHiddenPath,
   isHtmlPath,
   isImagePath,
   isMarkdownPath,
+  isNoteFilePath,
+  isOutsideNoteTree,
   joinPath,
   normalizeNfc,
   normalizePath,
@@ -79,7 +81,7 @@ import { activeWorkspaceRecord, resolveBackend, setActiveWorkspace, type Workspa
  */
 import { moveCaseOnly } from "../fs/caseMove";
 import { observeWrites, withPathExclusive } from "../fs/writeObserver";
-import { pruneSnapshotFiles, snapshotFileName } from "../fs/history";
+import { moveHistory, pruneSnapshotFiles, snapshotFileName } from "../fs/history";
 import { reportUnknownWorkspaceWrite, reportWorkspaceWrite } from "../fs/writeLog";
 
 /* ============================================================================
@@ -215,12 +217,6 @@ const SNAPSHOT_INTERVAL = 3 * 60_000;
 const SNAPSHOT_NAME_MEMORY = 200;
 /** Backend calls a workspace scan keeps in flight — the walk used to be one IPC call at a time (D25). */
 const SCAN_CONCURRENCY = 12;
-/**
- * 扫描时读入内存的 HTML 页面上限：与入库路径的单页上限（receive 的 `MAX_HTML_PAGE_BYTES`）同值。
- * 更大的只可能是外部塞进来的（coverage 报告之类）：读进来会常驻几十 MB、搜索还要对它跑正则，
- * 宁可不把它当一篇笔记（文件本身仍在磁盘与同步基线里，不受影响）。
- */
-const MAX_HTML_SCAN_BYTES = 24 * 1024 * 1024;
 
 /* ------------------------------------------------- 占位名笔记的自动改名（停笔 5 秒）
 
@@ -344,14 +340,6 @@ function makeFolder(path: string, mtimeMs: number): Folder {
     createdAt: mtimeMs || Date.now(),
     updatedAt: mtimeMs || Date.now(),
   };
-}
-
-/**
- * 「这个文件是笔记本里的一篇」：Markdown 笔记、画布、HTML 页面。扫描、外部变更、
- * 树里的「文件 vs 目录」分派共用这一条，不在各处各写一遍 `isMarkdownPath || …`。
- */
-function isNoteFilePath(path: string): boolean {
-  return isMarkdownPath(path) || isCanvasPath(path) || isHtmlPath(path);
 }
 
 /**
@@ -542,17 +530,6 @@ async function forEachLimited<T>(items: T[], limit: number, work: (item: T) => P
 }
 
 /**
- * 不当成「文件夹」的目录：公共 `assets/` 与**按笔记名派生**的 `<笔记名>.assets/`
- * 都只是图片的家，出现在左栏里会把用户的目录树弄脏（`foo.assets` 不是他建的目录）。
- * **这条规则的镜像在 `electron/main.cjs` 的 `listWorkspaceFoldersForClip()`**
- * （剪藏页的落点候选也必须是「真的文件夹」）—— 改一处就要改两处。
- */
-function isSkippedFolder(path: string): boolean {
-  const name = baseName(path);
-  return isHiddenPath(path) || name === ASSETS_DIR || name.endsWith(".assets") || name === "node_modules" || name === "dist" || name === "release";
-}
-
-/**
  * Read the folder on disk into memory. Directories are discovered level by
  * level and notes are read afterwards, both with a bounded number of backend
  * calls in flight: the old walk awaited every `list()` and `readText()` before
@@ -591,7 +568,7 @@ export async function scanWorkspace(target: FileSystemBackend): Promise<ScanResu
         for (const entry of node.entries) {
           if (entry.kind !== "directory") continue;
           const path = joinPath(node.path, entry.name);
-          if (!node.inTrash && isSkippedFolder(path)) continue;
+          if (!node.inTrash && isOutsideNoteTree(path)) continue;
           const child: ScanDir = { path, inTrash: node.inTrash, entries: [], listed: false };
           children.set(path, child);
           next.push(child);
@@ -1073,7 +1050,7 @@ async function refreshPaths(target: FileSystemBackend, changes: WorkspaceFileCha
     (change) =>
       !isNoteFilePath(change.path) &&
       !isImagePath(change.path) &&
-      !isSkippedFolder(change.path) &&
+      !isOutsideNoteTree(change.path) &&
       change.type !== "delete",
   );
   // 图片落地不会改笔记正文：必须主动预热 URL，才能让已显示「图片未找到」的 widget 重试。
@@ -1144,9 +1121,10 @@ async function refreshPaths(target: FileSystemBackend, changes: WorkspaceFileCha
       await settleDirtyNote(target, id);
       continue;
     }
+    // 同步把远端删掉的笔记移到了这里（`trash.ts`），或另一个标签页删的（`tabPeers.ts`）。
     if (id.startsWith(`${TRASH_DIR}/`)) {
-      const note = makeNote(id, onDisk, stat.mtimeMs, { trashed: true });
-      setState((prev) => ({ ...prev, trash: { ...prev.trash, [id]: note } }));
+      const trashed = { ...makeNote(id, onDisk, stat.mtimeMs, { trashed: true }), trashedAt: Date.now() };
+      setState((prev) => ({ ...prev, trash: { ...prev.trash, [id]: trashed } }));
       fileStates.adoptFromDisk(id, onDisk, stat);
       continue;
     }
@@ -2299,47 +2277,6 @@ async function moveLegacyAssets(
 function combineWarnings(...warnings: Array<string | null>): string | null {
   const values = warnings.filter((warning): warning is string => Boolean(warning));
   return values.length ? values.join("；") : null;
-}
-
-/**
- * Snapshot directories are keyed by the note's path, so a rename/move has to
- * take the directory along: otherwise the history is orphaned and a brand-new
- * note that reuses the old name inherits it — including a "restore" that would
- * paste somebody else's text into the new note (D15).
- *
- * Never throws: a rename that succeeded on disk must not be reported as failed
- * because its history could not follow.
- */
-async function moveHistory(target: FileSystemBackend, oldId: Id, newId: Id): Promise<void> {
-  const from = joinPath(HISTORY_DIR, oldId);
-  const to = joinPath(HISTORY_DIR, newId);
-  if (from === to) return;
-  try {
-    if (!(await target.exists(from))) return;
-    // A case-only rename points at the very same directory on a case-insensitive
-    // disk, where `exists(to)` answers true for the source itself (D07).
-    const caseOnly = from.toLowerCase() === to.toLowerCase();
-    if (!caseOnly && (await target.exists(to))) {
-      await mergeHistory(target, from, to);
-      return;
-    }
-    await target.mkdir(parentPath(to)).catch(() => undefined);
-    await target.move(from, to);
-  } catch (error) {
-    console.warn("[opennote] 历史快照未能跟随移动", oldId, error);
-  }
-}
-
-/** Two history directories for one path (an older layout left one behind): keep both. */
-async function mergeHistory(target: FileSystemBackend, from: Id, to: Id): Promise<void> {
-  const entries = await listOptionalDirectory(target, from);
-  const taken = new Set((await listOptionalDirectory(target, to)).map((entry) => entry.name));
-  for (const entry of entries) {
-    const name = uniquePath(entry.name, taken, { foldCase: true });
-    taken.add(name);
-    await target.move(joinPath(from, entry.name), joinPath(to, name)).catch(() => undefined);
-  }
-  await target.remove(from, { recursive: true }).catch(() => undefined);
 }
 
 /** 画布视口的键跟着文件走（进回收站与恢复这两条不走 `remapIds()`，要单独搬）。 */

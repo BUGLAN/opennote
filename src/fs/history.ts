@@ -1,13 +1,13 @@
 /**
- * 历史快照文件（`.opennote/history/<笔记路径>/<时间>-<原因>.<扩展名>`）的命名、清理，
+ * 历史快照文件（`.opennote/history/<笔记路径>/<时间>-<原因>.<扩展名>`）的命名、清理、跟着笔记搬家，
  * 以及**同步层**的写入口。
  *
- * 库层（`data/library.ts`）自己写自动 / 手动 / 恢复前的快照；冲突裁决发生在同步层，
+ * 库层（`data/library.ts`）自己写自动 / 手动 / 恢复前的快照；冲突裁决和远端删除发生在同步层，
  * 那里拿不到库层，却要写进同一个目录、用同一套命名，历史面板才认得出来 ——
  * 所以两边共用的部分放在这里。
  */
 import type { SnapshotReason } from "../data/types";
-import { HISTORY_DIR, extName, joinPath, uniquePath } from "./paths";
+import { HISTORY_DIR, extName, joinPath, parentPath, uniquePath } from "./paths";
 import type { FileSystemBackend } from "./types";
 
 /** 每篇最多留多少份。 */
@@ -59,4 +59,45 @@ export async function saveDiscardedVersion(target: FileSystemBackend, notePath: 
   }
   await target.writeBytes(joinPath(dir, name), bytes);
   await pruneSnapshotFiles(target, notePath);
+}
+
+/**
+ * Snapshot directories are keyed by the note's path, so a rename/move has to
+ * take the directory along: otherwise the history is orphaned and a brand-new
+ * note that reuses the old name inherits it — including a "restore" that would
+ * paste somebody else's text into the new note (D15).
+ *
+ * Never throws: a rename that succeeded on disk must not be reported as failed
+ * because its history could not follow.
+ */
+export async function moveHistory(target: FileSystemBackend, oldId: string, newId: string): Promise<void> {
+  const from = joinPath(HISTORY_DIR, oldId);
+  const to = joinPath(HISTORY_DIR, newId);
+  if (from === to) return;
+  try {
+    if (!(await target.exists(from))) return;
+    // A case-only rename points at the very same directory on a case-insensitive
+    // disk, where `exists(to)` answers true for the source itself (D07).
+    const caseOnly = from.toLowerCase() === to.toLowerCase();
+    if (!caseOnly && (await target.exists(to))) {
+      await mergeHistory(target, from, to);
+      return;
+    }
+    await target.mkdir(parentPath(to)).catch(() => undefined);
+    await target.move(from, to);
+  } catch (error) {
+    console.warn("[opennote] 历史快照未能跟随移动", oldId, error);
+  }
+}
+
+/** Two history directories for one path (an older layout left one behind): keep both. */
+async function mergeHistory(target: FileSystemBackend, from: string, to: string): Promise<void> {
+  const entries = await target.list(from);
+  const taken = new Set((await target.list(to)).map((entry) => entry.name));
+  for (const entry of entries) {
+    const name = uniquePath(entry.name, taken, { foldCase: true });
+    taken.add(name);
+    await target.move(joinPath(from, entry.name), joinPath(to, name)).catch(() => undefined);
+  }
+  await target.remove(from, { recursive: true }).catch(() => undefined);
 }

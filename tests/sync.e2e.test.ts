@@ -59,6 +59,8 @@ import { NotebookStore } from "../server/src/notebooks";
 import { createSyncLedger, readSyncLedger, writeSyncLedger } from "../src/sync/state";
 import { createPairingKeys, createVault, openFromPeer, openVault, pairingSecrets, sealForPeer } from "../src/sync/vault";
 import { createSyncSession } from "../src/sync/session";
+import { createBackendSyncFiles } from "../src/sync/backendFiles";
+import { createNodeFsBackend } from "../src/data/nodeFsBackend";
 import type { CursorStore, StoredCursor } from "../src/sync/cursor";
 import { createOpenNoteProvider } from "../src/sync/providers/opennote";
 import { deriveNotebookKey } from "../src/sync/accountKey";
@@ -279,6 +281,7 @@ async function makeWorld(): Promise<World> {
         remove: async (path) => {
           await rm(join(root, ...path.split("/")), { recursive: true, force: true });
         },
+        trash: createBackendSyncFiles({ backend: createNodeFsBackend(root) }).trash,
       },
       notebookId,
       ...(notebookKey === undefined ? {} : { notebookKey }),

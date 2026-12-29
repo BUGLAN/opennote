@@ -27,6 +27,10 @@ function memoryBackend(files: Record<string, string>): SyncFileBackend & { set(p
     async remove(path) {
       store.delete(path);
     },
+    async trash(path) {
+      store.delete(path);
+      return `.opennote/trash/${path}`;
+    },
   };
 }
 

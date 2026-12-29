@@ -213,3 +213,47 @@ describe("账本", () => {
     expect(b.ledger).not.toHaveProperty("unknownDids");
   });
 });
+
+describe("对照表发布前看到的改名：旧名删了、新名还认不出，不算删除", () => {
+  const trashed = (device: TestDevice): Promise<string[]> => fs.readdir(join(device.root, ".opennote/trash")).catch(() => []);
+
+  it("同一轮里看到旧名没了和新名的正文 ⇒ 旧文件不进回收站", async () => {
+    const { a, b } = await encryptedPair();
+    await a.move("a.md", "改名.md");
+    await syncWithLateMap(a, async () => {
+      await b.sync();
+      expect(await b.files()).toEqual([]);
+    });
+    await b.sync();
+    expect(await b.files()).toEqual(["改名.md"]);
+    expect(await trashed(b)).toEqual([]);
+  });
+
+  it("先看到新名的正文，重开之后才看到旧名没了 ⇒ 旧文件不进回收站", async () => {
+    const { a, b, reopen } = await encryptedPair();
+    neverPublish(a);
+    await a.write("改名.md", "a");
+    await a.sync();
+    await b.sync();
+    const again = await reopen(b);
+    await a.remove("a.md");
+    await a.sync();
+    await again.sync();
+    expect(await again.files()).toEqual([]);
+    expect(await trashed(again)).toEqual([]);
+    delete a.hooks.send;
+    await a.sync();
+    await again.sync();
+    expect(await again.files()).toEqual(["改名.md"]);
+  });
+
+  it("真的删了 ⇒ 照样进回收站", async () => {
+    const { a, b } = await encryptedPair();
+    neverPublish(a);
+    await a.write("另一篇.md", "别的内容");
+    await a.remove("a.md");
+    await a.sync();
+    await b.sync();
+    expect(await trashed(b)).toEqual(["a.md"]);
+  });
+});

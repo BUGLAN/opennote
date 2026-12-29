@@ -36,7 +36,7 @@ function flakyDisk(): Disk & { fail: Set<string> } {
     ...inner,
     readBytes: async (path: string) => (guard("read", path), inner.readBytes(path)),
     writeBytes: async (path: string, bytes: Uint8Array) => (guard("write", path), inner.writeBytes(path, bytes)),
-    remove: async (path: string) => (guard("remove", path), inner.remove(path)),
+    move: async (from: string, to: string) => (guard("move", from), inner.move(from, to)),
   } as FileSystemBackend;
   return { files: disk.files, backend, fail };
 }
@@ -217,7 +217,7 @@ describe("拉取这一侧", () => {
     await app.sync();
     await memory.delete({ did: idForPath("a.md"), baseHash: sha256Hex(enc("1")) });
 
-    disk.fail.add("remove a.md");
+    disk.fail.add("move a.md");
     expect((await app.sync()).result?.failures).toMatchObject([{ path: "a.md", stage: "delete-local" }]);
     expect(text(disk, "a.md")).toBe("1");
 

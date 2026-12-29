@@ -128,7 +128,7 @@ export function ConflictPanel({ conflicts }: { conflicts: ConflictItem[] }): Rea
         {
           k: "可撤销",
           v: deletes > 0
-            ? "放弃的内容都会进「历史」；被删的那几篇，新建同名笔记就能看到"
+            ? "放弃的内容都会进「历史」；被删的笔记在回收站里，可以恢复"
             : "放弃的内容都会进「历史」，可以逐篇恢复",
         },
       ],

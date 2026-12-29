@@ -8,15 +8,17 @@
  * | 动作 | 做什么 | 红线约束怎么守 |
  * | --- | --- | --- |
  * | 采用远端 | `provider.read` → 本机那份进历史 → `writeLocal` → 基线对齐远端 | 与引擎拉取同一条路径（`writeLocal` 会解密），绝不把密文写盘 |
- * | 采用远端（远端已删） | 本机那份进历史 → `removeLocal` → 账本去掉这一条 | 与引擎「远端删了 → 删本地」同一形状 |
+ * | 采用远端（远端已删） | 本机那份进历史 → `removeLocal`（笔记移进回收站）→ 账本去掉这一条 | 与引擎「远端删了 → 删本地」同一形状 |
  * | 保留本地 | `provider.read` → 远端那份进历史 → `provider.put`（CAS 基准 = 刚存进历史的那一版的哈希；远端已删时用 `null` 显式重建）→ 基线对齐这次写入 | 是**用户显式选择**的覆盖（界面上写明「用我的版本覆盖远端」），不是静默默认 |
- * | 保留本地（本地已删） | 远端那份进历史 → `provider.delete`（同样以当前远端为 CAS 基准）→ 账本去掉这一条 | 同上：用户点的就是「按我这边，删掉远端」 |
+ * | 保留本地（本地已删） | 远端那份进历史、放进回收站 → `provider.delete`（同样以当前远端为 CAS 基准）→ 账本去掉这一条 | 同上：用户点的就是「按我这边，删掉远端」 |
  *
  * ## 放弃的那一份先进历史，再裁决
  *
  * 界面承诺「放弃的那一份会进「历史」」，所以四条路都先 `saveDiscarded` 再动手；**存不上就不裁决**，
  * 两边原样不动、把原因报给用户。覆盖远端时 CAS 基准取自刚存下的那一版：远端若在这之间又变了，
  * 写入会被拒，重新读、重新存，绝不会盖掉一份没存过的内容。
+ *
+ * 历史面板只能从一篇还在的笔记里打开，所以裁决完两边都没有了的那两条路，还要在回收站里留一篇当入口。
  *
  * ## 两个出口都必须真的能走通
  *
@@ -29,6 +31,7 @@
  * 并把墓碑/检查点补齐 —— 这两个函数自己不做「同步」，它们只改本地这一侧的事实。
  */
 
+import type { TrashedDiscard } from "../data/trash";
 import type { SyncSession } from "./session";
 import { alignBaseline, dropBaseline } from "./state";
 import { decodeText, isSameUpToFormatting } from "./textDiff";
@@ -38,6 +41,8 @@ export interface ResolutionOutcome {
   ok: boolean;
   /** 失败时的可读原因（对话框直接显示）。 */
   error?: string;
+  /** 被删的那一篇在回收站里的路径（调用方据此刷新界面）。 */
+  trashPath?: string;
 }
 
 /** 折叠碰撞没有“哪一边赢”的答案：两条路径在同一块磁盘上是同一个文件。 */
@@ -72,12 +77,23 @@ async function readLocalVersion(session: SyncSession, path: string): Promise<Uin
   }
 }
 
-/** 读出远端当前那一份并存进历史；返回它的哈希（远端没有 = `null`），给随后的覆盖当 CAS 基准。 */
-async function keepRemoteVersion(session: SyncSession, path: string, did: string): Promise<string | null> {
+/** 读出远端当前那一份（明文）并存进历史；远端没有 = `null`。`hash` 给随后的覆盖 / 删除当 CAS 基准。 */
+async function keepRemoteVersion(session: SyncSession, path: string, did: string): Promise<{ hash: string; plain: Uint8Array } | null> {
   const remote = await session.provider.read(did);
   if (remote === null) return null;
-  await keepDiscarded(session, path, session.deps.decodeRemote === undefined ? remote.bytes : session.deps.decodeRemote(did, remote.bytes));
-  return remote.hash;
+  const plain = session.deps.decodeRemote === undefined ? remote.bytes : session.deps.decodeRemote(did, remote.bytes);
+  await keepDiscarded(session, path, plain);
+  return { hash: remote.hash, plain };
+}
+
+/** 本机没有这一篇了：放弃的远端那一版在回收站里占一篇。放不进去就抛，调用方不得继续裁决。 */
+async function trashRemoteVersion(session: SyncSession, path: string, plain: Uint8Array, previous: TrashedDiscard | null): Promise<TrashedDiscard | null> {
+  if (session.deps.trashDiscarded === undefined) throw new Error("这个笔记本没有接上回收站，放弃的那一份没有入口，没有裁决。");
+  try {
+    return await session.deps.trashDiscarded(path, plain, previous);
+  } catch (error) {
+    throw new Error(`放弃的那一份没能放进回收站，没有裁决：${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  }
 }
 
 /** 冲突两边的可读版本（界面画 diff 用）。 */
@@ -138,14 +154,14 @@ export async function resolveConflictWithRemote(session: SyncSession, path: stri
   if (remote === null) {
     /*
      * 远端已经删了（冲突类型「远端已删 · 本地改过」）。用户选「用远端」= 接受这次删除：
-     * 删掉本地、账本去掉这一条（与引擎的拉取删除同一形状，`bid` 保留）。
+     * 本地那篇移进回收站、账本去掉这一条（与引擎的拉取删除同一形状，`bid` 保留）。
      * 以前这里「如实失败」—— 而引擎因为 `pendingConflict` 挡着这条路径，
      * 「立即同步」也不会再处理它，用户就永远解不开。
      */
-    const removed = await session.deps.removeLocal(path, expected);
+    const removed = await session.deps.removeLocal(path, expected, "trash");
     if (!removed.applied) return changedMeanwhile(path);
     dropBaseline(session.ledger, path);
-    return { path, ok: true };
+    return { path, ok: true, ...(removed.trashPath === undefined ? {} : { trashPath: removed.trashPath }) };
   }
   // 与引擎拉取同一约定：writeLocal 负责核对本机、E2EE 解密，并返回该记的基线。
   const written = await session.deps.writeLocal(path, remote.bytes, expected);
@@ -171,7 +187,7 @@ export async function resolveConflictWithLocal(session: SyncSession, path: strin
    * 不取账本里那个上次同步时的旧值。远端已经删了时基准是 `null` = **显式重建**一次；普通同步的
    * 推送路径绝不能这样做，否则墓碑会被静默撤销。
    */
-  const put = async () => session.provider.put({ did, bytes, hash: file.hash, baseHash: await keepRemoteVersion(session, path, did) });
+  const put = async () => session.provider.put({ did, bytes, hash: file.hash, baseHash: (await keepRemoteVersion(session, path, did))?.hash ?? null });
   let result = await put();
   // 读完到写上去之间远端又变了：新的那一版同样要先进历史，再试一次。
   if ("conflict" in result) result = await put();
@@ -189,10 +205,14 @@ export async function resolveConflictWithLocal(session: SyncSession, path: strin
  * 走 `provider.delete`（逻辑删除、留墓碑），另一端下一轮按「远端删除」收敛。
  */
 async function resolveDeletedLocally(session: SyncSession, path: string, did: string): Promise<ResolutionOutcome> {
+  let trashed: TrashedDiscard | null = null;
   const remove = async () => {
-    const baseHash = await keepRemoteVersion(session, path, did);
+    const remote = await keepRemoteVersion(session, path, did);
     // 远端也已经没有了：没有东西要删。
-    return baseHash === null ? ({ gone: true } as const) : session.provider.delete({ did, baseHash });
+    if (remote === null) return { gone: true } as const;
+    // 先放好再删远端：反过来的话，中间断了那一版就没有入口了。
+    trashed = await trashRemoteVersion(session, path, remote.plain, trashed);
+    return session.provider.delete({ did, baseHash: remote.hash });
   };
   let result = await remove();
   if ("conflict" in result) result = await remove();
@@ -201,5 +221,6 @@ async function resolveDeletedLocally(session: SyncSession, path: string, did: st
   }
   // 两边都没有了（`gone` 也算：别人已经删过）⇒ 账本去掉这一条，下一轮空转。
   dropBaseline(session.ledger, path);
-  return { path, ok: true };
+  const placed = trashed as TrashedDiscard | null;
+  return { path, ok: true, ...(placed === null ? {} : { trashPath: placed.trashPath }) };
 }

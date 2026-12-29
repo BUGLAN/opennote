@@ -22,13 +22,15 @@ const NOTEBOOK = "11111111-2222-4333-8444-555555555555";
 const NOTEBOOK_KEY = deriveNotebookKey(Uint8Array.from({ length: 32 }, (_, index) => index), NOTEBOOK);
 
 /** 一个内存后端。 */
-function memoryBackend(files: Record<string, string>): SyncFileBackend & { written: string[]; removed: string[] } {
+function memoryBackend(files: Record<string, string>): SyncFileBackend & { written: string[]; removed: string[]; trashed: string[] } {
   const written: string[] = [];
   const removed: string[] = [];
+  const trashed: string[] = [];
   const store = new Map(Object.entries(files));
   return {
     written,
     removed,
+    trashed,
     async list(): Promise<LocalEntry[]> {
       const out: LocalEntry[] = [];
       for (const path of store.keys()) {
@@ -53,6 +55,11 @@ function memoryBackend(files: Record<string, string>): SyncFileBackend & { writt
     async remove(path) {
       removed.push(path);
       store.delete(path);
+    },
+    async trash(path) {
+      trashed.push(path);
+      store.delete(path);
+      return `.opennote/trash/${path}`;
     },
   };
 }
@@ -194,7 +201,7 @@ describe("透传与路径规范化", () => {
     const { backend, deps } = depsFor({ "notes/a.md": "# A" });
     await deps.readLocal("./notes/a.md");
     await deps.writeLocal("notes/./b.md", enc("# B"), null);
-    await deps.removeLocal("notes/./a.md", await deps.hashOf(enc("# A")));
+    await deps.removeLocal("notes/./a.md", await deps.hashOf(enc("# A")), "delete");
     expect(backend.written).toEqual(["notes/b.md"]);
     expect(backend.removed).toEqual(["notes/a.md"]);
   });
@@ -221,17 +228,19 @@ describe("写盘 / 删盘前先核对：盘上已经不是预期的那一版就�
     expect(await deps.writeLocal("改过.md", enc("远端"), planned)).toEqual({ applied: false, currentHash: await deps.hashOf(enc("用户刚写的")) });
     expect(await deps.writeLocal("新建.md", enc("远端"), null)).toEqual({ applied: false, currentHash: await deps.hashOf(enc("用户新建的")) });
     expect(await deps.writeLocal("删了.md", enc("远端"), planned)).toEqual({ applied: false, currentHash: null });
-    expect(await deps.removeLocal("改过.md", planned)).toEqual({ applied: false, currentHash: await deps.hashOf(enc("用户刚写的")) });
+    expect(await deps.removeLocal("改过.md", planned, "trash")).toEqual({ applied: false, currentHash: await deps.hashOf(enc("用户刚写的")) });
     expect(backend.written).toEqual([]);
     expect(backend.removed).toEqual([]);
+    expect(backend.trashed).toEqual([]);
   });
 
   it("盘上已经是想要的结果 ⇒ 不重写、不重删，也不算冲突", async () => {
     const { backend, deps } = depsFor({ "a.md": "远端" });
     expect(await deps.writeLocal("a.md", enc("远端"), await deps.hashOf(enc("旧")))).toEqual({ applied: true, hash: await deps.hashOf(enc("远端")) });
-    expect(await deps.removeLocal("没有.md", await deps.hashOf(enc("旧")))).toEqual({ applied: true });
+    expect(await deps.removeLocal("没有.md", await deps.hashOf(enc("旧")), "trash")).toEqual({ applied: true });
     expect(backend.written).toEqual([]);
     expect(backend.removed).toEqual([]);
+    expect(backend.trashed).toEqual([]);
   });
 });
 

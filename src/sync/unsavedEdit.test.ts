@@ -17,6 +17,7 @@ async function setup(files: Record<string, string>) {
     read: async (path) => new TextEncoder().encode(store.get(path)!),
     write: async (path, bytes) => void store.set(path, new TextDecoder().decode(bytes)),
     remove: async (path) => void store.delete(path),
+    trash: async (path) => (store.delete(path), `.opennote/trash/${path}`),
     saveDiscarded: async (_path, bytes) => void history.push(new TextDecoder().decode(bytes)),
   };
   const session = createSyncSession({

@@ -51,6 +51,9 @@ function countingBackend(files: Map<string, { bytes: Uint8Array; mtimeMs: number
         files.set(path, { bytes, mtimeMs: 3000 });
       },
       async remove() {},
+      async trash(path: string) {
+        return `.opennote/trash/${path}`;
+      },
       async stat(path: string) {
         const file = files.get(path);
         return file ? { size: file.bytes.byteLength, mtimeMs: file.mtimeMs } : null;

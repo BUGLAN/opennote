@@ -1191,8 +1191,9 @@ export async function resolveConflict(path: string, direction: "remote" | "local
   if (!outcome.ok) return outcome;
   // 库层刷新的是当前打开的笔记本；同一个笔记本只是重新接上（会话换了）时照样要刷新。
   if (currentBackend === backend) {
-    announceFiles(heldLock?.key, [path]);
-    await applyExternalPaths([path]);
+    const touched = outcome.trashPath === undefined ? [path] : [path, outcome.trashPath];
+    announceFiles(heldLock?.key, touched);
+    await applyExternalPaths(touched);
   }
   // 裁决期间切走了笔记本：清单和「再同步一轮」都已经是另一个笔记本的，不能动。
   if (activeSession === session) {

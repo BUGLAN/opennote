@@ -91,7 +91,7 @@ export async function runRound(input: SyncOnceInput): Promise<SyncOnceResult> {
   for (const { kind, detail } of plan.logs) deps.log?.(kind, detail);
 
   // 3. 执行
-  const done = await executePlan(input, plan);
+  const done = await executePlan(input, plan, Object.values(remote.unknown));
 
   const failures = [...scan.failed, ...follow.stalled.map((item) => item.failure)];
   const result = summarize(plan, done, follow, failures);
@@ -159,7 +159,9 @@ function summarize(
 ): Omit<SyncOnceResult, "ledger" | "treeTruncated" | "unknownDids" | "resynced" | "checkpoint"> {
   const of = <T extends ItemOutcome["type"]>(type: T): Extract<ItemOutcome, { type: T }>[] =>
     done.outcomes.filter((item): item is Extract<ItemOutcome, { type: T }> => item.type === type);
-  const removed = (side: "local" | "remote"): string[] => of("removed").filter((item) => item.side === side && item.gone !== true).map((item) => item.path);
+  const removedItems = (side: "local" | "remote") => of("removed").filter((item) => item.side === side && item.gone !== true);
+  const removed = (side: "local" | "remote"): string[] => removedItems(side).map((item) => item.path);
+  const trashed = removedItems("local").flatMap((item) => (item.trashPath === undefined ? [] : [item.trashPath]));
   const conflictsDuring = (during: "compare" | "push" | "pull"): EngineConflict[] => of("conflict").filter((item) => item.during === during).map((item) => item.conflict);
 
   const pushedPaths = of("pushed").map((item) => item.path);
@@ -178,7 +180,7 @@ function summarize(
     pulledPaths,
     deletedPaths,
     remoteDeletedPaths,
-    appliedPaths: [...recasedPaths, ...written, ...deletedLocal],
+    appliedPaths: [...recasedPaths, ...written, ...deletedLocal, ...trashed],
     pushConflicts: conflictsDuring("push"),
     conflicts: [
       ...plan.collisions,

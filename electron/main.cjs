@@ -1937,10 +1937,10 @@ function writeInboxStateForBridge(entryId, stateJson) {
  * 目录**，不自动创建」，这句话说的是**文件系统事实**，而文件系统事实的产地就是磁盘。
  * 让渲染层的内存树再产一份，就会出现「渲染层以为有、磁盘上没有」这种第二种事实。
  *
- * 跳过规则与渲染层一致（`src/data/library.ts` 的 rescan：隐藏目录 / node_modules /
+ * 跳过规则与渲染层一致（`src/fs/paths.ts` 的 `isOutsideNoteTree`：隐藏目录 / node_modules /
  * dist / release 不当文件夹），另加两条剪藏自己引入的：公共 `assets/` 与
  * `<笔记名>.assets/` 是**附件目录，不是落点**。
- * **规则改一处就要改两处** —— 所以两边的注释互相点名（这边指向 library.ts，那边指向这里）。
+ * **规则改一处就要改两处** —— 所以两边的注释互相点名（这边指向 fs/paths.ts，那边指向这里）。
  *
  * 有界：最多 3 层、最多 400 个目录。无工作区、读不动、结果为空一律如实回空数组，
  * 绝不用一个假的默认值冒充「工作区里没有别的目录」。
