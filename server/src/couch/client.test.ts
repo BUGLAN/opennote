@@ -7,7 +7,7 @@
  *
  * 所以每条用例都在问一个问题：**「Node 有没有越界去决定什么」** —— 答案必须是「没有」。
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { CouchClient, CouchError } from "./client";
 
@@ -318,6 +318,27 @@ describe("重试策略：**只重试幂等请求**（写请求一次都不重试
 });
 
 describe("超时覆盖响应体：响应头之后停住也要结束", () => {
+  const TIMEOUT_MS = 50;
+
+  /**
+   * 计时器用假的，**响应头到了才拨到超时**：真等 50ms 的话，机器忙时请求还没到服务器就超时了，
+   * 验的就不再是「响应头之后停住」。只换 `setTimeout`，网络收发照常走真的。
+   * 客户端要是拿到响应头就清掉计时器，拨钟不会触发任何东西，用例会挂到 vitest 超时而失败。
+   */
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const fetchThenTimeOut: typeof fetch = async (input, init) => {
+    const response = await fetch(input, init);
+    // 等客户端开始读响应体之后再拨。
+    setImmediate(() => vi.advanceTimersByTime(TIMEOUT_MS));
+    return response;
+  };
+
   it("JSON 响应头后停住 → timeout，且幂等 GET 也不重试", async () => {
     let requests = 0;
     const server = await stallingServer((_request, response) => {
@@ -330,7 +351,8 @@ describe("超时覆盖响应体：响应头之后停住也要结束", () => {
         baseUrl: `http://127.0.0.1:${server.port}`,
         user: "u",
         password: "p",
-        readTimeoutMs: 50,
+        readTimeoutMs: TIMEOUT_MS,
+        fetchImpl: fetchThenTimeOut,
       });
       await expect(couch.version()).rejects.toMatchObject({ code: "timeout" });
       expect(requests).toBe(1);
@@ -349,7 +371,8 @@ describe("超时覆盖响应体：响应头之后停住也要结束", () => {
         baseUrl: `http://127.0.0.1:${server.port}`,
         user: "u",
         password: "p",
-        readTimeoutMs: 50,
+        readTimeoutMs: TIMEOUT_MS,
+        fetchImpl: fetchThenTimeOut,
       });
       await expect(couch.getAttachment("nb-x", "f:abc")).rejects.toMatchObject({ code: "timeout" });
     } finally {
@@ -369,7 +392,8 @@ describe("超时覆盖响应体：响应头之后停住也要结束", () => {
         baseUrl: `http://127.0.0.1:${server.port}`,
         user: "u",
         password: "p",
-        writeTimeoutMs: 50,
+        writeTimeoutMs: TIMEOUT_MS,
+        fetchImpl: fetchThenTimeOut,
       });
       await expect(couch.putDoc("nb-x", { _id: "f:abc" })).rejects.toMatchObject({ code: "timeout" });
       expect(requests).toBe(1);
