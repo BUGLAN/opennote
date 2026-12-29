@@ -9,7 +9,7 @@
 
 import { describe, expect, it } from "vitest";
 import { Hono } from "hono";
-import { shareCreatedSchema } from "../../../shared/contract";
+import { shareCreatedSchema, shareIdSchema } from "../../../shared/contract";
 import { idForPath } from "../../../shared/paths";
 import { openDatabase } from "../db";
 import { loadConfig } from "../config";
@@ -18,7 +18,7 @@ import { SettingsStore } from "../settings";
 import { seedAccount, testAccountStore } from "../auth/testAccounts.test-helper";
 import { FakeCouch, couchClient } from "../couch/fakeCouch.test-helper";
 import { CouchClient } from "../couch/client";
-import { SHARE_DATABASE, ShareStore, cleanShareName, contentTypeFor } from "../shares";
+import { SHARE_DATABASE, ShareStore, cleanShareName, contentTypeFor, newShareId } from "../shares";
 import { createShareRoutes, contentDisposition, type ShareRoutesDeps } from "./shares";
 import { createAdminRoutes } from "./admin";
 import { createV1Routes } from "./v1";
@@ -342,6 +342,13 @@ describe("创建", () => {
     world.notebooks.addNotebookBytes(notebook.id, -8);
     expect((await world.share(token, "a.txt", "12345678")).status).toBe(201);
     expect(world.shares.activeBytesOf(id)).toBe(8);
+  });
+
+  it("id 不以下划线开头：它也是 CouchDB 的文档 id，那样的会被拒收", () => {
+    // 不重抽的话每个有 1/64 的概率，两千个里一个都没有几乎不可能。
+    const ids = Array.from({ length: 2000 }, newShareId);
+    expect(ids.filter((id) => id.startsWith("_") || !shareIdSchema.safeParse(id).success)).toEqual([]);
+    expect(new Set(ids).size).toBe(ids.length);
   });
 
   it("快照写入失败后释放预占，重试不会被自己的预占挡住", async () => {

@@ -67,3 +67,11 @@ describe("FakeCouch 的墓碑", () => {
     expect(await couch.getDoc("nb", "f:a")).toMatchObject({ hash: "2" });
   });
 });
+
+describe("FakeCouch 的文档 id", () => {
+  it("下划线开头的只收 `_design/`、`_local/`", async () => {
+    await expect(couch.putDoc("nb", { _id: "_abc" })).rejects.toThrow();
+    expect(fake.databases.get("nb")!.has("_abc")).toBe(false);
+    expect(await couch.putDoc("nb", { _id: "_local/abc" })).toMatchObject({ ok: true });
+  });
+});

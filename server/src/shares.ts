@@ -122,9 +122,16 @@ export function contentTypeFor(name: string): string {
   return CONTENT_TYPES[extensionOf(name)] ?? "application/octet-stream";
 }
 
-/** 新分享的 id：128 位随机数，base64url（22 字符，见 `shareIdSchema`）。 */
+/**
+ * 新分享的 id：128 位随机数，base64url（22 字符，见 `shareIdSchema`）。
+ *
+ * 它同时是快照的 CouchDB 文档 id，而 CouchDB 不收以 `_` 开头的普通文档 id（`illegal_docid`），所以抽到就重抽。
+ */
 export function newShareId(): string {
-  return randomBytes(16).toString("base64url");
+  let id: string;
+  do id = randomBytes(16).toString("base64url");
+  while (id.startsWith("_"));
+  return id;
 }
 
 export function sha256Hex(bytes: Uint8Array): string {

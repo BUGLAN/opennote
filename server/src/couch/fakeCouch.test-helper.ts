@@ -312,6 +312,10 @@ export class FakeCouch {
       return doc ? json(200, doc) : json(404, { error: "not_found", reason: "missing" });
     }
     if (method === "PUT") {
+      // 与真实 CouchDB 一致（`couch_doc:validate_docid`）：下划线开头的 id 只留给 `_design/`、`_local/`。
+      if (docId.startsWith("_") && !firstIsReserved) {
+        return json(400, { error: "illegal_docid", reason: "Only reserved document ids may start with underscore." });
+      }
       if (this.beforePutDoc) await this.beforePutDoc({ dbName, docId });
       const existing = docs.get(docId);
       const payload = body ? (JSON.parse(body) as FakeDoc) : ({ _id: docId } as FakeDoc);
