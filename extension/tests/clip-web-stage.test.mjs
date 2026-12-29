@@ -209,7 +209,12 @@ test("③ 降级：服务器报错 / 不是图片 / 超时 / 太大 —— 一�
         { url: `${base}/ok.png` },
       ];
       // 页面侧把单件上限放宽（组装侧才是判定产地），超时仍由页面侧真实发生。
-      const results = await fetchImagesInPage({ items, timeoutMs: 300, maxBytes: 1024 * 1024 * 1024 });
+      // 短时限只给永不回话的那张：机器忙时，别的几张也可能 300ms 内答不上来。
+      const results = [];
+      for (const item of items) {
+        const timeoutMs = item.url.endsWith("/slow.png") ? 300 : 10_000;
+        results.push(...(await fetchImagesInPage({ items: [item], timeoutMs, maxBytes: 1024 * 1024 * 1024 })));
+      }
       const result = collectImageAssetsFromPage(items, results, { maxBytes: 1024 });
       assert.deepEqual(result.assets, [], "一张都没拿到字节 ⇒ assets 必须为空（不许退化成 {url,alt}）");
       assert.equal(result.failed, 5);

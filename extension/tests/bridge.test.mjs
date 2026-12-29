@@ -82,6 +82,9 @@ async function bootstrap(options = {}) {
   process.exit(1); // runner 按标记文件改判为 2
 }
 
+/** 不是测超时的用例用它：默认的 300ms 在机器忙时会先到，把答得出来的 mock 判成没答。 */
+const PATIENT = { timeoutMs: 10_000 };
+
 async function reserveClosedPort() {
   const server = createServer((_req, res) => res.end(""));
   await new Promise((resolve, reject) => {
@@ -101,9 +104,9 @@ test("端口发现：默认范围就是 8787–8796，单次超时 300ms（02 §
 
 test("没有任何端口在监听 → unreachable（IMP-1001 / 本地接口未开启）", async () => {
   const port = await reserveClosedPort();
-  const probe = await probeHealth(port);
+  const probe = await probeHealth(port, PATIENT);
   assert.equal(probe.kind, "unreachable");
-  const result = await discover({ ports: [port] });
+  const result = await discover({ ports: [port], ...PATIENT });
   assert.equal(result.hit, null);
   assert.equal(result.sawListener, false);
   assert.equal(result.noWindow, false);
@@ -118,12 +121,12 @@ test("顺序探测：命中即停，返回完整探测记录", async (t) => {
     await first.close();
     await second.close();
   });
-  const result = await discover({ ports: [first.port, second.port] });
+  const result = await discover({ ports: [first.port, second.port], ...PATIENT });
   assert.equal(result.hit.port, first.port);
   assert.equal(result.probes.length, 1);
   assert.equal(result.sawListener, true);
 
-  const missed = await discover({ ports: [first.port, second.port].slice(1) });
+  const missed = await discover({ ports: [first.port, second.port].slice(1), ...PATIENT });
   assert.equal(missed.hit.port, second.port);
 });
 
@@ -134,15 +137,15 @@ test("健康检查读得出 workspace.open（不许从 health 里期待绝对路
     await open.close();
     await empty.close();
   });
-  const healthy = await probeHealth(open.port);
+  const healthy = await probeHealth(open.port, PATIENT);
   assert.equal(healthy.kind, "ok");
   assert.equal(healthy.health.workspace.open, true);
   assert.equal(healthy.health.spec, "opennote.import/v1");
   assert.ok(!JSON.stringify(healthy.health).includes(":\\"), "health 不得返回绝对路径");
 
-  const noWorkspace = await probeHealth(empty.port);
+  const noWorkspace = await probeHealth(empty.port, PATIENT);
   assert.equal(noWorkspace.health.workspace.open, false);
-  const probe = await discover({ ports: [empty.port] });
+  const probe = await discover({ ports: [empty.port], ...PATIENT });
   assert.equal(decideState({ probe, online: true, token: "opn_x", pendingCount: 0 }), STATE.CONNECTED);
   // 背景脚本据此把视图切成「未打开笔记本」（IMP-4007），芯片仍是「已连接」
   const ws = await getWorkspace(empty.port, empty.token);
@@ -244,7 +247,7 @@ test("㉞ 去配对：客户端不再有 /v1/pair 这条路径，令牌只能由
 test("no-window：桥在跑但窗口不在场 → IMP-4006，状态为「Opennote 未运行」", async (t) => {
   const bridge = await bootstrap({ mode: "no-window" });
   t.after(() => bridge.close());
-  const probe = await discover({ ports: [bridge.port] });
+  const probe = await discover({ ports: [bridge.port], ...PATIENT });
   assert.equal(probe.noWindow, true);
   assert.equal(probe.hit, null);
   assert.equal(decideState({ probe, online: true, token: "opn_x", pendingCount: 0 }), STATE.NOT_RUNNING);
@@ -256,9 +259,9 @@ test("no-window：桥在跑但窗口不在场 → IMP-4006，状态为「Opennot
 test("foreign：有端口在监听但不是我们的桥 → 端口被占用", async (t) => {
   const bridge = await bootstrap({ mode: "foreign" });
   t.after(() => bridge.close());
-  const probe = await probeHealth(bridge.port);
+  const probe = await probeHealth(bridge.port, PATIENT);
   assert.equal(probe.kind, "foreign");
-  const result = await discover({ ports: [bridge.port] });
+  const result = await discover({ ports: [bridge.port], ...PATIENT });
   assert.equal(result.hit, null);
   assert.equal(result.sawListener, true);
   assert.equal(decideState({ probe: result, online: true, token: "opn_x", pendingCount: 0 }), STATE.PORT_BUSY);
@@ -282,9 +285,9 @@ test("starting（端口已绑定但接口没就绪，答得比 300ms 慢）→ �
 test("origin-denied（403 IMP-3001 来源不是扩展/本机程序）→ 未配置令牌，绝不能显示已连接", async (t) => {
   const bridge = await bootstrap({ mode: "origin-denied" });
   t.after(() => bridge.close());
-  const probe = await probeHealth(bridge.port);
+  const probe = await probeHealth(bridge.port, PATIENT);
   assert.equal(probe.code, "IMP-3001");
-  const result = await discover({ ports: [bridge.port] });
+  const result = await discover({ ports: [bridge.port], ...PATIENT });
   assert.equal(result.hit, null);
   assert.equal(result.originRejected, true);
   // 即便本地已经有令牌，也不能显示已连接
@@ -323,11 +326,11 @@ test("folder-denied：落点被拒 → IMP-4009（芯片仍是已连接）", asy
 test("auth-required：健康检查仍可读，导入一律 401 IMP-2001 → 状态切「未配置令牌」", async (t) => {
   const bridge = await bootstrap({ mode: "auth-required" });
   t.after(() => bridge.close());
-  const health = await probeHealth(bridge.port);
+  const health = await probeHealth(bridge.port, PATIENT);
   assert.equal(health.kind, "ok");
   const call = await postImport(bridge.port, bridge.token, envelopeFixture());
   assert.equal(call.code, "IMP-2001");
-  assert.equal(decideState({ probe: await discover({ ports: [bridge.port] }), online: true, token: null, pendingCount: 0 }), STATE.NEEDS_PAIRING);
+  assert.equal(decideState({ probe: await discover({ ports: [bridge.port], ...PATIENT }), online: true, token: null, pendingCount: 0 }), STATE.NEEDS_PAIRING);
 });
 
 test("mock 自身会拦住 overwrite（证明「扩展一律不发 overwrite」这条断言有牙齿）", async (t) => {
