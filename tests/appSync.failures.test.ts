@@ -155,6 +155,7 @@ describe("账本写不进磁盘", () => {
     await vi.advanceTimersByTimeAsync(5000);
     await vi.waitFor(() => expect(syncUiStore.get().last?.pushed).toBe(1));
     await vi.waitFor(() => expect(bar()).toBeNull());
-    expect(await device.read(".opennote/sync.json")).toContain("a.md");
+    // 这一轮收尾还会再写一次账本；测试磁盘不是原子写，正写着的时候读到的是空的。
+    await vi.waitFor(async () => expect(await device.read(".opennote/sync.json")).toContain("a.md"));
   });
 });
