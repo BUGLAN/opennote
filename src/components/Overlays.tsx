@@ -17,9 +17,11 @@ import { highlightRanges, substringRanges } from "../lib/fuzzy";
 import { getUi } from "../data/ui";
 import type { Id } from "../data/types";
 import { dismissToast, useToasts, type ToastItem } from "../lib/toast";
+import { isEditableTarget } from "../lib/appCommands";
 import { cn } from "../lib/utils";
 import { isTopOverlay, trapTab, useDialogFocus } from "./dialogFocus";
 import { Icon, type IconName } from "./Icons";
+import { menuKeyTarget } from "./menuKeys";
 import { EXIT_MS, Leaving, usePresence } from "./presence";
 
 /* ============================== context menu ============================ */
@@ -46,17 +48,23 @@ interface MenuState {
   x: number;
   y: number;
   items: MenuItem[];
+  /** 打开菜单时焦点在哪，关掉后还回去。 */
+  opener: Element | null;
 }
 
 export const menuStore = createStore<MenuState | null>(null);
 
 export function openMenu(clientX: number, clientY: number, items: MenuItem[]): void {
   if (!items.length) return;
-  menuStore.set({ x: clientX, y: clientY, items });
+  menuStore.set({ x: clientX, y: clientY, items, opener: document.activeElement });
 }
 
 export function closeMenu(): void {
+  const menu = menuStore.get();
+  if (!menu) return;
+  const { opener } = menu;
   menuStore.set(null);
+  if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
 }
 
 export function MenuHost(): ReactNode {
@@ -73,6 +81,32 @@ export function MenuHost(): ReactNode {
     ref.current.style.left = `${Math.max(8, x)}px`;
     ref.current.style.top = `${Math.max(8, y)}px`;
   }, [menu]);
+
+  const choices = (): HTMLElement[] => [...(ref.current?.querySelectorAll<HTMLElement>("button:not([disabled])") ?? [])];
+
+  useLayoutEffect(() => {
+    // 触屏上正打着字：焦点一离开软键盘就收起，窗口跟着变高，菜单会立刻被下面的 resize 关掉。
+    if (!live || (isEditableTarget(live.opener) && window.matchMedia("(pointer: coarse)").matches)) return;
+    choices()[0]?.focus({ preventScroll: true });
+  }, [live]);
+
+  const onMenuKeyDown = (event: ReactKeyboardEvent): void => {
+    if (event.key === "Tab") {
+      // 不拦：焦点先还回去，浏览器再从那里走到下一个。
+      closeMenu();
+      return;
+    }
+    if (event.key === "Enter" && event.repeat) {
+      // 按着打开菜单的那一下回车不放，不能顺手选中第一项。
+      event.preventDefault();
+      return;
+    }
+    const buttons = choices();
+    const target = menuKeyTarget(event.key, buttons.indexOf(event.target as HTMLElement), buttons.length);
+    if (target === null) return;
+    event.preventDefault();
+    buttons[target].focus();
+  };
 
   useEffect(() => {
     if (!live) return;
@@ -91,16 +125,28 @@ export function MenuHost(): ReactNode {
 
   return (
     <Leaving leaving={leaving}>
-      <div className="scrim--menu scrim--context" style={{ display: "block" }} onMouseDown={closeMenu} onContextMenu={(e) => e.preventDefault()} />
-      <div className="menu" ref={ref} role="menu" style={{ left: menu.x, top: menu.y }}>
+      <div
+        className="scrim--menu scrim--context"
+        style={{ display: "block" }}
+        onMouseDown={(event) => {
+          // 不拦的话，浏览器会把刚还回去的焦点又丢给 body。
+          event.preventDefault();
+          closeMenu();
+        }}
+        onContextMenu={(e) => e.preventDefault()}
+      />
+      <div className="menu" ref={ref} role="menu" style={{ left: menu.x, top: menu.y }} onKeyDown={onMenuKeyDown}>
         {menu.items.map((item) => (
-          <div key={item.id}>
-            {item.separatorBefore ? <div className="menu__sep" /> : null}
+          <div key={item.id} role="none">
+            {item.separatorBefore ? <div className="menu__sep" role="separator" /> : null}
             <button
               type="button"
+              role="menuitem"
+              tabIndex={-1}
               className={cn("menu__item", item.danger && "is-danger")}
               disabled={item.disabled}
               onClick={() => {
+                // 先还焦点再执行：动作弹出的对话框关掉后，也能回到打开菜单的地方。
                 closeMenu();
                 item.run();
               }}

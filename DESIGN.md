@@ -1378,7 +1378,7 @@ hover：--paper-3 底 + --ink 字 + 图标转 --accent
 | 设置对话框 | `.dialog--settings` | 900px |
 | 定高对话框 | `.dialog--tall` | `height: min(600px, calc(100vh - 96px))`，**设置 / 收件箱 /「移动到…」共用**，只写在这一处；配 `.dialog--tall .dialog__body { display: flex; flex-direction: column }`，定高的头部（搜索框 / 说明句 / 脚注）写 `flex: none`、滚动区写 `flex: 1 1 auto; min-height: 0` —— 打字过滤时面板一个像素都不动 |
 | 命令面板 | `.palette` | `min(620px, 100vw - 32px)`、高 `min(66vh, 640px)`、`--radius`；**顶部锚定**（`.overlay-root--palette`，`place-items: start center` + `padding-top: max(24px, 17vh)`）：高度随结果条数变，打字时输入框不动，变短只朝下收缩；输入框 h56 / 15px 且 **`flex: none`**（见下）；脚注一行 `kbd` + `--fs-xs` |
-| 右键菜单 | `.menu` | `min-width: 190px`、`padding: 5px`、`--radius`、`--shadow-2`、`pop 120ms`，`z-index: 80` |
+| 右键菜单 | `.menu` | `min-width: 190px`、`padding: 5px`、`--radius`、`--shadow-2`、`pop 120ms`，`z-index: 80`。打开时焦点进第一项，↑ / ↓ / Home / End 移动（到头绕回、跳过禁用项），关掉后焦点回到打开它的地方；选中项的动作在焦点归还**之后**才执行，它弹出的对话框关掉后也能回到原处 |
 | 工作区下拉 | `.workspace__menu` | 贴 `.sidebar__workspace` 绝对定位，`top: 40px`（8px 容器上 padding + 30px 按钮 + 2px 缝），左右各留 `--s3`，`max-height: 62vh`，`--shadow-3` |
 
 **对话框内部结构固定**：`.dialog__head`（标题 `--font-display` 17px/600 + 右侧 `.icon-btn` 关闭按钮）→ `.dialog__body`（`--s4` 内边距，**自己滚动**）→ `.dialog__foot`（`color-mix(paper-3 40%, paper-2)` 底、上方 1px `--rule`、`.spacer` 把主按钮推到右边）。

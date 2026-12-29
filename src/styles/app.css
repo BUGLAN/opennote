@@ -2797,9 +2797,15 @@ mark.hit {
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 
-.menu__item:hover {
+.menu__item:hover,
+.menu__item:focus-visible {
   background: var(--paper-3);
   color: var(--ink);
+}
+
+/* 和树行一样画在里面：画在外面会压住相邻两项和菜单边框。 */
+.menu__item:focus-visible {
+  outline-offset: -2px;
 }
 
 .menu__item.is-danger {
