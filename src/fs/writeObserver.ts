@@ -30,13 +30,19 @@
  *
  * 同一条路径的写入一个接一个做（`pathQueue.ts`）。需要「先核对磁盘、再写」的地方
  * （同步落盘、编辑器保存）用 `withPathExclusive` 把两步并成一步。
+ * 队列只管这一个标签页；浏览器里开着几个标签页时，`exclusive` 选项让这一步在它们之间也互斥。
  */
 
-import { PathQueue } from "./pathQueue";
+import { PathQueue, queueKey } from "./pathQueue";
 import type { EntryInfo, FileSystemBackend } from "./types";
 import { reportWorkspaceWrite } from "./writeLog";
 
+/** 占住这些路径（`queueKey` 的写法）再执行 `run`。 */
+export type ExclusiveRunner = <T>(paths: readonly string[], run: () => Promise<T>) => Promise<T>;
+
 export interface WriteObserverOptions {
+  /** 其他标签页也会写同一份文件时给：只用在 `withPathExclusive`，普通写入不走它。 */
+  exclusive?: ExclusiveRunner;
   /**
    * 报告失败时要不要让它冒泡。默认 `false`：
    * **通知是事后的事，不能把已经成功的写盘变成一次失败**。
@@ -112,12 +118,12 @@ export function observeWrites(backend: FileSystemBackend, options: WriteObserver
     remove: (relPath, removeOptions) => queue.run([relPath], () => direct.remove(relPath, removeOptions)),
     move: (from, to) => queue.run([from, to], () => direct.move(from, to)),
   };
-  exclusives.set(wrapped, { queue, direct });
+  exclusives.set(wrapped, { queue, direct, across: options.exclusive });
   return markObserved(wrapped);
 }
 
 /** 每个后端的写入队列，以及占住路径之后该用哪个对象去写。 */
-const exclusives = new WeakMap<FileSystemBackend, { queue: PathQueue; direct: FileSystemBackend }>();
+const exclusives = new WeakMap<FileSystemBackend, { queue: PathQueue; direct: FileSystemBackend; across?: ExclusiveRunner }>();
 
 /**
  * 占住 `paths` 再执行 `run`：期间同一个后端上对这些路径的写入都排在后面。
@@ -131,6 +137,7 @@ const exclusives = new WeakMap<FileSystemBackend, { queue: PathQueue; direct: Fi
  * ```
  *
  * ⚠️ `run` 里读写这些路径**必须用传进来的 `files`**：用外面那个 `backend` 写会排到自己后面，永远等不到。
+ * 也不许在 `run` 里再调本函数、或等一件要用到它的事：两个标签页各占一个再等对方的，就谁也走不下去了。
  *
  * 没经过 `observeWrites` 的后端也能用，只是它自己的写方法不排队，只有都走本函数的调用方之间互斥。
  */
@@ -144,8 +151,9 @@ export function withPathExclusive<T>(
     entry = { queue: new PathQueue(), direct: backend };
     exclusives.set(backend, entry);
   }
-  const { queue, direct } = entry;
-  return queue.run(paths, () => run(direct));
+  const { queue, direct, across } = entry;
+  // 先在本标签页里排到，再去和别的标签页抢：反过来会占着锁等自己前面的人。
+  return queue.run(paths, () => (across ? across(paths.map(queueKey), () => run(direct)) : run(direct)));
 }
 
 /**

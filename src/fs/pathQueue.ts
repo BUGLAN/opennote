@@ -17,7 +17,7 @@ interface Slot {
  * 排队用的键。大小写和 Unicode 形态一律折叠：macOS / Windows 上 `A.md` 与 `a.md` 是同一个文件，
  * 在区分大小写的磁盘上折叠只是多等一会儿，不影响结果。
  */
-function queueKey(path: string): string {
+export function queueKey(path: string): string {
   return path.replace(/\\/g, "/").split("/").filter((segment) => segment !== "" && segment !== ".").join("/").normalize("NFC").toLowerCase();
 }
 

@@ -43,6 +43,7 @@ import {
   relativeAssetRef,
   sharedAssetFilesIn,
 } from "../lib/clip/landing";
+import { notify } from "../lib/toast";
 import { desktopBridge, type WorkspaceFileChange } from "../desktop/bridge";
 // 画布（JSON Canvas）的纯逻辑：解析/序列化与引用改写都住在 src/canvas，
 // 本文件只负责把它们接进「扫描 → 内存镜像 → 防抖落盘」的既有链路。
@@ -68,6 +69,7 @@ import {
   type SnapshotReason,
   type SortKey,
 } from "./types";
+import { joinTabPeers, type TabChanges, type TabPeers } from "./tabPeers";
 import { getUi, patchUi } from "./ui";
 import { activeWorkspaceRecord, resolveBackend, setActiveWorkspace, type WorkspaceRecord } from "./workspaces";
 /*
@@ -176,6 +178,13 @@ function isSidebarTab(value: unknown): value is SidebarTab {
 }
 
 let backend: FileSystemBackend | null = null;
+/** 开着同一个笔记本的其他标签页；与 `backend` 同进退（桌面版 / 手机版没有）。 */
+let tabPeers: TabPeers | null = null;
+
+function setTabPeers(next: TabPeers | null): void {
+  if (tabPeers !== next) tabPeers?.close();
+  tabPeers = next;
+}
 
 /** 当前笔记本的文件后端（同步层 attach 要用；没有打开就是 null）。 */
 export function activeBackend(): FileSystemBackend | null {
@@ -533,6 +542,17 @@ async function forEachLimited<T>(items: T[], limit: number, work: (item: T) => P
 }
 
 /**
+ * 不当成「文件夹」的目录：公共 `assets/` 与**按笔记名派生**的 `<笔记名>.assets/`
+ * 都只是图片的家，出现在左栏里会把用户的目录树弄脏（`foo.assets` 不是他建的目录）。
+ * **这条规则的镜像在 `electron/main.cjs` 的 `listWorkspaceFoldersForClip()`**
+ * （剪藏页的落点候选也必须是「真的文件夹」）—— 改一处就要改两处。
+ */
+function isSkippedFolder(path: string): boolean {
+  const name = baseName(path);
+  return isHiddenPath(path) || name === ASSETS_DIR || name.endsWith(".assets") || name === "node_modules" || name === "dist" || name === "release";
+}
+
+/**
  * Read the folder on disk into memory. Directories are discovered level by
  * level and notes are read afterwards, both with a bounded number of backend
  * calls in flight: the old walk awaited every `list()` and `readText()` before
@@ -571,21 +591,7 @@ export async function scanWorkspace(target: FileSystemBackend): Promise<ScanResu
         for (const entry of node.entries) {
           if (entry.kind !== "directory") continue;
           const path = joinPath(node.path, entry.name);
-          // 附件目录不是「文件夹」：公共 `assets/` 与**按笔记名派生**的 `<笔记名>.assets/`
-          // 都只是图片的家，出现在左栏里会把用户的目录树弄脏（`foo.assets` 不是他建的目录）。
-          // **这条规则的镜像在 `electron/main.cjs` 的 `listWorkspaceFoldersForClip()`**
-          // （剪藏页的落点候选也必须是「真的文件夹」）—— 改一处就要改两处。
-          if (
-            !node.inTrash &&
-            (isHiddenPath(path) ||
-              entry.name === ASSETS_DIR ||
-              entry.name.endsWith(".assets") ||
-              entry.name === "node_modules" ||
-              entry.name === "dist" ||
-              entry.name === "release")
-          ) {
-            continue;
-          }
+          if (!node.inTrash && isSkippedFolder(path)) continue;
           const child: ScanDir = { path, inTrash: node.inTrash, entries: [], listed: false };
           children.set(path, child);
           next.push(child);
@@ -703,11 +709,13 @@ export async function openWorkspace(
   // The notebook that is being replaced is only abandoned once its edits are on
   // disk; a failure before that point must not throw them away.
   let flushed = false;
+  // 扫描之前就开始收：扫到一半时别的标签页保存的，扫完再补上。
+  const peers = joinTabPeers(record);
   try {
     await flushAll();
     await flushMeta();
     flushed = true;
-    const resolved = observeWrites(await resolveBackend(record, options.requestPermission ?? false));
+    const resolved = observeWrites(await resolveBackend(record, options.requestPermission ?? false), { exclusive: peers?.exclusive });
     const scanned = await scanWorkspace(resolved);
     // A newer open/close won the race: dropping this result beats publishing a
     // stale tree (and later writing its notes into the wrong folder) — see D02.
@@ -741,6 +749,8 @@ export async function openWorkspace(
     const last = meta.lastOpened && scanned.notes[meta.lastOpened] ? meta.lastOpened : null;
     if (last) openNote(last);
     warmSearchText(notesArray());
+    setTabPeers(peers);
+    peers?.start(refreshFromTabs);
     if (!options.silent) {
       await ensureWorkspaceScaffold(resolved);
     }
@@ -754,6 +764,7 @@ export async function openWorkspace(
         // A failed open must not leave a live backend behind a "no notebook"
         // UI: the next keystroke would land in a folder nobody can see (D26).
         backend = null;
+        setTabPeers(null);
         meta = { ...defaultMeta };
         resetWorkspaceTransients();
         setState(() => ({
@@ -768,6 +779,8 @@ export async function openWorkspace(
       }
     }
     throw error;
+  } finally {
+    if (tabPeers !== peers) peers?.close();
   }
 }
 
@@ -834,7 +847,7 @@ function sameRoot(a: string | null, b: string | null): boolean {
  * 非桌面后端（fsa/capacitor）没有监听源：窗口重新聚焦（浏览器切回标签页、手机从
  * 后台回来）时重扫一次，作为这两个端唯一可用的「外部改动」信号。opfs 除外——
  * 只有应用自己会写它：这个标签页写的有 I1，其他标签页写的由它们广播路径过来
- * （`appSync` 的 `announceFiles`，开着同步时），聚焦刷新纯浪费。
+ * （`tabPeers.ts`），聚焦刷新纯浪费。
  */
 function startWatching(root: string): void {
   stopWatching();
@@ -1012,6 +1025,15 @@ export function applyExternalPaths(paths: readonly string[], options: { type?: W
   return tail;
 }
 
+/** 别的标签页在磁盘上动了这些路径。返回其中还有没落盘内容的。 */
+async function refreshFromTabs({ paths, created }: TabChanges): Promise<string[]> {
+  // 文件夹改名 / 删除、清空回收站只报目录自己的路径，里面的笔记得重扫才知道去哪了。
+  const { folders } = libraryStore.get();
+  if (paths.some((path) => path === TRASH_DIR || (folders[path] !== undefined && !created.has(path)))) await rescanWorkspace();
+  else await applyExternalPaths(paths);
+  return paths.filter((path) => libraryStore.get().dirty[path]);
+}
+
 /** 这条路径在磁盘上是不是**目录**（看父目录的列表；读不到就当不是）。 */
 async function isDirectoryEntry(target: FileSystemBackend, path: string): Promise<boolean> {
   const name = path.slice(path.lastIndexOf("/") + 1);
@@ -1051,7 +1073,7 @@ async function refreshPaths(target: FileSystemBackend, changes: WorkspaceFileCha
     (change) =>
       !isNoteFilePath(change.path) &&
       !isImagePath(change.path) &&
-      !isHiddenPath(change.path) &&
+      !isSkippedFolder(change.path) &&
       change.type !== "delete",
   );
   // 图片落地不会改笔记正文：必须主动预热 URL，才能让已显示「图片未找到」的 widget 重试。
@@ -1122,6 +1144,12 @@ async function refreshPaths(target: FileSystemBackend, changes: WorkspaceFileCha
       await settleDirtyNote(target, id);
       continue;
     }
+    if (id.startsWith(`${TRASH_DIR}/`)) {
+      const note = makeNote(id, onDisk, stat.mtimeMs, { trashed: true });
+      setState((prev) => ({ ...prev, trash: { ...prev.trash, [id]: note } }));
+      fileStates.adoptFromDisk(id, onDisk, stat);
+      continue;
+    }
     // 新笔记：入树（父目录节点一并补，与 restoreNote 同款）。
     const note = makeNote(id, onDisk, stat.mtimeMs);
     patchNotes((notes) => ({ ...notes, [id]: note }));
@@ -1168,6 +1196,7 @@ export async function closeWorkspace(): Promise<void> {
   await flushAll();
   await flushMeta();
   backend = null;
+  setTabPeers(null);
   meta = { ...defaultMeta };
   // Snapshot throttling is per notebook, so closing releases the table (D22).
   // 磁盘状态记账也随 resetWorkspaceTransients() 一起清（同一条 D22 规则）。
@@ -1357,8 +1386,8 @@ function adoptExternal(id: Id, content: string, stat: FileStamp): void {
  * - 磁盘 = record.content（我们自己写的上一版）→ 我的赢，调用方照常覆盖（`mine-wins`）；
  * - 其余 = 真外部改动 → 按**处境**分两种语义（见 `src/sync/mode.ts` 的表）：
  *   - 没开同步：磁盘赢（D3）—— buffer 进前像，采纳磁盘，返回 `adopted`；
- *   - **开着同步**：**只报不猜** —— 编辑器内容和磁盘都不动，返回 `collided`；调用方随后交给
- *     `keepUnsavedBuffer`，把两版记成一条冲突。
+ *   - **开着同步**，或那一版是另一个标签页写的：编辑器内容和磁盘都不动，返回 `collided`；
+ *     调用方随后交给 `keepUnsavedBuffer`。
  *
  * `syncDeclined`：同步已经答过「这一篇不归我管」，直接按磁盘赢处理。
  */
@@ -1382,7 +1411,7 @@ async function reconcileExternalChange(
   const recorded = record ? normalizeEol(record.content) : null;
   if (diskNorm === recorded) return "mine-wins";
   // 内存里就是我们记录的那一版 = 没有没落盘的字，磁盘的新版直接采纳，不算两版相撞。
-  if (!syncDeclined && bufferNorm !== recorded && libraryStore.get().notes[id] && unsavedEditKeeper()) return "collided";
+  if (!syncDeclined && bufferNorm !== recorded && libraryStore.get().notes[id] && (unsavedEditKeeper() || tabPeers?.wrote(id))) return "collided";
   await stashPreImage(id, bufferContent);
   adoptExternal(id, disk.content, disk.stat);
   return "adopted";
@@ -1407,7 +1436,8 @@ async function settleDirtyNote(target: FileSystemBackend, id: Id): Promise<void>
 const keepingBuffers = new Map<Id, Promise<KeepOutcome>>();
 
 /**
- * 开着同步时，把编辑器里还没落盘的内容保留下来并记成冲突（做法见 `src/sync/unsavedEdit.ts`）。
+ * 把编辑器里还没落盘的内容保留下来。开着同步：记成冲突（做法见 `src/sync/unsavedEdit.ts`）。
+ * 没开同步、那一版是另一个标签页写的：没有冲突面板可去，留下正在打字的这一版，那一版进历史并提示。
  *
  * - `kept`：编辑器那一版已经写进磁盘；
  * - `settled`：等同步空下来的期间局面变了（两边已经一样、另一次保存处理完了……），调用方要重新判；
@@ -1421,33 +1451,54 @@ function keepUnsavedBuffer(id: Id): Promise<KeepOutcome> {
   if (running) return running;
   const keep = unsavedEditKeeper();
   const target = backend;
-  if (!keep || !target) return Promise.resolve("disk-wins");
-  const work = keep({
-    path: id,
-    compare: async () => {
-      const disk = (await target.exists(id)) ? normalizeEol(await target.readText(id)) : null;
-      if (backend !== target) return null;
-      // 正文在读完磁盘**之后**再取：这期间可能又敲了字。
-      const content = libraryStore.get().notes[id]?.content;
-      if (content === undefined || content === disk) return null;
-      const known = fileStates.get(id);
-      const recorded = known ? normalizeEol(known.content) : null;
-      // 任一边就是我们记录的那一版 = 只有一边动过，不是两版相撞。
-      if (disk !== null && (disk === recorded || content === recorded)) return null;
-      return { content, disk };
-    },
-    write: (content) =>
-      withPathExclusive(target, [id], async (files) => {
-        // 上传对方那一版的途中笔记被改名 / 删掉了：写下去会让旧名字复活。
-        if (backend !== target || !libraryStore.get().notes[id]) return false;
-        await writeNoteFile(files, id, content);
-        if (libraryStore.get().notes[id]?.content === content) markClean(id);
-        return true;
-      }),
-    backup: async (content) => {
-      if (content.trim() !== "") await writeSnapshot(id, content, "auto");
-    },
-  }).finally(() => keepingBuffers.delete(id));
+  if (!target || (!keep && !tabPeers?.wrote(id))) return Promise.resolve("disk-wins");
+  const compare = async (): Promise<{ content: string; disk: string | null } | null> => {
+    const disk = (await target.exists(id)) ? normalizeEol(await target.readText(id)) : null;
+    if (backend !== target) return null;
+    // 正文在读完磁盘**之后**再取：这期间可能又敲了字。
+    const content = libraryStore.get().notes[id]?.content;
+    if (content === undefined || content === disk) return null;
+    const known = fileStates.get(id);
+    const recorded = known ? normalizeEol(known.content) : null;
+    // 任一边就是我们记录的那一版 = 只有一边动过，不是两版相撞。
+    if (disk !== null && (disk === recorded || content === recorded)) return null;
+    return { content, disk };
+  };
+  const writeKept = async (files: FileSystemBackend, content: string): Promise<boolean> => {
+    // 上传对方那一版的途中笔记被改名 / 删掉了：写下去会让旧名字复活。
+    if (backend !== target || !libraryStore.get().notes[id]) return false;
+    await writeNoteFile(files, id, content);
+    if (libraryStore.get().notes[id]?.content === content) markClean(id);
+    return true;
+  };
+  const work = (
+    keep
+      ? keep({
+          path: id,
+          compare,
+          write: (content) => withPathExclusive(target, [id], (files) => writeKept(files, content)),
+          backup: async (content) => {
+            if (content.trim() !== "") await writeSnapshot(id, content, "auto");
+          },
+        })
+      : withPathExclusive(target, [id], async (files): Promise<KeepOutcome> => {
+          const sides = await compare();
+          if (sides === null) return "settled";
+          if (sides.disk === null) {
+            // 那边的删除 / 改名还没做完（历史、附件还在搬），不抢着写：留着没落盘的字，由平常的保存写回去。
+            persistNoteSoon(id);
+            notify(`另一个标签页移走了「${titleOf(id)}」，没存的字会写回来`, { duration: 6000 });
+            return "kept";
+          }
+          // 那一版只剩磁盘上这一份：存不进历史就不能盖。
+          if (sides.disk.trim() !== "" && !(await writeSnapshot(id, sides.disk, "conflict"))) {
+            throw new Error("另一个标签页写的那一版没能存进历史，没有覆盖它");
+          }
+          if (!(await writeKept(files, sides.content))) return "settled";
+          notify(`另一个标签页也改了「${titleOf(id)}」，那一版在历史版本里`, { duration: 6000 });
+          return "kept";
+        })
+  ).finally(() => keepingBuffers.delete(id));
   keepingBuffers.set(id, work);
   return work;
 }

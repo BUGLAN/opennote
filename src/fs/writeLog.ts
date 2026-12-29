@@ -77,7 +77,8 @@ const listeners = new Set<WorkspaceWriteListener>();
  * 订阅「有字节落盘」。
  *
  * 返回退订函数。**同步层在 attach 成功后订阅、`closeWorkspaceSync()` 时退订** ——
- * 没开同步的笔记本一个监听都不该有（旁路纪律：不开就不碰同步）。
+ * 没开同步的笔记本不该有同步层的监听（旁路纪律：不开就不碰同步）。
+ * 另一个订阅者是 `data/tabPeers.ts`：告诉同一个浏览器里的其他标签页，跟着笔记本的打开 / 关闭走。
  */
 export function onWorkspaceWrite(listener: WorkspaceWriteListener): () => void {
   listeners.add(listener);

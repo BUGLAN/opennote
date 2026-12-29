@@ -15,7 +15,8 @@
  *   排在前面的那个，它随即接上同步。
  * - 没拿到锁的标签页本地写入照常（编辑、导入），只是不发起同步；它经 BroadcastChannel
  *   告诉持锁的标签页「有本地改动」，由那边核对后推送。
- * - 谁往磁盘写了什么，也经同一个频道告诉其他标签页，各自按路径刷新界面。
+ * - 谁往磁盘写了什么，也经同一个频道告诉其他标签页，各自按路径刷新界面
+ *   （收发在 `data/tabPeers.ts`，没开同步的笔记本也一样）。
  * - 要动账本或远端的事（记冲突、对比、裁决），没拿到锁的标签页请持锁的那个代办（`askLockHolder`）。
  *
  * ## 不适用的环境
@@ -141,6 +142,29 @@ export async function waitForSyncLock(key: string, signal: AbortSignal): Promise
   }
 }
 
+/**
+ * 占住这几个文件再执行 `run`：别的标签页对同一个文件的「核对磁盘再写」排在后面。没有 Web Locks 就直接执行。
+ *
+ * 不会死锁：几个文件按固定顺序拿，而且 `run` 里不会再来拿第二次（见 `writeObserver.ts` 的 `withPathExclusive`），
+ * 也不等同步锁。
+ */
+export async function withFileLocks<T>(key: string, paths: readonly string[], run: () => Promise<T>): Promise<T> {
+  const held: HeldSyncLock[] = [];
+  try {
+    for (const path of [...new Set(paths)].sort()) {
+      // 锁本身出错（例如页面正在关闭）不能挡住保存：退回没有这把锁时的行为。
+      const lock = await hold(`${key}:file:${path}`, {}).catch((error: unknown) => {
+        console.warn("[opennote] 没拿到文件锁，直接保存", path, error);
+        return null;
+      });
+      if (lock) held.push(lock);
+    }
+    return await run();
+  } finally {
+    for (const lock of held) lock.release();
+  }
+}
+
 /* ------------------------------------------------- 标签页之间的消息（BroadcastChannel） */
 
 /** 名字沿用最早只有 `local-write` 一种消息时的：更新网页版之后，还没刷新的旧标签页照样能通知过来。 */
@@ -157,8 +181,8 @@ export type TabRequest =
 export type TabMessage =
   /** 没拿到锁的 → 持锁的：有本地改动，核对一下要不要推。 */
   | { type: "local-write"; key: string }
-  /** 这些路径刚在磁盘上变了（本地保存，或远端落地）。 */
-  | { type: "files"; key: string; paths: string[] }
+  /** 这些路径刚在磁盘上变了（本地保存，或远端落地）。`created` = 只是新建了目录。 */
+  | { type: "files"; key: string; paths: string[]; created?: boolean }
   /** 持锁的 → 其他：当前待处理的冲突。 */
   | { type: "conflicts"; key: string; conflicts: { path: string; kind: string }[] }
   /** 刚排上队的 → 持锁的：把当前待处理的冲突发一份给我。 */

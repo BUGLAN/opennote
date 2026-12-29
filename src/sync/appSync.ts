@@ -542,7 +542,6 @@ function adoptSyncLock(lock: HeldSyncLock): void {
   const offs = [
     onTabMessage(key, (message) => {
       if (message.type === "local-write") void checkLocalChangesAndSchedule();
-      else if (message.type === "files") void refreshOpenNotes(message.paths);
       else if (message.type === "hello") sendConflicts();
     }),
     answerTabs(key, answerTab),
@@ -573,18 +572,19 @@ function releaseSyncLock(): void {
    同一个笔记本的其他标签页
    ============================================================================ */
 
-/** 告诉其他标签页：这些路径在磁盘上变了。`key` 为 null（桌面 / Android）时没有别的标签页。 */
+/**
+ * 同步自己写下的路径（写入通知里没有它们）也告诉其他标签页；应用自己的写入、收到之后的刷新都在
+ * 库层（`data/tabPeers.ts`）。`key` 为 null（桌面 / Android）时没有别的标签页。
+ */
 function announceFiles(key: string | null | undefined, paths: string[]): void {
   if (key && paths.length > 0) postToTabs({ type: "files", key, paths });
 }
 
-/** 磁盘上这些路径变了：刷新这个标签页里打开的笔记和侧栏。 */
-async function refreshOpenNotes(paths: string[]): Promise<void> {
+/** 替别的标签页写过、或请别的标签页写过这一篇：刷新这个标签页里打开的那份。 */
+async function refreshOpenNote(path: string): Promise<void> {
   try {
-    const { applyExternalPaths, getLibrary, rescanWorkspace } = await loadLibrary();
-    // 文件夹改名 / 删除只报文件夹自己的路径，里面的笔记得重扫才知道去哪了。
-    if (paths.some((path) => getLibrary().folders[path] !== undefined)) await rescanWorkspace();
-    else await applyExternalPaths(paths);
+    const { applyExternalPaths } = await loadLibrary();
+    await applyExternalPaths([path]);
   } catch (error) {
     console.warn("[opennote] 磁盘变化后刷新界面失败", error);
   }
@@ -594,11 +594,9 @@ async function refreshOpenNotes(paths: string[]): Promise<void> {
 function listenToHolder(key: string): void {
   tabsOff?.();
   tabsOff = onTabMessage(key, (message) => {
-    if (message.type === "files") void refreshOpenNotes(message.paths);
-    else if (message.type === "conflicts") {
-      const { conflicts } = message;
-      syncUiStore.set((prev) => ({ ...prev, last: { ...EMPTY_SUMMARY, conflicts } }));
-    }
+    if (message.type !== "conflicts") return;
+    const { conflicts } = message;
+    syncUiStore.set((prev) => ({ ...prev, last: { ...EMPTY_SUMMARY, conflicts } }));
   });
   if (!supportsTabMessages()) return;
   setUnsavedEditKeeper(keepUnsaved);
@@ -663,7 +661,7 @@ function answerTab(request: TabRequest): Promise<unknown> | null {
         // 字在提问的那个标签页里，由它自己留。
         backup: async () => undefined,
       }).then(async (outcome) => {
-        if (outcome === "kept") await refreshOpenNotes([path]);
+        if (outcome === "kept") await refreshOpenNote(path);
         return outcome;
       });
     }
@@ -1102,7 +1100,6 @@ function subscribeWorkspaceWrites(): void {
     // 全是忽略路径（账本 / 元数据 / 收件箱暂存）⇒ 这一批与同步范围无关。
     const synced = write.paths.map(normalizePath).filter((path) => !shouldSkipEntry(rules, path, false));
     if (synced.length === 0) return;
-    announceFiles(heldLock?.key ?? lockWait?.key, synced);
     if (activeSession) activeSession.runner.scheduleAfterLocalWrite();
     // 另一个标签页在同步这个笔记本（issue #3）：本地写入照常，只是告诉它去推。
     else if (lockWait) postToTabs({ type: "local-write", key: lockWait.key });
@@ -1230,7 +1227,7 @@ async function resolveThroughHolder(wait: LockWait, path: string, direction: "re
     await flushUnsaved(path);
     const answer = await askHolder(wait, { method: "resolve", path, direction });
     if (answer === "moved") return { path, ok: false, error: "同步刚刚换到这个标签页，没有裁决，请再点一次。" };
-    await refreshOpenNotes([path]);
+    await refreshOpenNote(path);
     return answer.result as ResolutionOutcome;
   } catch (error) {
     return { path, ok: false, error: error instanceof Error ? error.message : String(error) };
