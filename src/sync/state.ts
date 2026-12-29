@@ -157,6 +157,15 @@ export interface SyncLedger {
    * 3. 可以比游标新：从旧游标重问一遍变更，同一条再盖一次，结果不变。
    */
   remoteView?: RemoteView;
+  /**
+   * 远端有、但还认不出是哪条路径的 did（只有加密笔记本记它；与 `remoteView` 同一步更新，合起来才是远端的全部）。
+   *
+   * 游标已经越过它们，之后的变更里不会再出现，所以必须落盘：等对照表到了，靠它知道还缺东西（见 `remoteView.ts`）。
+   * `did → 内容标识`，不带文件名 —— 两样都和服务端看到的一样。标识用来认改名：旧名删了、新名还认不出时，靠它知道内容还在。
+   *
+   * 加密笔记本没有它 = 不知道缺不缺（旧账本），下一轮列整棵树；一条都没有时是空对象。
+   */
+  unknownDids?: Record<string, string>;
   /** `path → 已经发出去、还没确认的推送`（见 `pendingPush.ts`）；没有时整个字段不存在。 */
   pendingPushes?: Record<string, PendingPush>;
   /** `path → 正要写进本机、还没记账的拉取`（见 `pendingPull.ts`）；没有时整个字段不存在。 */
@@ -263,6 +272,12 @@ function readRemoteView(value: unknown): RemoteView | undefined {
   return value as RemoteView;
 }
 
+/** 认不出的 did：形状不对就整份不要（当成不知道，下一轮列整棵树）。 */
+function readUnknownDids(value: unknown): Record<string, string> | undefined {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  return Object.values(value).every((hash) => typeof hash === "string") ? (value as Record<string, string>) : undefined;
+}
+
 /**
  * 读账本。文件不存在 / 读不动 / 不是合法 JSON / 版本不认识 → `null`。
  *
@@ -290,6 +305,7 @@ export async function readSyncLedger(target: FileSystemBackend): Promise<SyncLed
     const pendingDeletions = readPendingDeletions(parsed.pendingDeletions);
     const pendingPulls = readPendingPulls(parsed.pendingPulls);
     const remoteView = parsed.version === SYNC_LEDGER_VERSION ? readRemoteView(parsed.remoteView) : undefined;
+    const unknownDids = readUnknownDids(parsed.unknownDids);
     return {
       version: SYNC_LEDGER_VERSION,
       remote: {
@@ -302,6 +318,7 @@ export async function readSyncLedger(target: FileSystemBackend): Promise<SyncLed
       bids: parsed.bids as Record<string, number>,
       files: parsed.files as Record<string, SyncLedgerFile>,
       ...(remoteView === undefined ? {} : { remoteView }),
+      ...(unknownDids === undefined ? {} : { unknownDids }),
       ...(parsed.pendingPushes === undefined ? {} : { pendingPushes: parsed.pendingPushes }),
       ...(Object.keys(pendingPulls).length > 0 ? { pendingPulls } : {}),
       ...(typeof parsed.cursorVersion === "string" ? { cursorVersion: parsed.cursorVersion } : {}),

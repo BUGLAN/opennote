@@ -8,10 +8,12 @@
  * | 从上一轮的游标到现在没有变更 | 直接用 |
  * | 有几条变更 | 把这几条盖上去 |
  * | 没有游标 / 没有视图（旧账本）/ 游标过期 / 变更没给全、认不出、太多 | 列整棵树，整份换掉 |
+ * | 以前认不出的 did 现在认得出了（加密笔记本，对照表晚到） | 同上：视图里一直缺着它 |
  *
  * 三种来源得到的是同一种东西，之后的比对（`roundPlan.ts`）不分轮次。
  *
  * 视图里只有**认得出路径**的条目。认不出的 did 如实报进 `unknownDids`，不猜路径。
+ * 加密笔记本把它们也存进账本，跟着变更增减：列整棵树同样认不出，不必为它们每轮都列。
  * 被忽略的路径也照记：忽略是本机的规则，比对时再滤掉，用户解除忽略后马上接得上。
  */
 
@@ -27,7 +29,8 @@ export interface RemoteState {
   truncated: boolean;
   /** 本轮**开始时**远端走到哪了，也就是这一轮的检查点。 */
   cursor: string | null;
-  unknownDids: string[];
+  /** 远端此刻有、但认不出路径的（加密笔记本：含以前几轮留下的）：`did → 内容标识`。 */
+  unknown: Readonly<Record<string, string>>;
   /** 服务端说游标过期。 */
   resynced: boolean;
 }
@@ -43,6 +46,8 @@ export async function askChanges(input: SyncOnceInput): Promise<ProviderChanges 
   const since = input.since ?? null;
   // 没有游标（第一次同步 / 重装 / 缓存被清）或没有视图 ⇒ 变更没有东西可以盖上去。宁可多列一次树，不能漏。
   if (since === null || ledger.remoteView === undefined) return null;
+  // 加密笔记本的旧账本：以前有没有漏下认不出的，不知道。
+  if (ledger.remote.cryptoMode === "user-key" && ledger.unknownDids === undefined) return null;
   try {
     const changes = await provider.changes({ since });
     deps.log?.("changes", { count: changes.changes.length, resync: changes.resync === true });
@@ -67,15 +72,29 @@ export async function fetchRemoteView(
 ): Promise<RemoteState> {
   const { provider, ledger, deps } = input;
   const log = deps.log ?? (() => undefined);
+  const logUnknown = (unknown: object): void => {
+    const count = Object.keys(unknown).length;
+    if (count > 0) log("tree", { unknownDids: count });
+  };
   const known = ledger.remoteView;
   // 元记录（对照表）不是文件，由会话自己读，见 `pathMap.ts`。
   const fileChanges = (changes?.changes ?? []).filter((change) => !isMetaDid(change.did));
   const complete = changes !== null && changes.resync !== true && changes.truncated !== true;
+  const encrypted = ledger.remote.cryptoMode === "user-key";
+  const pending = encrypted ? (ledger.unknownDids ?? {}) : {};
   if (complete && known !== undefined) {
-    const view = fileChanges.length === 0 ? known : applyChanges(known, fileChanges, await createPathResolver(deps, known, localPaths), log);
-    if (view !== null) {
+    if (fileChanges.length === 0 && Object.keys(pending).length === 0) {
+      log("tree", { entries: Object.keys(known).length, truncated: false, changed: 0 });
+      return { view: known, truncated: false, cursor: changes.cursor, unknown: {}, resynced: false };
+    }
+    const pathOf = await createPathResolver(deps, known, localPaths);
+    const unknown = encrypted ? applyUnknown(pending, fileChanges, pathOf) : {};
+    const readable = encrypted ? fileChanges.filter((change) => pathOf(change) !== null) : fileChanges;
+    const view = unknown === null ? null : applyChanges(known, readable, pathOf, log);
+    if (view !== null && unknown !== null) {
       log("tree", { entries: Object.keys(view).length, truncated: false, changed: fileChanges.length });
-      return { view, truncated: false, cursor: changes.cursor, unknownDids: [], resynced: false };
+      logUnknown(unknown);
+      return { view, truncated: false, cursor: changes.cursor, unknown, resynced: false };
     }
     log("changes", { partialUnavailable: true });
   }
@@ -84,18 +103,23 @@ export async function fetchRemoteView(
   log("tree", { entries: tree.entries.length, truncated: tree.truncated });
   const pathOf = await createPathResolver(deps, known ?? {}, localPaths);
   const view: RemoteView = {};
-  const unknownDids: string[] = [];
+  const unknown: Record<string, string> = {};
   let unsafe = 0;
   for (const entry of tree.entries) {
     if (isMetaDid(entry.did)) continue;
     const path = pathOf(entry);
     if (path === "unsafe") unsafe += 1;
-    else if (path === null) unknownDids.push(entry.did);
+    else if (path === null) unknown[entry.did] = entry.hash;
     else view[path.path] = { hash: entry.hash, rev: entry.rev, ...(entry.size === undefined ? {} : { size: entry.size }) };
   }
-  if (unknownDids.length > 0) log("tree", { unknownDids: unknownDids.length });
+  // 树没列全：没列到的那些不能当成没有了。
+  if (tree.truncated) {
+    const listed = new Set(tree.entries.map((entry) => entry.did));
+    for (const [did, hash] of Object.entries(pending)) if (!listed.has(did)) unknown[did] = hash;
+  }
+  logUnknown(unknown);
   if (unsafe > 0) log("tree", { rejectedPaths: unsafe });
-  return { view, truncated: tree.truncated, cursor: tree.cursor, unknownDids, resynced: changes?.resync === true };
+  return { view, truncated: tree.truncated, cursor: tree.cursor, unknown, resynced: changes?.resync === true };
 }
 
 /** did 对应的路径；`null` = 认不出；`"unsafe"` = 服务端给的路径不能用。 */
@@ -172,6 +196,35 @@ export function applyChanges(
     if (hash === null) delete next[path];
     // 自己推上去的那几条会再看见一次：同一版，修订号和大小都留着。
     else if (next[path]?.hash !== hash) next[path] = { hash, rev: null } satisfies RemoteEntry;
+  }
+  return next;
+}
+
+/**
+ * 加密笔记本：把变更盖到「认不出的 did」上。新出现的加进去，明说被删的、这一批里认得出的去掉。
+ *
+ * `null` = 要列整棵树：留着的里面有一条现在认得出了（视图里缺它，变更里也不会再有），
+ * 或者同一条在同一批里结论不一致、没带内容标识。
+ */
+function applyUnknown(pending: Readonly<Record<string, string>>, changes: readonly ProviderChange[], pathOf: PathResolver): Record<string, string> | null {
+  /** `null` = 被删了。 */
+  const seen = new Map<string, string | null>();
+  for (const change of changes) {
+    const hash = change.op === "delete" ? null : change.hash;
+    if (hash === undefined) return null;
+    const before = seen.get(change.did);
+    if (before !== undefined && before !== hash) return null;
+    seen.set(change.did, hash);
+  }
+  const next: Record<string, string> = {};
+  for (const [did, hash] of Object.entries(pending)) {
+    if (seen.has(did)) continue;
+    if (pathOf({ did }) !== null) return null;
+    next[did] = hash;
+  }
+  for (const change of changes) {
+    const hash = seen.get(change.did);
+    if (typeof hash === "string" && pathOf(change) === null) next[change.did] = hash;
   }
   return next;
 }

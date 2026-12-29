@@ -339,7 +339,7 @@ describe("开头结掉上次留下的记录", () => {
         unreadable: scan.unreadable === undefined ? [] : [{ path: scan.unreadable, message: "EACCES" }],
         failed: scan.failed === undefined ? [] : [{ path: scan.failed, stage: "read", message: "EACCES", retryable: true }],
       },
-      remote: { view: Object.fromEntries(Object.entries(remote).map(([path, hash]) => [path, { hash, rev: null }])), truncated: false },
+      remote: { view: Object.fromEntries(Object.entries(remote).map(([path, hash]) => [path, { hash, rev: null }])), truncated: false, unknown: {} },
       ignored: (path) => path.startsWith("忽略/"),
       now: 7,
       canFollowRenames: false,

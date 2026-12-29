@@ -34,7 +34,7 @@ export interface PlanInput {
   /** 只读：改动都写在 `plan.ledger` 里。 */
   ledger: SyncLedger;
   scan: LocalScan;
-  remote: Pick<RemoteState, "view" | "truncated">;
+  remote: Pick<RemoteState, "view" | "truncated" | "unknown">;
   ignored: (path: string) => boolean;
   now: number;
   /** 本机能不能只改大小写地改名。不能（或已经跟着改过一次了）⇒ 按碰撞列出来。 */
@@ -135,6 +135,7 @@ function draftOf(ledger: SyncLedger, remote: PlanInput["remote"]): SyncLedger {
   };
   // 没列全的树不能存成视图：下一轮要重新列，而不是拿残缺的一份去叠变更。
   if (remote.truncated) delete draft.remoteView;
+  if (ledger.remote.cryptoMode === "user-key") draft.unknownDids = { ...remote.unknown };
   if (ledger.pendingPushes !== undefined) draft.pendingPushes = structuredClone(ledger.pendingPushes);
   if (ledger.pendingPulls !== undefined) draft.pendingPulls = structuredClone(ledger.pendingPulls);
   if (ledger.pendingDeletions !== undefined) draft.pendingDeletions = ledger.pendingDeletions.map((item) => ({ ...item }));

@@ -191,6 +191,18 @@ describe("旧账本（1 号版本，没有远端视图）", () => {
     expect(await (await open()).sync()).toMatchObject(quiet);
     expect(remote.calls.tree).toBe(1);
   });
+
+  it("认不出的 did：没有这个字段、形状不对都照常读账本，只当成不知道", async () => {
+    const { disk } = await synced({ "a.md": "甲" });
+    const good = saved(disk);
+    const read = async (extra: object) => {
+      disk.files.set(SYNC_META_FILE, enc(JSON.stringify({ ...good, ...extra })));
+      return readSyncLedger(disk.backend);
+    };
+    expect(await read({})).toEqual(good);
+    expect(await read({ unknownDids: { "h:x": "1" } })).toEqual({ ...good, unknownDids: { "h:x": "1" } });
+    for (const unknownDids of [null, "h:x", ["h:x"], { "h:x": 1 }]) expect(await read({ unknownDids })).toEqual(good);
+  });
 });
 
 describe("视图、基线、游标不错位", () => {

@@ -41,7 +41,7 @@ function plan(input: { ledger: SyncLedger; local: LocalScan; remote: Record<stri
   const full: PlanInput = {
     ledger: deepFreeze(input.ledger),
     scan: deepFreeze(input.local),
-    remote: deepFreeze({ view: viewOf(input.remote), truncated: input.truncated ?? false }),
+    remote: deepFreeze({ view: viewOf(input.remote), truncated: input.truncated ?? false, unknown: {} }),
     ignored: input.ignored ?? (() => false),
     now: 7,
     canFollowRenames: input.canFollowRenames ?? false,
@@ -162,7 +162,7 @@ describe("改名、删除保护", () => {
     const input: PlanInput = {
       ledger: ledgerOf({ "Readme.md": file("1") }),
       scan: scanOf({ "Readme.md": "1" }),
-      remote: { view: viewOf({ "README.md": "1" }), truncated: false },
+      remote: { view: viewOf({ "README.md": "1" }), truncated: false, unknown: {} },
       ignored: () => false,
       now: 7,
       canFollowRenames: true,

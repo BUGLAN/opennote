@@ -244,12 +244,6 @@ export function createSyncSession(options: SyncSessionOptions): SyncSession {
     skippedThisPass.clear();
   };
 
-  /** 上一轮还认不出来的 did：下一轮开头先重读对照表，学到了就走一次全树（增量的游标已经越过它们了）。 */
-  let pendingUnknown = new Set<string>();
-  /** 刚学到的路径里，有没有能认出 `unknown` 里某条 did 的。 */
-  const resolvesAny = (learned: string[], unknown: Set<string>): boolean =>
-    unknown.size > 0 && learned.some((path) => unknown.has(deps.didOf(path)));
-
   /*
    * 引擎的逐文件进度 → runner（由它发布带进度的 syncing 状态给 UI）。
    * runner 在下面才创建，这里先用可重绑定的引用接住。
@@ -303,25 +297,24 @@ export function createSyncSession(options: SyncSessionOptions): SyncSession {
       };
       /*
        * ★ 加密笔记本的对照表（`pathMap.ts`）：
-       * ① 会话第一轮、或上一轮还有认不出的 did ⇒ 先重读表；学到了能认出它们的路径就走全树
-       *    （增量游标已经越过那些 did，只看变更是再也见不到它们的）；
-       * ② 这一轮仍有认不出的 ⇒ 再读一次表（别的设备可能刚写完），学到了就立刻补一次全树；
+       * ① 会话第一轮、或账本里还挂着认不出的 did ⇒ 先重读表；认得出了，引擎会列整棵树补上（见 `remoteView.ts`）；
+       * ② 这一轮**新**出现了认不出的 ⇒ 再读一次表（别的设备可能刚写完），学到了就立刻补一次全树；
        * ③ 收尾把本机账本里的路径并进表、去掉这一轮删掉的。
+       *
+       * 一直认不出时，空闲的一轮只多 ① 这一次读表。
        */
-      let forceFull = false;
-      if (pathMap !== null && (!pathMap.loaded || pendingUnknown.size > 0)) {
-        forceFull = resolvesAny(await pathMap.refresh(), pendingUnknown);
-      }
-      let result = await runRound({ ...base, since: forceFull ? null : since });
+      const waiting = new Set(Object.keys(options.ledger.unknownDids ?? {}));
+      if (pathMap !== null && (!pathMap.loaded || waiting.size > 0)) await pathMap.refresh();
+      let result = await runRound({ ...base, since });
       rememberRejected(result);
-      if (pathMap !== null && result.unknownDids.length > 0) {
-        if (resolvesAny(await pathMap.refresh(), new Set(result.unknownDids))) {
+      const unknown = new Set(result.unknownDids);
+      if (pathMap !== null && result.unknownDids.some((did) => !waiting.has(did))) {
+        if ((await pathMap.refresh()).some((path) => unknown.has(deps.didOf(path)))) {
           const second = await runRound(base);
           rememberRejected(second);
           result = mergeRounds(result, second);
         }
       }
-      pendingUnknown = new Set(result.unknownDids);
       if (pathMap !== null) {
         await pathMap.publish(Object.keys(options.ledger.files), [...(result.deletedPaths ?? []), ...(result.remoteDeletedPaths ?? [])]);
       }

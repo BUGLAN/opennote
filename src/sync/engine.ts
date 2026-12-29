@@ -103,7 +103,7 @@ export async function runRound(input: SyncOnceInput): Promise<SyncOnceResult> {
     ledger,
     appliedPaths: result.appliedPaths.map((path) => ledger.diskPaths?.[path] ?? path),
     treeTruncated: remote.truncated,
-    unknownDids: remote.unknownDids,
+    unknownDids: Object.keys(remote.unknown),
     resynced: remote.resynced,
     checkpoint: incomplete ? null : remote.cursor || null,
   };

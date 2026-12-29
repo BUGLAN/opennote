@@ -125,6 +125,30 @@ describe("文件名对照表随同步走", () => {
     expect(b.backend.snapshot()).toEqual({ "旧.md": "old" });
   });
 
+  it("★ 树没列全 ⇒ 以前认不出的继续挂着；列全的那一轮才整份换掉", async () => {
+    const provider = createMemoryProvider();
+    const old = device(provider, { "旧.md": "old", "又删了.md": "x" }, { pathMapKey: null });
+    await old.session.syncNow();
+    const b = device(provider);
+    await b.session.syncNow();
+    const both = [didOf("旧.md"), didOf("又删了.md")].sort();
+    expect(Object.keys(b.session.ledger.unknownDids!).sort()).toEqual(both);
+
+    // 服务端只给第一条、锚点也不前进。
+    const { tree } = provider;
+    provider.tree = async (options) => ({ ...(await tree(options)), truncated: true, entries: (await tree(options)).entries.slice(0, 1) });
+    delete b.session.ledger.remoteView;
+    const broken = await b.session.syncNow();
+    expect(broken!.treeTruncated).toBe(true);
+    expect(Object.keys(b.session.ledger.unknownDids!).sort()).toEqual(both);
+
+    await old.backend.remove("又删了.md");
+    await old.session.syncNow();
+    provider.tree = tree;
+    await b.session.syncNow();
+    expect(Object.keys(b.session.ledger.unknownDids!)).toEqual([didOf("旧.md")]);
+  });
+
   it("同一轮里刚认不出、表恰好已经更新 ⇒ 立刻补一次全树，计数合在一起", async () => {
     const provider = createMemoryProvider();
     const a = device(provider, { "a.md": "A" });
