@@ -1526,7 +1526,8 @@ function CanvasSurface(props: CanvasViewProps): ReactNode {
       )}
 
       {isEmpty && (
-        <div className="canvas-empty">
+        /* 提示卡盖在画布正中，又不在 .canvas-host 里：拖放事件不会经过它，要在这里接一份。 */
+        <div className="canvas-empty" onDragOver={onHostDragOver} onDrop={onHostDrop}>
           <div className="canvas-empty__card">
             <p className="canvas-empty__title">这块画布还是空的</p>
             <p className="canvas-empty__hint">建一张卡片，或把一篇已有笔记引用进来；也可以直接粘贴文字、网址或截图</p>
