@@ -867,8 +867,10 @@ async function startWorkspaceWatcher(safeRoot, identity, state, onChange, schedu
   state.shouldIgnore = shouldIgnore
   if (parcelWatcher) {
     try {
+      // 笔记本在符号链接后面时，事件里是真实路径：订阅和算相对路径都从真实路径起。
+      const realRoot = await realpath(safeRoot)
       const subscription = await parcelWatcher.subscribe(
-        safeRoot,
+        realRoot,
         (error, events) => {
           if (error) {
             console.warn('[opennote] 工作区监听出错，停止监听', error)
@@ -876,7 +878,7 @@ async function startWorkspaceWatcher(safeRoot, identity, state, onChange, schedu
             return
           }
           for (const event of events) {
-            const rel = selfWriteKey(path.relative(safeRoot, event.path))
+            const rel = selfWriteKey(path.relative(realRoot, event.path))
             if (!rel) {
               state.generic = true
               continue

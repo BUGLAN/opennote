@@ -1056,6 +1056,56 @@ async function main() {
     assert.deepEqual(await waitFor(changed), ['.gitignore'])
     return '改、删都通知'
   })
+  await check('笔记本在符号链接后面：外部增、改、删报的都是笔记本内的相对路径，自己写的不报', async () => {
+    const real = path.join(base, 'linked-real')
+    const link = path.join(base, 'linked')
+    fs.mkdirSync(path.join(real, '子目录'), { recursive: true })
+    try {
+      fs.symlinkSync(real, link, 'junction')
+    } catch {
+      skip('本机无法创建符号链接')
+    }
+    // 单独一份主进程：选过的文件夹会进「最近工作区」，不能混进后面的检查
+    const userData = path.join(base, 'userData-linked')
+    fs.mkdirSync(userData, { recursive: true })
+    const harness = await bootHarness(createHarness({ userData, appRoot: emptyAppRoot }))
+    const call = makeCaller(harness)
+    harness.state.openDialog = { canceled: false, filePaths: [link] }
+    assert.equal(await call('opennote:dialog:pickFolder'), link)
+    assert.equal(await call('opennote:fs:watchWorkspace', link), true)
+    try {
+      const contents = harness.state.windows[0].webContents
+      const seen = []
+      // 刚建的目录可能补报几条自己的事件，所以等的是那一条，不数总数
+      const external = async (relPath, act) => {
+        const from = contents.sent.length
+        act()
+        const deadline = Date.now() + 3000
+        let paths = []
+        while (Date.now() < deadline && !paths.includes(relPath)) {
+          await delay(25)
+          paths = contents.sent
+            .slice(from)
+            .filter((item) => item.channel === 'opennote:fs:workspace-changed' && item.args[0].root === link)
+            .flatMap((item) => item.args[0].changes.map((change) => change.path))
+        }
+        seen.push(...paths)
+        assert.ok(paths.includes(relPath), `应报 ${relPath}，实际：${JSON.stringify(paths)}`)
+      }
+      const note = path.join(real, '子目录', '甲.md')
+      await external('子目录/甲.md', () => fs.writeFileSync(note, '一', 'utf8'))
+      await external('子目录/甲.md', () => fs.writeFileSync(note, '二', 'utf8'))
+      await external('子目录/甲.md', () => fs.rmSync(note))
+      await call('opennote:fs:writeText', link, '自己写的.md', 'x')
+      await external('乙.md', () => fs.writeFileSync(path.join(real, '乙.md'), 'x', 'utf8'))
+      assert.ok(!seen.includes('自己写的.md'), '自己写的不该报')
+      assert.deepEqual(seen.filter((item) => item.startsWith('..')), [], '不该有笔记本外的路径')
+    } finally {
+      // 监听不关，进程退不出去
+      await call('opennote:fs:unwatchWorkspace', link)
+    }
+    return '增、改、删都对'
+  })
   await check('unwatchWorkspace 生效（不再通知）', async () => {
     assert.equal(await callA('opennote:fs:unwatchWorkspace', ws), true)
     assert.equal(await callA('opennote:fs:unwatchWorkspace', ws), false, '重复取消返回 false')
