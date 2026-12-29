@@ -12,7 +12,7 @@
  *   D29 remove('.') 等归一化写法不能删根目录
  *   D31 junction / 符号链接越界（读/写/stat/exists/list 全 handler）
  *   D35 回传错误不含宿主机绝对路径        D36 `:` / ADS 路径被拒
- *   D21 原子写无 .tmp 残留                D06 空目录回退 rmdir
+ *   D21 原子写无 .tmp 残留，上次留下的打开时清    D06 空目录回退 rmdir
  *   D38 CSP 只注入 file://，dev server 不注入
  *   D11 关窗握手（flush-done 放行 + 1.5s 超时兜底）
  *   D08 watchWorkspace 门控 + 去抖通知
@@ -27,6 +27,7 @@ const os = require('node:os')
 const path = require('node:path')
 const Module = require('node:module')
 const { createHash } = require('node:crypto')
+const { spawnSync } = require('node:child_process')
 
 const REPO_ROOT = path.resolve(__dirname, '..')
 const MAIN_PATH = path.join(REPO_ROOT, 'electron', 'main.cjs')
@@ -672,7 +673,13 @@ async function main() {
   // appRoot 用一个不含 dist/index.html 的空目录：CSP 退化成冻结基线，断言确定。
   const emptyAppRoot = path.join(base, 'app-root-empty')
   fs.mkdirSync(emptyAppRoot, { recursive: true })
+  // 记下主进程交给桥的那些回调：收件箱状态写入只有这一条路能走到。
+  const bridgeModule = require(path.join(REPO_ROOT, 'electron', 'bridge.cjs'))
+  const { createBridge } = bridgeModule
+  let bridgeOptionsA = null
+  bridgeModule.createBridge = (options) => createBridge((bridgeOptionsA = options))
   const harnessA = await bootHarness(createHarness({ userData: userDataA, appRoot: emptyAppRoot }))
+  bridgeModule.createBridge = createBridge
   const callA = makeCaller(harnessA)
   const stateA = harnessA.state
 
@@ -953,6 +960,49 @@ async function main() {
     const leftovers = listFilesRecursive(ws).filter((file) => file.endsWith('.tmp'))
     assert.deepEqual(leftovers, [])
     return '嵌套目录 OK'
+  })
+
+  await check('写到一半应用没了留下的临时文件：打开笔记本时清掉；用户的文件、笔记本外面的不动', async () => {
+    const pid = spawnSync(process.execPath, ['-e', '']).pid
+    const yesterday = Date.now() - 24 * 60 * 60 * 1000
+    const name = `.note.md.${pid.toString(36)}${yesterday.toString(36)}abc123.tmp`
+    const place = (dir, file) => {
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(path.join(dir, file), 'x', 'utf8')
+      fs.utimesSync(path.join(dir, file), new Date(yesterday), new Date(yesterday))
+      return path.join(dir, file)
+    }
+    const abandoned = [place(ws, name), place(path.join(ws, '.opennote', 'history', 'note.md'), name)]
+    const kept = [place(ws, '.草稿.tmp'), place(path.join(base, 'outside-temps'), name)]
+    try {
+      fs.symlinkSync(path.join(base, 'outside-temps'), path.join(ws, 'linked-temps'), 'junction')
+    } catch {
+      /* 本机不能创建符号链接：其余照查 */
+    }
+    assert.equal(await callA('opennote:fs:watchWorkspace', ws), true)
+    try {
+      const deadline = Date.now() + 5000
+      while (Date.now() < deadline && abandoned.some((file) => fs.existsSync(file))) await delay(25)
+      assert.deepEqual(abandoned.filter((file) => fs.existsSync(file)), [], '留下的应清掉')
+      assert.deepEqual(kept.filter((file) => !fs.existsSync(file)), [], '这些不该动')
+    } finally {
+      await callA('opennote:fs:unwatchWorkspace', ws)
+      fs.rmSync(path.join(ws, 'linked-temps'), { force: true })
+      for (const file of kept) fs.rmSync(file, { force: true })
+    }
+    return '只清了留下的'
+  })
+  await check('桥交来的收件箱状态写得进当前笔记本', async () => {
+    await callA('opennote:fs:watchWorkspace', ws)
+    try {
+      await bridgeOptionsA.onInboxStateWrite('entry-1', '{"status":"pending"}')
+      const file = path.join(ws, '.opennote', 'inbox', 'entry-1', 'state.json')
+      assert.equal(fs.readFileSync(file, 'utf8'), '{"status":"pending"}')
+    } finally {
+      await callA('opennote:fs:unwatchWorkspace', ws)
+      fs.rmSync(path.join(ws, '.opennote'), { recursive: true, force: true })
+    }
+    return '已写入'
   })
 
   section('D06 删除空目录回退 rmdir')

@@ -37,6 +37,7 @@ const { DEEPLINK_CHANNEL, PROTOCOL, deeplinkMessage, findDeeplinkInArgv, parseOp
 // 远程配图在界面里加载不了；扩展侧 host_permissions 又只有 127.0.0.1 的十条。
 // 主进程没有这两道限制 —— 「图片一起保存」真正落地就靠这一层。纯函数，可单测。
 const { downloadImages: downloadImagesInMain } = require('./fetch-images.cjs')
+const { claimTempPath, removeAbandonedTemps } = require('./temp-files.cjs')
 const { createSyncProxy, composeUrl, normalizeBaseUrl, assertSafeRelPath, fetchWithIdleTimeout } = require('./sync.cjs')
 
 /** 图片下载通道（preload 用同一个常量）。 */
@@ -503,7 +504,8 @@ async function ensureParentDir(target) {
 
 /**
  * D21：先写同目录临时文件再 rename 覆盖目标（同目录保证同卷，不会 EXDEV），
- * 进程被杀/断电最多丢掉这一次写入，不会留下半截正文；失败时清理临时文件。
+ * 进程被杀/断电最多丢掉这一次写入，不会留下半截正文；失败时清理临时文件，
+ * 被杀时留下的由 `removeAbandonedTemps` 在下次打开笔记本时清（见 watchWorkspace）。
  * 目标是符号链接时先解析到真实文件，保持「写链接 = 写它指向的文件」的语义。
  */
 async function writeFileAtomic(target, data) {
@@ -513,12 +515,7 @@ async function writeFileAtomic(target, data) {
   } catch (error) {
     if (!isMissingPathError(error)) throw error
   }
-  const temporary = path.join(
-    path.dirname(destination),
-    `.${path.basename(destination)}.${process.pid.toString(36)}${Date.now().toString(36)}${Math.random()
-      .toString(36)
-      .slice(2, 8)}.tmp`,
-  )
+  const { path: temporary, release } = claimTempPath(destination)
   // 登记自写路径（目标 + 临时文件）：watcher 命中即丢，应用自己的写盘不再触发整库刷新。
   // currentWorkspaceRoot 由 watchWorkspace 设置；尚未打开工作区时无所谓（没有 watcher）。
   if (currentWorkspaceRoot) {
@@ -535,6 +532,8 @@ async function writeFileAtomic(target, data) {
       /* 清理失败不影响原始错误 */
     }
     throw error
+  } finally {
+    release()
   }
 }
 
@@ -935,6 +934,7 @@ function registerFsWatchHandlers() {
       // 渲染层打开笔记本时必调 watchWorkspace —— 这是主进程辨认「当前工作区」的信号，
       // 收件箱状态写入（唯一允许主进程写的文件）要用它定位绝对路径。
       currentWorkspaceRoot = safeRoot
+      void removeAbandonedTemps(safeRoot).catch((error) => console.warn('[opennote] 清理上次没写完的临时文件失败', error))
       if (workspaceWatchers.has(identity)) return true
 
       // 状态先入表再开 watcher：否则首批事件可能撞上「表还没登记」而丢通知。
@@ -1918,7 +1918,7 @@ async function writeInboxStateAtomic(root, entryId, stateJson) {
   // 只接受 JSON 文本，避免把任意字节写进工作区。
   JSON.parse(stateJson)
   const relPath = `.opennote/${INBOX_DIR_NAME}/${entryId}/state.json`
-  const target = await safePath(safeRoot, relPath, 'target')
+  const { target } = await safePath(safeRoot, relPath, 'write')
   await ensureParentDir(target)
   inboxSelfWriteUntil = Date.now() + INBOX_SELF_WRITE_MUTE_MS
   await writeFileAtomic(target, stateJson)
