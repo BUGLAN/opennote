@@ -170,6 +170,7 @@ macOS 用 ⌘，其他平台用 Ctrl。
 | 无序 / 有序 / 任务列表 | `Ctrl/⌘ + Shift + 8` / `7` / `9` |
 | 引用 / 代码块 | `Ctrl/⌘ + Shift + Q` / `C` |
 | 表格 / 公式块 / 图表 | `Ctrl/⌘ + Shift + T` / `M` / `G` |
+| 表格里：下一格 / 上一格 | `Tab` / `Shift + Tab`（最后一格按 `Tab` 新增一行；增删行列在命令面板里） |
 | 折叠侧栏 / 大纲 | `Ctrl/⌘ + \` / `Ctrl/⌘ + Shift + O`（别名 `Alt + O`） |
 | 切换亮/暗 | `Ctrl/⌘ + Alt + T`（别名 `Alt + T`） |
 | 打字机模式 / 专注模式 | `Ctrl/⌘ + Shift + Y` / `D`（别名 `Alt + Y` / `Alt + D`） |

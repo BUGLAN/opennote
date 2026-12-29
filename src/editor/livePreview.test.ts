@@ -420,6 +420,19 @@ describe("表格：就地编辑态（样式不消失）", () => {
     expect(keysContaining(keys, "md-tcell")).toHaveLength(4);
   });
 
+  it("整行都是空格子时每格各是各的：标记互不相等，且留一个空格不藏", () => {
+    const row = "|  |  |";
+    const state = stateFor(`${table}\n${row}\n`, { anchor: table.length + 3 });
+    const from = table.length + 1;
+    const keys = currentKeys(state).filter((key) => Number.parseInt(key) >= from);
+    const cells = keysContaining(keys, "md-tcell");
+    expect(cells).toHaveLength(2);
+    expect(new Set(cells.map((key) => key.slice(key.indexOf("|")))).size).toBe(2);
+    const hidden = keysContaining(keys, "md-tskip").map((key) => key.split("|")[0].split("-").map((at) => Number(at) - from));
+    const visible = Array.from(row, (_, at) => at).filter((at) => !hidden.some(([start, end]) => at >= start && at < end));
+    expect(visible).toEqual([2, 5]);
+  });
+
   it("量过列宽就照抄（px）；没量过先按内容给 fr 权重", () => {
     const unmeasured = keysContaining(currentKeys(stateFor(doc, { anchor: 3 })), "md-thead");
     expect(unmeasured[0]).toContain("grid-template-columns:4fr 4fr");

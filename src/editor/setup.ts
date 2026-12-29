@@ -11,6 +11,7 @@ import { EditorState, Compartment, Prec, type Extension } from "@codemirror/stat
 import { EditorView, keymap, drawSelection, dropCursor, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { blockPad } from "./blockPad";
 import { caretAlignment } from "./caret";
+import { nextTableCell, previousTableCell } from "./tableEdit";
 import { markdownCommands, newTableRow, setHeading, toggleLinePrefix } from "./commands";
 import { slashCompletion, tagCompletion, wikiCompletion } from "./completion";
 import { createFindPanel } from "./findPanel";
@@ -208,6 +209,7 @@ export function buildEditorExtensions(hooks: EditorHooks): Extension[] {
       ...searchKeymap,
       ...historyKeymap,
       ...completionKeymap,
+      { key: "Tab", run: nextTableCell, shift: previousTableCell },
       indentWithTab,
       ...defaultKeymap,
     ]),

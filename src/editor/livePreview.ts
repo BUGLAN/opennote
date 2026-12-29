@@ -30,6 +30,7 @@ import {
   lastTableWidths,
   parseTableAlignments,
   splitTableRow,
+  tableCellText,
   tableMetricKey,
   tableSource,
   tableWidthsFor,
@@ -423,7 +424,8 @@ function decorate(
           // 内边距按**实测的内容盒宽度**反算：内容宽度必须和渲染态逐像素相同，
           // 否则窄列里就是「这边两行、那边三行」——文字整块上下错位。
           const col = measured && measured.length === columns ? measured[i] : null;
-          const attrs = col ? { style: cellStyle(i, tracks[i]) } : undefined;
+          // 列号让相邻两格的标记不相等：全空的两格首尾相接，CodeMirror 会把相等的标记并成一个元素。
+          const attrs: Record<string, string> = { "data-col": String(i), ...(col ? { style: cellStyle(i, tracks[i]) } : {}) };
           if (i > 0 || start === line.from) mark(start + segment.from, start + segment.to, `md-tcell${alignCls}`, attrs);
           else markWithPrefix(line.from, start + segment.to, `md-tcell${alignCls}`, attrs);
         } else {
@@ -451,10 +453,16 @@ function decorate(
       //
       // 连竖线**后面那串空格**一起藏：空格若留在单元格开头，会占掉 4px 宽，
       // 长内容就会「渲染态两行、编辑态三行」，整块高度对不上（实测差 26px）。
+      //
+      // 空格子留一个空格不藏：全藏起来的话字号是 0，光标停在里面也没有高度，看不见。
       for (const pipe of pipes) {
         let end = pipe + 1;
         while (end < text.length && (text[end] === " " || text[end] === "\t")) end += 1;
-        mark(start + pipe, start + end, "md-tskip");
+        if (text[end] === "|" && end > pipe + 1) {
+          const shown = tableCellText(text, { from: pipe + 1, to: end }).from;
+          mark(start + pipe, start + shown, "md-tskip");
+          if (shown + 1 < end) mark(start + shown + 1, start + end, "md-tskip");
+        } else mark(start + pipe, start + end, "md-tskip");
       }
       // 单元格**末尾的空白**也要藏：它会参与断行计算 —— 51px 的窄列里，
       // 「列一」+ 一个空格刚好放不下，渲染态一行、编辑态两行（整行高 26px）。
@@ -463,7 +471,7 @@ function decorate(
         if (end > segment.from && text[end - 1] === "|") end -= 1;
         let blank = end;
         while (blank > segment.from && (text[blank - 1] === " " || text[blank - 1] === "\t")) blank -= 1;
-        if (blank < end) mark(start + blank, start + end, "md-tskip");
+        if (blank < end && text[blank - 1] !== "|") mark(start + blank, start + end, "md-tskip");
       }
     }
     // 分隔行：整行隐藏，只留 1px 高的一行，由 CSS 画成表头与正文之间的那道线

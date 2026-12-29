@@ -4,6 +4,7 @@ import type { IconName } from "../components/Icons";
 import type { CanvasViewApi } from "../canvas/controller";
 import { THEMES, type Id, type ThemeId } from "../data/types";
 import { markdownCommands, setHeading, toggleLinePrefix } from "../editor/commands";
+import { canEditTable, editTable, type TableEdit } from "../editor/tableEdit";
 import { isApple } from "./utils";
 
 export interface CommandContext {
@@ -71,6 +72,7 @@ export type CommandGroup =
   | "视图"
   | "编辑"
   | "格式"
+  | "表格"
   | "数据"
   | "外观"
   | "帮助";
@@ -92,6 +94,15 @@ export interface AppCommand {
 export function accel(key: string): string {
   return `${isApple() ? "⌘" : "Ctrl"} + ${key}`;
 }
+
+const TABLE_EDITS: [TableEdit, string, IconName][] = [
+  ["rowAbove", "表格：在上方插入行", "plus"],
+  ["rowBelow", "表格：在下方插入行", "plus"],
+  ["columnLeft", "表格：在左侧插入列", "plus"],
+  ["columnRight", "表格：在右侧插入列", "plus"],
+  ["deleteRow", "表格：删除行", "trash"],
+  ["deleteColumn", "表格：删除列", "trash"],
+];
 
 export function buildAppCommands(ctx: CommandContext): AppCommand[] {
   const editorCommand = (
@@ -399,6 +410,13 @@ export function buildAppCommands(ctx: CommandContext): AppCommand[] {
     editorCommand("hr", "分割线", "edit", "", markdownCommands.hr),
     editorCommand("wiki-link", "笔记链接", "link", "", markdownCommands.wikiLink),
     editorCommand("clear-format", "清除格式", "edit", "", markdownCommands.clearFormatting),
+    ...TABLE_EDITS.map(([edit, label, icon]): AppCommand => ({
+      ...editorCommand(`table-${edit}`, label, icon, "", editTable(edit), "表格"),
+      enabled: () => {
+        const view = ctx.view();
+        return view !== null && canEditTable(view.state, edit);
+      },
+    })),
     {
       id: "copy-markdown",
       label: "复制为 Markdown",

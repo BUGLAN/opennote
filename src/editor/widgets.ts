@@ -11,7 +11,7 @@ import { caretRectBeside, createCaretStrut } from "./caret";
 import type { PrefixPart } from "./listPrefix";
 import { mathHtmlSync, renderMath } from "./math";
 import { mermaidHtmlSync, renderMermaid } from "./mermaid";
-import { rememberTableWidths, splitTableRow, tableMetricKey, tableRows, type TableColumn } from "./tableMetrics";
+import { rememberTableWidths, splitTableRow, tableCellText, tableMetricKey, tableRows, type TableColumn } from "./tableMetrics";
 
 /* ------------------------------------------------------- block height report */
 
@@ -538,9 +538,7 @@ function tableCellAnchor(
   const { cells } = splitTableRow(line);
   const segment = cells[cell.cellIndex] ?? cells[cells.length - 1];
   if (!segment) return null;
-  const raw = line.slice(segment.from, segment.to);
-  const lead = raw.length - raw.trimStart().length;
-  return source.from + segment.from + lead;
+  return source.from + tableCellText(line, segment).from;
 }
 
 

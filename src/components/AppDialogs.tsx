@@ -886,6 +886,7 @@ const SHORTCUTS: [string, string][] = [
   ["无序 / 有序 / 任务列表", "Ctrl/⌘ + Shift + 8 / 7 / 9"],
   ["引用 / 代码块", "Ctrl/⌘ + Shift + Q / C"],
   ["表格 / 公式块 / 图表", "Ctrl/⌘ + Shift + T / M / G"],
+  ["表格里：下一格 / 上一格", "Tab / Shift + Tab"],
   ["折叠侧栏 / 大纲", "Ctrl/⌘ + \\ / Shift + O"],
   ["切换亮 / 暗", "Ctrl/⌘ + Alt + T"],
   ["打字机 / 专注模式", "Ctrl/⌘ + Shift + Y / D"],

@@ -134,19 +134,17 @@ export function splitTableRow(text: string): TableRowSplit {
     }
     if (text[i] === "|") pipes.push(i);
   }
-  const bounds = [-1, ...pipes, text.length];
+  // 收尾的竖线后面只剩空白：那点空白不是一格，竖线也不再开一格。
+  const closed = pipes.length > 0 && text.slice(pipes[pipes.length - 1] + 1).trim() === "";
+  const bounds = [-1, ...pipes, ...(closed ? [] : [text.length])];
   const cells: TableCellRange[] = [];
   for (let i = 0; i < bounds.length - 1; i += 1) {
     const left = bounds[i];
     const right = bounds[i + 1];
     const from = left + 1;
     const to = right;
-    if (to < from) continue;
-    if (to === from) {
-      // 零宽段只在「两个竖线之间」才算一个空单元格；
-      // 行首 `|` 之前、行尾 `|` 之后都没有格子。
-      if (left === -1 || right === text.length) continue;
-    }
+    // 行首 `|` 之前没有格子；两个竖线之间即使零宽也算一个空单元格。
+    if (left === -1 && pipes.length > 0 && text.slice(from, to).trim() === "") continue;
     cells.push({ from, to });
   }
   // 行首那个竖线之前如果只有空白（表格行被缩进了），那点空白不是一格 ——
@@ -156,14 +154,20 @@ export function splitTableRow(text: string): TableRowSplit {
     from: start,
     to: starts[i + 1] ?? text.length,
   }));
-  // 行尾「只剩一根竖线」的那一段并进前一格：那是收尾的竖线，不是新的一格。
-  while (segments.length > 1) {
-    const last = segments[segments.length - 1];
-    if (text.slice(last.from, last.to).replace(/\|/g, "").trim().length > 0) break;
-    segments[segments.length - 2].to = last.to;
+  // 收尾的竖线并进前一格。只并这一段：再往前的空段是真的空格子。
+  if (closed && segments.length > 1) {
+    segments[segments.length - 2].to = text.length;
     segments.pop();
   }
   return { pipes, cells, segments };
+}
+
+/** 单元格里的文字范围；空格子是第一个空格之后那一点，写进去就是 `| 字 |`。 */
+export function tableCellText(row: string, { from, to }: TableCellRange): TableCellRange {
+  const raw = row.slice(from, to);
+  const text = raw.trim();
+  const start = from + (text ? raw.indexOf(text) : raw.length > 1 ? 1 : 0);
+  return { from: start, to: start + text.length };
 }
 
 /** 分隔行（`| --- | :---: |`）→ 每列的对齐方式。 */
