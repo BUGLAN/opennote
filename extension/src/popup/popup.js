@@ -64,6 +64,8 @@ let titleTouched = false;
 let busy = false;
 let busyLabel = "正在剪藏…";
 let settingsOpen = false;
+/** 点过「重新粘贴令牌」、还没连上：露出输入框，但旧令牌仍然有效。 */
+let repasting = false;
 let notice = "";
 let noticeTimer = null;
 let closeTimer = null;
@@ -680,21 +682,23 @@ function actionButton(action, { iconOnly = false } = {}) {
  * 随时可复制」的承诺冲突）去换一个本该由渲染层解决的显示问题。
  */
 function tokenInputBlock(force = false) {
-  tokenRow.hidden = false;
   const state = snapshot && snapshot.settings ? snapshot.settings : {};
-  const hasToken = Boolean(state.hasToken);
+  const hasToken = Boolean(state.hasToken) && !repasting;
   const needInput = force || !hasToken;
+  // 每次重绘都会走到这里：只有刚露出来的那一次才清错误句、抢焦点
+  const appearing = tokenRow.hidden || tokenInputRow.hidden === needInput;
+  tokenRow.hidden = false;
   tokenSaved.hidden = needInput;
   tokenInputRow.hidden = !needInput;
   tokenHint.hidden = !needInput;
   tokenMain.hidden = !needInput;
-  tokenError.hidden = true;
+  if (appearing) tokenError.hidden = true;
   if (!needInput) {
     // C58 / UI-04 S6 的只读写法：`opn_••••••••••••1234`（明文不留在界面上）。
     // M2：尾 4 位由后台从**已保存的令牌**推导（settings.tokenTail），这里不再有 `????` 假尾号。
     tokenCode.textContent = maskTokenTail(state.tokenTail);
     tokenNext.textContent = "换一个令牌：在 Opennote 里重新生成，然后回来粘贴。";
-  } else {
+  } else if (appearing) {
     setTimeout(() => tokenInput.focus(), 0);
   }
   /*
@@ -705,6 +709,25 @@ function tokenInputBlock(force = false) {
    * 「这张卡片是不是空的」恒为假（插件设置因此一直挂着一张只有边框、写着假错误句的卡片）。
    */
   return document.createDocumentFragment();
+}
+
+/**
+ * 令牌块是常驻元素（`render()` 只换 `#region`），所以每次重绘都要在这里定它的去留：
+ * 只露不收的话，连接成功后它还会接着说「还没有配置访问令牌」。
+ */
+function syncTokenRow(plan) {
+  // 插件设置开着，或这一屏的错误块就是令牌块：`blockNode()` 已经摆好
+  if (settingsOpen || (plan.block && plan.tokenInput)) return;
+  const settings = snapshot && snapshot.settings;
+  const auth = planForState((snapshot && snapshot.stateId) || STATE.CHECKING);
+  const needed = auth.tokenInput || Boolean(settings && !settings.hasToken);
+  if (!needed || plan.skeleton || plan.loadFailed) {
+    tokenRow.hidden = true;
+    return;
+  }
+  // 正文区在说别的事（接口没开、读不到页面…），但没有可用的令牌这件事还在
+  tokenMain.textContent = auth.tokenInput ? auth.block.message : TOKEN_MAIN_DEFAULT;
+  tokenInputBlock(true);
 }
 
 function blockNode(block, plan) {
@@ -733,7 +756,7 @@ function blockNode(block, plan) {
   // `kind: "token"`（㉞）：这个错误块的下一步动作只有一个 —— 粘贴长期令牌。
   // `true` = 这次错误就是「令牌不对」，**即使本地还存着旧令牌也要露出输入框**（否则用户没法重粘）。
   if (plan && plan.tokenInput) box.appendChild(tokenInputBlock(true));
-  if (settingsOpen || (plan && plan.settingsOnly)) box.appendChild(tokenInputBlock());
+  else if (settingsOpen || (plan && plan.settingsOnly)) box.appendChild(tokenInputBlock());
 
   const acts = el("div", "acts");
   for (const action of (plan && plan.actions) || []) acts.appendChild(actionButton(action));
@@ -899,7 +922,7 @@ function render(planInput) {
   else if (plan.ok) region.appendChild(okNode(plan.ok));
   else if (plan.block) region.appendChild(blockNode(plan.block, plan));
   else region.appendChild(previewNode());
-
+  syncTokenRow(plan);
 
   const actionsInFoot = Boolean(plan.empty || plan.ok || !plan.primary);
   footActs.replaceChildren();
@@ -1356,8 +1379,10 @@ function applyReply(reply) {
  * 芯片保持 CHECKING 的原文（我们不谎报连接状态：此刻并不知道桥是好是坏）；
  * 契约里没有「读取超时」这个状态，加新状态要走 03 —— 所以这里只把**正文区**变成可执行的出口。
  */
-function renderUnreadableBody(reason) {
+function renderUnreadableBody(reason, { loadFailed = false } = {}) {
   const plan = planForState(STATE.CHECKING);
+  // 后台整个没回话：手上的快照是旧的，不拿它去说「还没有配置访问令牌」
+  plan.loadFailed = loadFailed;
   plan.skeleton = false;
   plan.preview = false;
   plan.rows = false;
@@ -1405,6 +1430,9 @@ function renderBlockReply(reply) {
   }
   const plan = planForState(stateId, { code });
   if (plan.block && explicit) plan.block.message = explicit;
+  // 令牌在弹窗开着的时候失效：记进快照，否则下一次重绘又回到「已连接」，把输入框收走
+  const wasUsable = snapshot && (snapshot.stateId === STATE.CONNECTED || snapshot.stateId === STATE.NO_WORKSPACE);
+  if (plan.tokenInput && wasUsable) snapshot.stateId = stateId;
   render(plan);
 }
 
@@ -1438,8 +1466,9 @@ async function connectToken(token, fromStart) {
   const reply = response && response.reply;
   if (reply && reply.ok) {
     settingsOpen = false;
+    repasting = false;
     tokenInput.value = "";
-    await load(true);
+    if (!(await load(true))) return; // 「没能读到页面 + 重试」已经在屏上，不拿旧快照盖掉它
     // 探测本身失败（超时/抛错）不影响「令牌已保存」，但必须如实说出来：否则用户以为连上了。
     if (reply.probeFailed === "timeout") notify("令牌已保存。本地接口这次没在时限内回话，稍后会自动重试。");
     else if (reply.probeFailed) notify("令牌已保存。本地接口这次没能探测成功，稍后会自动重试。");
@@ -1497,6 +1526,7 @@ async function runAction(id, action) {
       break;
     case "settings":
       settingsOpen = !settingsOpen;
+      repasting = false;
       render(settingsOpen ? settingsPlan() : currentPlan());
       break;
     case "open-note":
@@ -1541,7 +1571,7 @@ function bindEvents() {
   tokenSave.addEventListener("click", () => void connectToken(tokenInput.value, false));
   // C58：已保存状态下给「重新粘贴令牌」，点了就把输入框放回来（旧令牌在新令牌写入前保持有效）
   tokenRepaste.addEventListener("click", () => {
-    if (snapshot && snapshot.settings) snapshot.settings.hasToken = false;
+    repasting = true;
     tokenInputBlock();
     tokenInput.focus();
   });
@@ -1611,6 +1641,7 @@ function bindEvents() {
 
 /* ─────────────────────────── 启动 ─────────────────────────── */
 
+/** @returns {Promise<boolean>} 后台有没有给出新的快照 */
 async function load(force = false) {
   render(planForState(STATE.CHECKING));
   const response = await send({ type: force ? "opennote:retry" : "opennote:load" });
@@ -1618,8 +1649,8 @@ async function load(force = false) {
     // 出口：后台没回、回了失败、或**超时**（`timedOut`）—— 都进同一个可重试的错误态，
     // 绝不留在「正在读取页面…」（用户实测的卡死）。
     renderBlockReply({ status: "error", code: "IMP-4014", label: userMessage("IMP-4014") });
-    renderUnreadableBody(null);
-    return;
+    renderUnreadableBody(null, { loadFailed: true });
+    return false;
   }
   snapshot = response;
   // ③ 图片开关以**上次的选择**初始化（storage 里的记忆）；storage 没有时保持首装默认（关）。
@@ -1630,11 +1661,9 @@ async function load(force = false) {
   const picked = response.pickedElement;
   mode = picked && picked.tagName ? "element" : "page";
   if (!titleTouched) titleValue = "";
-  if (response.stateId === STATE.NEEDS_PAIRING || response.stateId === STATE.TOKEN_INVALID || !(response.settings && response.settings.hasToken)) {
-    tokenRow.hidden = false;
-  }
   render(currentPlan());
   void refreshPreview();
+  return true;
 }
 
 document.documentElement.setAttribute(

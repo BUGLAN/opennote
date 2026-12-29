@@ -35,6 +35,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { BRIDGE_PORTS } from "../src/lib/bridge.js";
+import { userMessage } from "../src/lib/errors.js";
 import { findChrome, launchIsolatedChrome } from "./isolated-chrome.mjs";
 import { startMockBridge } from "./mock-bridge.mjs";
 
@@ -47,6 +48,7 @@ const EXTERNAL_URL = process.env.OPENNOTE_PICK_URL || "";
 // 正文预览要连着本地接口才有。脚本自己起一座假桥：扩展眼里它在 8795，本机真的监听在那儿的程序碰不到
 const MOCK_BRIDGE_PORT = 8795;
 const MOCK_TOKEN = `opn_${"P".repeat(43)}`;
+const WRONG_TOKEN = `opn_${"W".repeat(43)}`;
 const TARGET_URL = EXTERNAL_URL || `http://127.0.0.1:${DEMO_PORT}/demo`;
 
 const DEMO_HTML = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>元素选择真机 demo</title></head>
@@ -353,6 +355,24 @@ async function main() {
     observe(pickLabel === "选择当前元素", "popup 的 L2 入口逐字 = 选择当前元素（M1）", pickLabel);
     if (pickLabel !== "选择当前元素") return;
 
+    // 令牌块此刻在屏上说什么；没有画出来（offsetParent 为空）就是 null
+    const tokenBlock = () => evaluate(popup, `(() => {
+      if (!document.getElementById("tokenRow").offsetParent) return null;
+      const seen = (id) => { const n = document.getElementById(id); return n.offsetParent ? n.textContent.trim() || true : null; };
+      return { main: seen("tokenMain"), input: Boolean(seen("tokenInput")), saved: seen("tokenCode") };
+    })()`);
+    const asksToken = async (code) => {
+      const block = await tokenBlock();
+      return Boolean(block && block.input && block.main === userMessage(code));
+    };
+    const pasteToken = (token) => evaluate(popup, `(() => { document.getElementById("tokenInput").value = ${JSON.stringify(token)}; document.getElementById("tokenSave").click(); })()`);
+    const inState = (state) => waitFor(() => evaluate(popup, `document.getElementById("clip").dataset.state === ${JSON.stringify(state)}`), 15000);
+
+    observe(await asksToken("IMP-2001"), "没配过令牌：令牌块写着「还没有配置访问令牌」，有输入框");
+    await pasteToken(WRONG_TOKEN);
+    await inState("token-invalid");
+    observe(await asksToken("IMP-2002"), "令牌错误：令牌块还在，写着「令牌不正确」，有输入框", JSON.stringify(await tokenBlock()));
+
     // 顺带把「粘贴令牌」这条真机链路也走一遍（此前是 UNVERIFIED）：填 → 连接 → 打开「插件设置」看回显
     // 注意：**赋值与点击必须在同一次 evaluate 里**（中间任何一次渲染都可能把输入框清掉，
     // 那样点下去读到的就是空串 —— 这是合成事件与真人输入的差异，不是产品流程的问题）。
@@ -381,6 +401,8 @@ async function main() {
     console.log(`     差异探针（合成点击）：${JSON.stringify(probe)}`);
     const connected = await waitFor(() => evaluate(popup, `document.getElementById("clip").dataset.state === "connected"`), 15000);
     observe(Boolean(connected), "粘贴令牌 → 连接 → popup 进入已连接态");
+    const afterConnect = await tokenBlock();
+    observe(afterConnect === null, "连接成功后令牌块立刻消失（不用关掉重开）", JSON.stringify(afterConnect));
     await capture(popup, "popup-03-connected");
     // 尾 4 位只在「插件设置」里回显：打开看一眼，看完关上
     const toggleSettings = () => evaluate(popup, `document.querySelector("#menu [data-action='settings']").click()`);
@@ -411,6 +433,19 @@ async function main() {
     }
     observe(Boolean(saved) && saved.endsWith(MOCK_TOKEN.slice(-4)), "「插件设置」只读回显令牌尾 4 位", saved);
     await toggleSettings();
+    const afterSettings = await tokenBlock();
+    observe(afterSettings === null, "关上「插件设置」后令牌块跟着收起", JSON.stringify(afterSettings));
+
+    // 令牌在弹窗开着的时候被吊销：剪藏被拒，令牌块必须回来；换上有效令牌后再次消失
+    mock.state.token = WRONG_TOKEN;
+    await waitFor(() => evaluate(popup, `(() => { const b = document.getElementById("primary"); if (b.hidden || b.disabled) return false; b.click(); return true; })()`), 10000);
+    await inState("token-invalid");
+    observe(await asksToken("IMP-2002"), "令牌被吊销：剪藏被拒后令牌块回来，有输入框", JSON.stringify(await tokenBlock()));
+    await capture(popup, "popup-04-revoked");
+    mock.state.token = MOCK_TOKEN;
+    await pasteToken(MOCK_TOKEN);
+    await inState("connected");
+    observe((await tokenBlock()) === null, "换上有效令牌后令牌块再次消失");
 
     // M1（task-24）按钮①：`整页提取` 必须真的能拿到正文（不是死按钮）
     const pagePhrase = await evaluate(page, `(() => { const el = document.querySelector("h1, h2, article p, p"); return el ? el.textContent.trim().slice(0, 8) : ""; })()`).catch(() => "");
@@ -517,6 +552,10 @@ async function main() {
       const pageUrl = ((await httpJson("/json/list")).find((t) => t.type === "page" && t.url.startsWith("http")) || {}).url || "";
       console.log(`     探针 · picked 还在？ ${Boolean(entryNow)}；entry.url=${entryNow && entryNow.url}；页面 url=${pageUrl}；相等？ ${Boolean(entryNow && entryNow.url === pageUrl)}`);
       const fresh = await waitFor(() => readRegion().then((r) => (r && r.mode ? r : null)), 20000).catch(() => null);
+      // 等到已连接再看：读取途中令牌块本来就收着，那时看不算数
+      const reconnected = await inState("connected");
+      const reopened = await tokenBlock();
+      observe(Boolean(popupTarget2 && reconnected) && reopened === null, "关掉重开后令牌块仍然不在", JSON.stringify(reopened));
       console.log(`     探针 · 重新加载 popup 后：data-mode=${fresh && fresh.mode} 预览长度=${fresh && fresh.len} 头 30 字=${JSON.stringify(fresh && fresh.text.slice(0, 30))}`);
       console.log(`     探针 · 特征串 ${JSON.stringify(needle)} 出现在预览里？ ${fresh ? Boolean(needle && fresh.text.includes(needle)) : "UNKNOWN（读不到 popup）"}`);
       // 15s 探针：摘要是"稍后才填上"还是"永远不填"？这决定 ② 是瞬时态还是掩盖根因。

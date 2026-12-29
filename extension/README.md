@@ -28,7 +28,7 @@
 | `node verify.mjs` | 静态验收 **V1–V21**：清单/权限/引用完整性/**产物正面清单（V2b：逐个列出该在的与必须不在的）**/零远程主机/零 eval+内联处理器/tokens 逐字同源/0 新令牌/逐字文案/契约硬约束/无 emoji/极简形态（两按钮 + 无死元素 + 来源允许空值）/反引号禁用/元素选择纪律/去配对+令牌格式/四因分离/令牌回显/**产物一致性**/**V17A：A 接通 + ⑤ 选中态 + ③ 图片开关**/**V17B：网页版通道按钮**/**V21：页面内桥协议两处一致** | `✓ 21 组验收全部通过（V1–V21）`（退出码 0） |
 | `node tools/run-tests.mjs` | **跑测试的唯一入口**：单测（信封、状态、队列、桥（真 HTTP）、自包含性、判定链、四因分离、极简形态、令牌回显、产物守卫、**A 接通/资产形状/图片降级（真回环）**、**页面内桥（候选判定/字节上限/注入脚本自包含）**）；失败自动落 `.test-failure.log` | `通过：158 条（node --test 退出码 0）` |
 | `node tools/dist-race-probe.mjs --seconds 25 --builds 40` | **诊断工具**（不是门禁，永远 exit 0）：量化「构建进行中读产物」的窗口有多大 | 半写窗口命中的采样数（见 §1.1） |
-| `node tools/cdp-pick-check.mjs` | 真机：真 Chrome + 真扩展 + 两个按钮 + ㉝ 全链（**诊断工具，不是门禁**） | `元素选择真机验证：全部 PASS` |
+| `node tools/cdp-pick-check.mjs` | 真机：真 Chrome + 真扩展 + 两个按钮 + 令牌块的去留（没配 / 错误 / 连上 / 吊销 / 重开）+ ㉝ 全链（**诊断工具，不是门禁**） | `元素选择真机验证：全部 PASS` |
 | `node tools/mutation-stage-assets.mjs` | **反向验证**（7 个：资产形状退回 `{url,alt}`、`CLIP_WEB_READY` 退回 false、openUrl 自己拼、stage 退回旧 clip.html、图片开关默认改成开、产物清单多一个/少一个）：每个变异先打印**命中处数 + 前后 sha256**，没落地就 `NO_EFFECT` + `exit 2` | 7/7 命中期望文案后 `verify exit=0` / tests 0 fail |
 | `pwsh -File tools/mutation-check.ps1` | 8 个变异**必须变红**且命中期望文案（历史那一套，变异点不同） | 8/8 命中后 `verify exit=0`、tests 0 fail |
 | `node tools/real-bridge-stage-probe.mjs` | **诊断工具**（不是门禁，永远 exit 0）：起**真桥**（`electron/bridge.cjs`，不需要 Electron）复跑 `/v1/clip/stage` 的三种资产形状 | 三种输入各自的 HTTP 状态 + 错误码 |

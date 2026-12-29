@@ -341,7 +341,8 @@ export function startMockBridge(options = {}) {
         send(401, errorBody("IMP-2001", "missing token", "这个客户端还没有配对。请在 Opennote 的「导入与接口」里点「配对新客户端」，输入显示的 6 位配对码。"));
         return;
       }
-      if (presented !== token) {
+      // 读 state：检查脚本可以中途换掉它，模拟「令牌被吊销」
+      if (presented !== state.token) {
         // 02 §10 S-06：401 响应体不得含 "opn_"
         send(401, errorBody("IMP-2002", "token mismatch", "访问令牌不正确或已失效。重新生成令牌后，请在客户端里更新。"));
         return;
