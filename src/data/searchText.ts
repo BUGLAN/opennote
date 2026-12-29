@@ -10,7 +10,7 @@
 import { canvasPlainText } from "../canvas/search";
 // HTML 页面的纯文本：只取文字，不让内联的 base64 / 脚本污染检索。
 import { htmlPlainText } from "../html/bundle";
-import { stripMarkdown } from "../lib/utils";
+import { splitFrontMatter, stripMarkdown } from "../lib/utils";
 import { noteKind, type Note } from "./types";
 
 const cache = new WeakMap<Note, string>();
@@ -32,6 +32,18 @@ export function searchTextOf(note: Note): string {
   if (cached !== undefined) return cached;
   const text = searchableText(note).toLowerCase();
   cache.set(note, text);
+  return text;
+}
+
+const snippetCache = new WeakMap<Note, string>();
+
+/** 截摘要用的正文：保留大小写、空白压成一格。同样按笔记对象缓存，正文每敲一键都要重出整列摘要。 */
+export function snippetTextOf(note: Note): string {
+  const cached = snippetCache.get(note);
+  if (cached !== undefined) return cached;
+  const source = noteKind(note) === "note" ? stripMarkdown(splitFrontMatter(note.content).body) : searchableText(note);
+  const text = source.replace(/\s+/g, " ").trim();
+  snippetCache.set(note, text);
   return text;
 }
 

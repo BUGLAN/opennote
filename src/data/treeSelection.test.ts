@@ -107,6 +107,13 @@ describe("侧栏文件树：同一时刻只有一行是选中态", () => {
   });
 });
 
+describe("侧栏搜索：平铺结果跟着笔记变", () => {
+  it("笔记变了就重搜，不只看搜索词", () => {
+    expect(sidebar).toContain("<SearchBody query={query} notes={library.notes}");
+    expect(bodyOf(sidebar, "SearchBody")).toMatch(/useMemo\(\(\) => \(trimmed \? searchNotes\(.*\[trimmed, notes\]\)/);
+  });
+});
+
 describe("侧栏布局（2026-11-04 改版）", () => {
   it("树上不再有单独的展开箭头：文件夹 / 标签的图标自己就是开合记号", () => {
     expect(sidebar).not.toContain("tree__caret");

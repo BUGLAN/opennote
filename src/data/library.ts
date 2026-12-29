@@ -29,8 +29,6 @@ import {
   deriveTags,
   isPlaceholderName,
   normalizeEol,
-  splitFrontMatter,
-  stripMarkdown,
 } from "../lib/utils";
 // 附件目录的**唯一产地**（`<目录>/<笔记名>.assets/`）。这里只 import，绝不自己再写一遍
 // 派生规则 —— 剪藏接收端（`src/lib/clip/receive.ts`）用的是同一个函数，两个产地会漂移。
@@ -55,7 +53,7 @@ import { canvasesReferencing as findCanvasRefs, rewriteFileRefs } from "../canva
 import { unsavedEditKeeper, type KeepOutcome } from "../sync/mode";
 import { beginWrite, fileStates, type FileRecord, type FileStamp } from "./fileStates";
 import { listOptionalDirectory, readOptionalText } from "./optionalFiles";
-import { searchTextOf, searchableText, stopWarmingSearchText, warmSearchText } from "./searchText";
+import { searchTextOf, snippetTextOf, stopWarmingSearchText, warmSearchText } from "./searchText";
 import {
   isReadOnlyKind,
   noteKind,
@@ -3521,11 +3519,7 @@ function rankNotes(query: string, limit: number): { note: Note; score: number; p
 export function searchNotes(query: string, options: { limit?: number; sort?: SortKey } = {}): SearchHit[] {
   const { limit = SEARCH_LIMIT, sort = "updated" } = options;
   const buildSnippet = (note: Note, position: number): string => {
-    const text = (
-      noteKind(note) === "note" ? stripMarkdown(splitFrontMatter(note.content).body) : searchableText(note)
-    )
-      .replace(/\s+/g, " ")
-      .trim();
+    const text = snippetTextOf(note);
     if (!text) return "";
     if (position < 0) return text.slice(0, 96);
     const start = Math.max(0, position - 34);

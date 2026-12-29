@@ -441,7 +441,7 @@ export function Sidebar(rawProps: SidebarProps): ReactNode {
                   />
                 )
               ) : (
-                <SearchBody query={query} activeId={activeId} onOpen={props.onOpenNote} showFolders={false} />
+                <SearchBody query={query} notes={library.notes} activeId={activeId} onOpen={props.onOpenNote} showFolders={false} />
               )}
               {tagSearch.query.trim() ? (
                 <SearchTags
@@ -1236,17 +1236,20 @@ function TrashList({ library, onOpen }: { library: LibraryState; onOpen: (id: Id
 
 function SearchBody({
   query,
+  notes,
   activeId,
   onOpen,
 }: {
   query: string;
+  /** `searchNotes()` 自己读 store；这里只用它判断笔记变没变，变了就重搜。 */
+  notes: LibraryState["notes"];
   activeId: Id | null;
   onOpen: (id: Id) => void;
   /** 只在设置里关掉「搜索时显示文件夹」时用：平铺的结果列表（开着时走文件树本体 + 过滤）。 */
   showFolders: false;
 }): ReactNode {
   const trimmed = query.trim();
-  const hits = useMemo(() => (trimmed ? searchNotes(trimmed, { limit: 60 }) : []), [trimmed]);
+  const hits = useMemo(() => (trimmed ? searchNotes(trimmed, { limit: 60 }) : []), [trimmed, notes]);
 
   if (!hits.length) return <p className="tree__empty">没有找到包含「{trimmed}」的笔记。</p>;
   return (

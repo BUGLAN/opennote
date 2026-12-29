@@ -7,7 +7,7 @@ vi.mock("../lib/utils", async (load) => {
   return { ...real, stripMarkdown: (md: string) => (strip(md), real.stripMarkdown(md)) };
 });
 
-import { searchTextOf, stopWarmingSearchText, warmSearchText } from "./searchText";
+import { searchTextOf, snippetTextOf, stopWarmingSearchText, warmSearchText } from "./searchText";
 import type { Note } from "./types";
 
 const note = (id: string, content: string): Note => ({
@@ -70,6 +70,21 @@ describe("searchTextOf", () => {
     const before = note("a.md", "Old");
     expect(searchTextOf(before)).toBe("old");
     expect(searchTextOf({ ...before, content: "New" })).toBe("new");
+  });
+});
+
+describe("snippetTextOf", () => {
+  it("保留大小写、去掉 front matter、空白压成一格", () => {
+    expect(snippetTextOf(note("a.md", "---\ntags: [x]\n---\n# Title\n\n**Bold**  text"))).toBe("Title Bold text");
+  });
+
+  it("只有改过的那篇重新算", () => {
+    const all = notes(60);
+    for (const item of all) snippetTextOf(item);
+    strip.mockClear();
+    const edited = { ...all[3], content: "New" };
+    expect(all.map((item) => snippetTextOf(item === all[3] ? edited : item))[3]).toBe("New");
+    expect(strip).toHaveBeenCalledTimes(1);
   });
 });
 
