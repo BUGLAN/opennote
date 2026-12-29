@@ -58,7 +58,7 @@ describe("scanWorkspace", () => {
         ".opennote/trash/旧文件夹/删掉.md": "# 删掉",
       },
     );
-    const result = await scanWorkspace(fs);
+    const result = await scanWorkspace(fs, "w");
     expect(Object.keys(result.folders)).toEqual(["日记"]);
     expect(Object.keys(result.notes)).toEqual(["日记/九月.md", "根笔记.md"]);
     expect(Object.keys(result.trash)).toEqual([".opennote/trash/旧文件夹/删掉.md"]);

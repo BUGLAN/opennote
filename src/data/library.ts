@@ -73,6 +73,7 @@ import {
 } from "./types";
 import { joinTabPeers, type TabChanges, type TabPeers } from "./tabPeers";
 import { mergeMeta, type CanvasViewport, type WorkspaceMeta } from "./workspaceMeta";
+import { applyUnsavedMeta, dropUnsavedMeta, readUnsavedMeta, stashUnsavedMeta, type UnsavedMeta } from "./unsavedMeta";
 import { getUi, patchUi } from "./ui";
 import { activeWorkspaceRecord, resolveBackend, setActiveWorkspace, type WorkspaceRecord } from "./workspaces";
 /*
@@ -491,12 +492,14 @@ async function readStateFile(target: FileSystemBackend): Promise<{ raw: string |
   }
 }
 
-/** 打开笔记本时用：读不出来、坏了都回落默认状态。 */
-async function readMeta(target: FileSystemBackend): Promise<WorkspaceMeta> {
+/** 打开笔记本时用：读不出来、坏了都回落默认状态。上次离开时没来得及落盘的改动（`unsavedMeta.ts`）一并叠上。 */
+async function readMeta(target: FileSystemBackend, workspaceId: string): Promise<WorkspaceMeta> {
   try {
-    const { meta: onDisk } = await withPathExclusive(target, [STATE_FILE], readStateFile);
-    if (!onDisk && metaWarning) metaWarning += "，本次使用默认状态";
-    return onDisk ?? { ...defaultMeta };
+    return await withPathExclusive(target, [STATE_FILE], async (files) => {
+      const { meta: onDisk } = await readStateFile(files);
+      if (!onDisk && metaWarning) metaWarning += "，本次使用默认状态";
+      return applyUnsavedMeta(onDisk ?? defaultMeta, readUnsavedMeta(workspaceId));
+    });
   } catch (error) {
     // A state file that cannot be read (locked, EACCES, a directory in its
     // place) must not take the whole notebook down with it (D26).
@@ -528,8 +531,9 @@ async function refreshMeta(target: FileSystemBackend): Promise<void> {
     await withPathExclusive(target, [STATE_FILE], async (files) => {
       const { meta: onDisk } = await readStateFile(files);
       if (backend !== target || !onDisk) return;
-      adoptSharedMeta(onDisk, metaBase);
-      metaBase = { ...metaBase, starred: onDisk.starred, canvasViewport: onDisk.canvasViewport };
+      const latest = applyUnsavedMeta(onDisk, readUnsavedMeta(currentWorkspace()!.id));
+      adoptSharedMeta(latest, metaBase);
+      metaBase = { ...metaBase, starred: latest.starred, canvasViewport: latest.canvasViewport };
     });
   } catch (error) {
     console.warn("[opennote] 无法读取笔记本状态文件", error);
@@ -567,9 +571,9 @@ async function forEachLimited<T>(items: T[], limit: number, work: (item: T) => P
  * records are still emitted in the same depth-first order as before, and a
  * directory or note that cannot be read is still skipped with a warning.
  */
-export async function scanWorkspace(target: FileSystemBackend): Promise<ScanResult> {
+export async function scanWorkspace(target: FileSystemBackend, workspaceId: string): Promise<ScanResult> {
   const tree = await scanTree(target);
-  const workspaceMeta = await readMeta(target);
+  const workspaceMeta = await readMeta(target, workspaceId);
   for (const path of workspaceMeta.starred) {
     if (tree.notes[path]) tree.notes[path] = { ...tree.notes[path], starred: true };
   }
@@ -729,7 +733,7 @@ export async function openWorkspace(
     flushed = true;
     corruptState = null;
     const resolved = observeWrites(await resolveBackend(record, options.requestPermission ?? false), { exclusive: peers?.exclusive });
-    const scanned = await scanWorkspace(resolved);
+    const scanned = await scanWorkspace(resolved, record.id);
     // A newer open/close won the race: dropping this result beats publishing a
     // stale tree (and later writing its notes into the wrong folder) — see D02.
     if (myGen !== generation) return;
@@ -768,6 +772,7 @@ export async function openWorkspace(
       await ensureWorkspaceScaffold(resolved);
     }
     flushMetaWarning();
+    if (readUnsavedMeta(record.id).length > 0) scheduleMeta(0);
     startWatching(record.location);
   } catch (error) {
     if (myGen === generation) {
@@ -1695,9 +1700,11 @@ export async function flushMeta(): Promise<void> {
       const { raw, meta: onDisk } = await readStateFile(files);
       if (backend !== target) return;
       const mine = meta;
-      const next = mergeMeta(metaBase, mine, onDisk ?? mine);
+      const unsaved = readUnsavedMeta(currentWorkspace()!.id);
+      const next = mergeMeta(metaBase, mine, applyUnsavedMeta(onDisk ?? mine, unsaved));
       const contents = `${JSON.stringify(next, null, 2)}\n`;
       if (contents !== raw) await writeStateFile(files, contents);
+      dropUnsavedMeta(unsaved);
       if (backend !== target) return;
       metaBase = { ...mine, starred: next.starred, canvasViewport: next.canvasViewport };
       adoptSharedMeta(next, mine);
@@ -1725,6 +1732,16 @@ export async function flushForClose(): Promise<void> {
 if (typeof window !== "undefined") {
   window.addEventListener("beforeunload", () => {
     void flushForClose();
+  });
+  // 上面那次写盘是异步的，刷新、关页面时多半做不完：没落盘的元数据同步暂存一份，下次打开再补上。
+  let stashed: UnsavedMeta[] = [];
+  window.addEventListener("pagehide", () => {
+    if (backend) stashed = stashUnsavedMeta(currentWorkspace()!.id, metaBase, meta);
+  });
+  // 按「后退」原样回到这一页：改动还在内存里，暂存的那份作废，免得盖掉之后再改的。
+  window.addEventListener("pageshow", () => {
+    dropUnsavedMeta(stashed);
+    stashed = [];
   });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") void flushForClose();
