@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { anchorShift, listHeight, mountedRows, rangeAt, ROW_GAP, ROW_HEIGHT, ROW_PITCH } from "./virtualRows";
+import { anchorShift, listHeight, mountedRows, rangeAt, ROW_GAP, ROW_HEIGHT, ROW_PITCH, scrollTopFor } from "./virtualRows";
 
 const keys = (text: string): { key: string }[] => [...text].map((key) => ({ key }));
 
@@ -30,14 +30,35 @@ describe("rangeAt", () => {
 });
 
 describe("mountedRows", () => {
-  it("范围之外还留着首尾、焦点行和它的邻居、正在拖的行", () => {
-    expect(mountedRows({ start: 10, end: 13 }, 100, 50, 70)).toEqual([0, 10, 11, 12, 49, 50, 51, 70, 99]);
+  it("范围之外还留着 Tab 停留的行和正在拖的行", () => {
+    expect(mountedRows({ start: 10, end: 13 }, 100, 50, 70)).toEqual([10, 11, 12, 50, 70]);
   });
 
-  it("没有焦点和拖拽时只多首尾；行号不重复、不越界", () => {
+  it("行号不重复、不越界", () => {
     expect(mountedRows({ start: 0, end: 40 }, 3, -1, -1)).toEqual([0, 1, 2]);
     expect(mountedRows({ start: 0, end: 40 }, 2, 1, 0)).toEqual([0, 1]);
     expect(mountedRows({ start: 0, end: 40 }, 0, -1, -1)).toEqual([]);
+  });
+});
+
+describe("scrollTopFor", () => {
+  it("整行都看得见就不滚，差不到 1px 也算", () => {
+    for (const align of ["nearest", "center"] as const) {
+      expect(scrollTopFor(500, 100, 800, align)).toBeNull();
+      expect(scrollTopFor(99.4, 100, 800, align)).toBeNull();
+      expect(scrollTopFor(900 - ROW_HEIGHT + 0.6, 100, 800, align)).toBeNull();
+    }
+  });
+
+  it("方向键：滚得最少，行贴着边；露出半截也要滚", () => {
+    expect(scrollTopFor(80, 100, 800, "nearest")).toBe(80);
+    expect(scrollTopFor(890, 100, 800, "nearest")).toBe(890 + ROW_HEIGHT - 800);
+  });
+
+  it("定位：放到中间，不滚成负数", () => {
+    const top = scrollTopFor(5000, 100, 800, "center")!;
+    expect(5000 + ROW_HEIGHT / 2 - top).toBe(400);
+    expect(scrollTopFor(50, 100, 800, "center")).toBe(0);
   });
 });
 

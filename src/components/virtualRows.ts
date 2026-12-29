@@ -13,7 +13,7 @@ export const ROW_HEIGHT = 27;
 export const ROW_GAP = 1;
 export const ROW_PITCH = ROW_HEIGHT + ROW_GAP;
 
-/** 可视区上下各多渲染几行：滚动时先有内容；按 Tab 走到边上也还有下一行可去。 */
+/** 可视区上下各多渲染几行：滚动时先有内容。 */
 const OVERSCAN = 12;
 /** 范围按这么多行一档地动，不必每滚过一行就重渲染一次。 */
 const STEP = 8;
@@ -41,17 +41,32 @@ export function rangeAt(offset: number, viewport: number, count: number): RowRan
 
 /**
  * 要挂在 DOM 里的行号（升序）。范围之外还留着：
- * - 第一行和最后一行：Tab / Shift+Tab 从列表外走进来时，落点和全部渲染时一样；
- * - 有焦点的那行和它的上下邻居：滚远了焦点不丢，再按 Tab 仍然走到相邻的行；
+ * - Tab 停留的那行（有焦点时就是焦点行）：滚远了焦点不丢，从列表外按 Tab 也走得进来；
  * - 正在拖的那行：拖拽源从 DOM 里消失，浏览器就不再发 `dragend`。
  */
-export function mountedRows(range: RowRange, count: number, focused: number, dragged: number): number[] {
+export function mountedRows(range: RowRange, count: number, tabStop: number, dragged: number): number[] {
   const rows = new Set<number>();
   for (let index = range.start; index < Math.min(range.end, count); index += 1) rows.add(index);
-  const extra = [0, count - 1, dragged];
-  if (focused >= 0) extra.push(focused - 1, focused, focused + 1);
-  for (const index of extra) if (index >= 0 && index < count) rows.add(index);
+  for (const index of [tabStop, dragged]) if (index >= 0 && index < count) rows.add(index);
   return [...rows].sort((a, b) => a - b);
+}
+
+/**
+ * 要让一行整个露出来，该滚到哪；已经看得见就是 `null`。
+ * `nearest` = 滚得最少，贴着边（方向键一行一行走）；`center` = 放到中间，前后都看得到。
+ */
+export function scrollTopFor(
+  rowTop: number,
+  scrollTop: number,
+  viewport: number,
+  align: "nearest" | "center",
+): number | null {
+  // 缩放时量到的位置带小数，差不到 1px 算看得见。
+  const above = rowTop < scrollTop - 1;
+  const below = rowTop + ROW_HEIGHT > scrollTop + viewport + 1;
+  if (!above && !below) return null;
+  if (align === "center") return Math.max(0, rowTop - (viewport - ROW_HEIGHT) / 2);
+  return above ? rowTop : rowTop + ROW_HEIGHT - viewport;
 }
 
 /**
@@ -80,6 +95,8 @@ export interface VirtualRows {
   listRef: RefObject<HTMLDivElement | null>;
   /** 要渲染的行号，升序。 */
   indices: number[];
+  /** 把一行滚进可视区（已经看得见就不动），并立刻换好要渲染的范围。 */
+  scrollToRow: (index: number, align: "nearest" | "center") => void;
   /** 铺在列表元素上：记住焦点和拖拽在哪一行（行元素要带 `data-row-key`）。 */
   holdProps: {
     onFocus: (event: React.FocusEvent) => void;
@@ -95,11 +112,22 @@ function rowKeyOf(target: EventTarget): string | null {
 
 export function useVirtualRows(
   rows: readonly { key: string }[],
-  { scroller: scrollerSelector, editingKey }: { scroller: string; editingKey: string | null },
+  {
+    scroller: scrollerSelector,
+    editingKey,
+    tabStop,
+    onFocusRow,
+  }: {
+    scroller: string;
+    editingKey: string | null;
+    /** Tab 停留在第几行，滚远了也留在 DOM 里。 */
+    tabStop: number;
+    /** 焦点进了哪一行；离开列表时是 `null`。引用要稳定。 */
+    onFocusRow: (key: string | null) => void;
+  },
 ): VirtualRows {
   const listRef = useRef<HTMLDivElement | null>(null);
   const [range, setRange] = useState(INITIAL_RANGE);
-  const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const [draggedKey, setDraggedKey] = useState<string | null>(null);
 
   /** 最近一次量到的几何：列表在滚动内容里的位置、可视高度、滚动位置。 */
@@ -115,6 +143,22 @@ export function useVirtualRows(
     const next = rangeAt(scroller.scrollTop - listTop, viewport, rowsRef.current.length);
     setRange((current) => (current.start === next.start && current.end === next.end ? current : next));
   }, []);
+
+  const scrollToRow = useCallback<VirtualRows["scrollToRow"]>(
+    (index, align) => {
+      const list = listRef.current;
+      const scroller = observer.current?.scroller;
+      if (!list || !scroller) return;
+      // 现量：上面的分区可能刚在同一次渲染里变了高度，`ResizeObserver` 还没回调。
+      const listTop = list.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+      const next = scrollTopFor(listTop + index * ROW_PITCH, scroller.scrollTop, scroller.clientHeight, align);
+      if (next === null) return;
+      geometry.current = { listTop, viewport: scroller.clientHeight, scrollTop: scroller.scrollTop };
+      scroller.scrollTop = next;
+      update();
+    },
+    [update],
+  );
 
   useLayoutEffect(() => {
     const list = listRef.current;
@@ -167,25 +211,25 @@ export function useVirtualRows(
   }, [rows, editingKey, update]);
 
   const indices = useMemo(() => {
-    const indexOf = (key: string | null): number => (key === null ? -1 : rows.findIndex((row) => row.key === key));
-    return mountedRows(range, rows.length, indexOf(focusedKey), indexOf(draggedKey));
-  }, [rows, range, focusedKey, draggedKey]);
+    const dragged = draggedKey === null ? -1 : rows.findIndex((row) => row.key === draggedKey);
+    return mountedRows(range, rows.length, tabStop, dragged);
+  }, [rows, range, tabStop, draggedKey]);
 
   const holdProps = useMemo<VirtualRows["holdProps"]>(
     () => ({
-      onFocus: (event) => setFocusedKey(rowKeyOf(event.target)),
+      onFocus: (event) => onFocusRow(rowKeyOf(event.target)),
       onBlur: (event) => {
         // 焦点去了列表里的另一行：由那一行的 focus 接手，这里先清掉会把它卸载。
         if (event.relatedTarget && event.currentTarget.contains(event.relatedTarget)) return;
         // 只是切走了窗口：焦点还在原来那行上，回来要接着用。
         if (event.currentTarget.contains(document.activeElement)) return;
-        setFocusedKey(null);
+        onFocusRow(null);
       },
       onDragStart: (event) => setDraggedKey(rowKeyOf(event.target)),
       onDragEnd: () => setDraggedKey(null),
     }),
-    [],
+    [onFocusRow],
   );
 
-  return { listRef, indices, holdProps };
+  return { listRef, indices, scrollToRow, holdProps };
 }

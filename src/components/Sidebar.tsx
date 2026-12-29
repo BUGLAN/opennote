@@ -1,4 +1,16 @@
-import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import {
+  memo,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { flushSync } from "react-dom";
 import {
   collapseFolder,
   deleteFolder,
@@ -10,6 +22,7 @@ import {
   getLibrary,
   moveFolder,
   moveNote,
+  onIdsRemapped,
   purgeNote,
   renameFolder,
   renameNote,
@@ -36,9 +49,11 @@ import { notify } from "../lib/toast";
 import type { UpdateAction, UpdateView } from "../lib/updateView";
 import { cn, excerpt, formatRelativeTime } from "../lib/utils";
 import { Icon, type IconName } from "./Icons";
-import { openMenu, type MenuItem } from "./Overlays";
-import { createTreeRows, folderRowKey, noteRowKey, type TreeFilter, type TreeRow } from "./fileTreeRows";
-import { listHeight, ROW_PITCH, useVirtualRows } from "./virtualRows";
+import { menuStore, openMenu, type MenuItem } from "./Overlays";
+import { createTreeRows, folderRowKey, noteRowKey, type TreeFilter, type TreePlace, type TreeRow } from "./fileTreeRows";
+import { isTreeKey, neighborKey, tabStopIndex, treeKeyAction } from "./treeKeys";
+import { createTreeLocator } from "./treeLocate";
+import { listHeight, ROW_PITCH, useVirtualRows, type VirtualRows } from "./virtualRows";
 import { openShareDialog, type ShareMode } from "../lib/share";
 import { syncAccountStore } from "../sync/account";
 
@@ -139,10 +154,33 @@ export function Sidebar(rawProps: SidebarProps): ReactNode {
    */
   const onOpenNoteRef = useRef(rawProps.onOpenNote);
   onOpenNoteRef.current = rawProps.onOpenNote;
-  const openNote = useCallback((id: Id) => onOpenNoteRef.current(id), []);
+  /** 不在过滤、正显示着的那棵树；没有就是 `null`（回收站、搜索中、分区折叠）。 */
+  const treeHandle = useRef<TreeHandle | null>(null);
+  const [locator] = useState(createTreeLocator);
+  const openNote = useCallback(
+    (id: Id) => {
+      onOpenNoteRef.current(id);
+      if (treeHandle.current) locator.seen(id);
+    },
+    [locator],
+  );
   const props: SidebarProps = { ...rawProps, onOpenNote: openNote };
   const { library, ui, scope, tab, activeId } = props;
   const view = viewOf(tab);
+
+  /*
+   * 自动定位当前笔记（规则见 `treeLocate.ts`）。看 `ui.activeId` 而不是 `activeId`：
+   * 后者在笔记暂时不在库里时是空的，回来时会被当成换了一篇。
+   */
+  useEffect(() => onIdsRemapped(locator.remap), [locator]);
+  useLayoutEffect(() => {
+    locator.track(library.ready ? (library.workspace?.id ?? null) : null, ui.activeId);
+    const tree = ui.sidebarOpen ? treeHandle.current : null;
+    if (!tree) return;
+    const step = locator.next(tree.rows, (id) => id in library.notes);
+    if (step?.kind === "expand") revealNoteInTree(step.id);
+    else if (step) tree.scrollToRow(step.index, "center");
+  });
   const [query, setQuery] = useState("");
   const searching = query.trim() !== "";
   /*
@@ -504,6 +542,7 @@ export function Sidebar(rawProps: SidebarProps): ReactNode {
                   setDropTarget={setDropTarget}
                   onDropOn={handleDrop}
                   filter={null}
+                  handle={treeHandle}
                 />
               ) : null}
 
@@ -629,7 +668,15 @@ function workspaceLocation(record: WorkspaceRecord): string {
 
 /* =============================== tree body ============================== */
 
+/** 树交给 `Sidebar` 的把手：自动定位要知道行在哪、怎么滚过去。 */
+interface TreeHandle {
+  rows: readonly TreeRow[];
+  scrollToRow: VirtualRows["scrollToRow"];
+}
+
 interface TreeProps extends SidebarProps {
+  /** 过滤后的树不传：搜索时不定位。 */
+  handle?: RefObject<TreeHandle | null>;
   dropTarget: string | null;
   setDropTarget: (key: string | null) => void;
   onDropOn: (folderId: Id | null) => void;
@@ -670,12 +717,73 @@ function TreeBody(props: TreeProps): ReactNode {
 
   const [treeRows] = useState(createTreeRows);
   const rows = treeRows({ library, sort: ui.sort, expanded: ui.expanded, collapsed: ui.collapsed, filter });
-  const { listRef, indices, holdProps } = useVirtualRows(rows, {
+  const currentKey = activeId === null ? null : noteRowKey(activeId);
+  /** 焦点在哪一行（行本身或行里的「更多」）；不在树里是 `null`。 */
+  const [focusedKey, setFocusedKey] = useState<string | null>(null);
+  const tabStop = useMemo(() => tabStopIndex(rows, focusedKey, currentKey), [rows, focusedKey, currentKey]);
+  const { listRef, indices, scrollToRow, holdProps } = useVirtualRows(rows, {
     scroller: ".sidebar__body",
-    editingKey: activeId === null ? null : noteRowKey(activeId),
+    editingKey: currentKey,
+    tabStop,
+    onFocusRow: setFocusedKey,
   });
 
-  const renderRow = (row: TreeRow): ReactNode => {
+  const { handle } = props;
+  useLayoutEffect(() => {
+    if (!handle) return;
+    handle.current = { rows, scrollToRow };
+    return () => {
+      handle.current = null;
+    };
+  }, [handle, rows, scrollToRow]);
+
+  const focusRow = (key: string): void => {
+    listRef.current
+      ?.querySelector<HTMLElement>(`[data-row-key="${CSS.escape(key)}"] > [role="treeitem"]`)
+      ?.focus({ preventScroll: true });
+  };
+
+  /*
+   * 有焦点的行没了（被删、被改名、被同步掉），浏览器把焦点丢给 body：交给旁边那行。
+   * 分两拍：先换停留点，让那行一定在 DOM 里，下一次渲染再聚焦。
+   */
+  const focusedIndex = useRef(-1);
+  const refocus = useRef(false);
+  useLayoutEffect(() => {
+    if (focusedKey === null) return;
+    const index = rows.findIndex((row) => row.key === focusedKey);
+    if (index < 0) {
+      refocus.current = document.activeElement === document.body;
+      setFocusedKey(neighborKey(rows, focusedIndex.current));
+      return;
+    }
+    focusedIndex.current = index;
+    if (!refocus.current) return;
+    refocus.current = false;
+    focusRow(focusedKey);
+  }, [rows, focusedKey]);
+
+  const onKeyDown = (event: React.KeyboardEvent): void => {
+    // 只管焦点就在行上的时候：行里的「更多」按钮有自己的键。
+    if (!(event.target instanceof HTMLElement) || event.target.getAttribute("role") !== "treeitem") return;
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || !isTreeKey(event.key)) return;
+    if (menuStore.get()) return;
+    event.preventDefault();
+    const action = treeKeyAction(rows, tabStop, event.key);
+    if (action?.kind === "expand") expandFolder(action.id);
+    else if (action?.kind === "collapse") collapseFolder(action.id);
+    else if (action) {
+      // 先滚过去、把那行渲染出来，再聚焦：目标可能远在可视区外，还没有 DOM。
+      const { key } = rows[action.index];
+      flushSync(() => {
+        scrollToRow(action.index, "nearest");
+        setFocusedKey(key);
+      });
+      focusRow(key);
+    }
+  };
+
+  const renderRow = (row: TreeRow, index: number): ReactNode => {
     if (row.kind === "group") return <div className="tree__group">{row.label}</div>;
     if (row.kind === "folder") {
       return (
@@ -687,6 +795,9 @@ function TreeBody(props: TreeProps): ReactNode {
           count={row.count}
           current={scope.kind === "folder" && scope.id === row.folder.id}
           drop={props.dropTarget === row.key}
+          pos={row.pos}
+          size={row.size}
+          tabStop={index === tabStop}
           latest={latest}
         />
       );
@@ -698,6 +809,9 @@ function TreeBody(props: TreeProps): ReactNode {
         dirty={Boolean(library.dirty[row.id])}
         active={activeId === row.id}
         onOpen={props.onOpenNote}
+        pos={row.pos}
+        size={row.size}
+        tabStop={index === tabStop}
         dropTarget={props.dropTarget}
         setDropTarget={props.setDropTarget}
       />
@@ -707,8 +821,11 @@ function TreeBody(props: TreeProps): ReactNode {
   return (
     <div
       ref={listRef}
+      role={rows.length ? "tree" : undefined}
+      aria-label={rows.length ? "文件树" : undefined}
       className={cn("tree", "tree--virtual", props.dropTarget === "root" && "is-drop")}
       style={rows.length ? { height: listHeight(rows.length) } : undefined}
+      onKeyDown={onKeyDown}
       {...holdProps}
       {...dropZoneProps(latest, "root", null)}
     >
@@ -722,8 +839,14 @@ function TreeBody(props: TreeProps): ReactNode {
        */}
       {/* 「文件夹」这几个字由分区标题说（`SectionHeader`）；树里只在有散放笔记时标一行「未归档」。 */}
       {indices.map((index) => (
-        <div key={rows[index].key} className="tree__slot" data-row-key={rows[index].key} style={{ top: index * ROW_PITCH }}>
-          {renderRow(rows[index])}
+        <div
+          key={rows[index].key}
+          role="none"
+          className="tree__slot"
+          data-row-key={rows[index].key}
+          style={{ top: index * ROW_PITCH }}
+        >
+          {renderRow(rows[index], index)}
         </div>
       ))}
 
@@ -738,7 +861,13 @@ function TreeBody(props: TreeProps): ReactNode {
   );
 }
 
-interface BranchProps {
+/** 行自己收到的回车 / 空格。行里的「更多」按钮有自己的键；右键菜单开着时键盘归菜单。 */
+function isRowActivation(event: React.KeyboardEvent): boolean {
+  if (event.target !== event.currentTarget || menuStore.get()) return false;
+  return event.key === "Enter" || event.key === " ";
+}
+
+interface BranchProps extends TreePlace {
   folder: Folder;
   depth: number;
   open: boolean;
@@ -753,6 +882,8 @@ interface BranchProps {
    */
   current: boolean;
   drop: boolean;
+  /** 整棵树只有一行能用 Tab 走到。 */
+  tabStop: boolean;
   latest: RefObject<TreeProps>;
 }
 
@@ -765,6 +896,9 @@ const FolderBranch = memo(function FolderBranch({
   count,
   current,
   drop,
+  pos,
+  size,
+  tabStop,
   latest,
 }: BranchProps): ReactNode {
   /*
@@ -785,7 +919,10 @@ const FolderBranch = memo(function FolderBranch({
   return (
     <div
       role="treeitem"
-      tabIndex={0}
+      tabIndex={tabStop ? 0 : -1}
+      aria-level={depth + 1}
+      aria-posinset={pos}
+      aria-setsize={size}
       aria-expanded={hasChildren ? open : undefined}
       aria-selected={false}
       aria-current={current ? "true" : undefined}
@@ -794,9 +931,7 @@ const FolderBranch = memo(function FolderBranch({
       style={{ paddingLeft: 6 + depth * TREE_INDENT }}
       onClick={toggle}
       onKeyDown={(event) => {
-        // The row itself is the tree item; the inner "more" button owns its own keys.
-        if (event.target !== event.currentTarget) return;
-        if (event.key !== "Enter" && event.key !== " ") return;
+        if (!isRowActivation(event)) return;
         event.preventDefault();
         toggle();
       }}
@@ -824,6 +959,7 @@ const FolderBranch = memo(function FolderBranch({
       <span className="tree__extra">
         <button
           type="button"
+          tabIndex={tabStop ? 0 : -1}
           className="icon-btn"
           style={{ width: 20, height: 20 }}
           title="更多"
@@ -952,7 +1088,8 @@ async function pickMoveTarget(note: Note): Promise<void> {
   await moveNoteWithFeedback(note.id, choice.id, { announce: true });
 }
 
-interface NoteRowProps {
+/** `pos` / `size` 只有文件树里的行才给：星标和标签两块不是 `role="tree"`，报层级没有意义。 */
+interface NoteRowProps extends Partial<TreePlace> {
   note: Note;
   depth: number;
   active: boolean;
@@ -964,6 +1101,8 @@ interface NoteRowProps {
    */
   dnd?: boolean;
   onOpen: (id: Id) => void;
+  /** 能不能用 Tab 走到；文件树里只有一行能。 */
+  tabStop?: boolean;
   dropTarget?: string | null;
   setDropTarget?: (key: string | null) => void;
 }
@@ -996,6 +1135,9 @@ const NoteRow = memo(function NoteRow({
   variant = "tree",
   dnd = true,
   onOpen,
+  pos,
+  size,
+  tabStop = true,
   dropTarget,
   setDropTarget,
 }: NoteRowProps): ReactNode {
@@ -1054,15 +1196,16 @@ const NoteRow = memo(function NoteRow({
   return (
     <div
       role="treeitem"
-      tabIndex={0}
+      tabIndex={tabStop ? 0 : -1}
+      aria-level={size === undefined ? undefined : depth + 1}
+      aria-posinset={pos}
+      aria-setsize={size}
       aria-selected={active}
       className={cn("tree__row", active && "is-active", dropTarget === key && "is-drop", variant === "list" && "tree__row--stacked")}
       style={{ paddingLeft: 6 + depth * TREE_INDENT }}
       onClick={() => onOpen(note.id)}
       onKeyDown={(event) => {
-        // The row itself is the tree item; the inner "more" button owns its own keys.
-        if (event.target !== event.currentTarget) return;
-        if (event.key !== "Enter" && event.key !== " ") return;
+        if (!isRowActivation(event)) return;
         event.preventDefault();
         onOpen(note.id);
       }}
@@ -1118,6 +1261,7 @@ const NoteRow = memo(function NoteRow({
         {note.starred ? <Icon name="star" size={13} filled className="tree__star" /> : null}
         <button
           type="button"
+          tabIndex={tabStop ? 0 : -1}
           className="icon-btn"
           style={{ width: 20, height: 20 }}
           title="更多"

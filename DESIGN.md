@@ -1350,7 +1350,7 @@ hover：--paper-3 底 + --ink 字 + 图标转 --accent
 
 | 变体 | 类名 | 差异 |
 | --- | --- | --- |
-| 树行 | `.tree__row` | 左侧 `.tree__caret`（14px，`.is-open` 转 90°）+ `.tree__icon` + `.tree__label`（省略号）+ `.tree__meta`（`--fs-xs` + tabular-nums）+ `.tree__extra`（**默认 `opacity: 0`，hover / 激活时才显形**）；**`flex: none`**——`.tree` 常常同时是滚动容器（`.folder-picker` 就是 `.folder-picker.tree`），定高 flex 列里默认的 `flex-shrink: 1` 会把行压扁去「塞进」高度（实测两行结果行被压到 27px、内容 33.74px，第二行被裁）。装不下是容器的事：让容器滚，不让行变形 |
+| 树行 | `.tree__row` | 左侧 `.tree__caret`（14px，`.is-open` 转 90°）+ `.tree__icon` + `.tree__label`（省略号）+ `.tree__meta`（`--fs-xs` + tabular-nums）+ `.tree__extra`（**默认 `opacity: 0`，hover / 激活 / 键盘焦点在这行时才显形**）；焦点框画在行内（`outline-offset: -2px`），行挨得紧，画在外面会压住上下行；**`flex: none`**——`.tree` 常常同时是滚动容器（`.folder-picker` 就是 `.folder-picker.tree`），定高 flex 列里默认的 `flex-shrink: 1` 会把行压扁去「塞进」高度（实测两行结果行被压到 27px、内容 33.74px，第二行被裁）。装不下是容器的事：让容器滚，不让行变形 |
 | 堆叠树行 | `.tree__row--stacked` | 双行：第一行 `.tree__label-main`（**必须包一层块级**，裸文本节点在块级兄弟旁边会被折成匿名块，`.tree__label` 的省略号对它不生效）+ 第二行 `.tree__note-snippet`（`--fs-xs` + `--ink-3`）；`align-items: flex-start` 且 `> .tree__caret` / `> .tree__icon` 各 `margin-top: 3px`（顶到**第一行**的中线，不是飘在两行之间） |
 | 折叠组头 | `.tree__group` | `--fs-xs` + `--tracking-wide` + uppercase + `--ink-3`，`::after` 一条 `flex: 1` 的 1px `--rule` 横线填满右侧 |
 | 大纲行 | `.outline__item` | `--fs-sm`、`padding: 3px 8px`、左 2px 透明边；`.is-current` 时字 `--accent` + 左边 `--accent` + 底 `--accent-soft` |
@@ -1361,6 +1361,8 @@ hover：--paper-3 底 + --ink 字 + 图标转 --accent
 | 设置行 | `.setting` | **132px 标签列 + 1fr 控件列**，行间 1px `--rule`；长控件 / 窄屏时用 `.setting--stack` 改成上下堆叠 |
 
 **侧栏文件树只渲染可视区**：行先拍平成数组（`components/fileTreeRows.ts`，平时和搜索同一份），再由 `components/virtualRows.ts` 按序号绝对定位，每行套一层 `.tree__slot`。前提是**行高固定**（27px + 1px 间隔，CSS 与 `ROW_HEIGHT` / `ROW_GAP` 两处一起改，有测试守着）：树里不要放会变高的行，「未归档」小标题也占一整行。行滚进来才挂载，所以挂载时不放动效（`.is-still`），需要留住的状态也不能只存在行组件里。
+
+**侧栏文件树的键盘与定位**：整棵树只有一个 Tab 停留点（有焦点的行 → 当前笔记 → 第一行），方向键按 WAI-ARIA 的 tree 模式走（`components/treeKeys.ts`）；层级、同级序号和总数写在行上，因为没渲染的行读屏数不到。当前笔记换了才自动展开并滚到它（`components/treeLocate.ts`），打字、保存、同步、改名都不触发；从侧栏里点开的不滚。
 
 **共通的实现约定**：行元素一律是 `<button>`（或 `role="button"`）而不是 `<div onclick>`；文字列一律 `min-width: 0` + `overflow: hidden` + `text-overflow: ellipsis` + `white-space: nowrap` 三件套。
 

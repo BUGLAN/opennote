@@ -1087,8 +1087,15 @@
 }
 
 .tree__row:hover .tree__extra,
-.tree__row.is-active .tree__extra {
+.tree__row.is-active .tree__extra,
+.tree__row:focus-visible .tree__extra,
+.tree__extra:focus-within {
   opacity: 1;
+}
+
+/* 行挨得紧，焦点框画在里面：画在外面会压住上下两行，滚到边上还会被裁掉。 */
+.tree__row:focus-visible {
+  outline-offset: -2px;
 }
 
 .tree__star {

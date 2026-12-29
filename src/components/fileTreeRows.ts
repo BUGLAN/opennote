@@ -14,12 +14,18 @@ export interface TreeFilter {
   folders: Set<Id>;
 }
 
+/** 在同级里的第几个（从 1 数）、同级共几个：只渲染可视区，读屏数不出来，要写在行上。 */
+export interface TreePlace {
+  pos: number;
+  size: number;
+}
+
 /**
  * 一行。笔记行只带 id，标题、星标这些到渲染时再从笔记库取：
  * 打字改的是笔记内容，行的位置没变，数组就能原样复用。
  */
 export type TreeRow =
-  | {
+  | (TreePlace & {
       kind: "folder";
       key: string;
       folder: Folder;
@@ -28,8 +34,8 @@ export type TreeRow =
       hasChildren: boolean;
       /** 收起时行尾那个数（含子目录里的笔记）；展开时是 0，不显示。 */
       count: number;
-    }
-  | { kind: "note"; key: string; id: Id; depth: number }
+    })
+  | (TreePlace & { kind: "note"; key: string; id: Id; depth: number })
   | { kind: "group"; key: string; label: string };
 
 export interface TreeRowsInput {
@@ -65,11 +71,15 @@ export function flattenTree({ library, sort, expanded, collapsed, filter }: Tree
     const notes = notesInFolder(library, folderId, { sort });
     return filter ? notes.filter((note) => filter.notes.has(note.id)) : notes;
   };
-  const pushNotes = (notes: Note[], depth: number): void => {
-    for (const note of notes) rows.push({ kind: "note", key: noteRowKey(note.id), id: note.id, depth });
+  /** 笔记排在同级的文件夹后面，序号接着往下数。 */
+  const pushNotes = (notes: Note[], depth: number, foldersAbove: number): void => {
+    const size = foldersAbove + notes.length;
+    notes.forEach((note, index) => {
+      rows.push({ kind: "note", key: noteRowKey(note.id), id: note.id, depth, pos: foldersAbove + index + 1, size });
+    });
   };
 
-  const walk = (folder: Folder, depth: number): void => {
+  const walk = (folder: Folder, depth: number, pos: number, size: number): void => {
     const open = isOpen(folder.id);
     const stats = folderStats(library, folder.id);
     if (!open) {
@@ -77,7 +87,7 @@ export function flattenTree({ library, sort, expanded, collapsed, filter }: Tree
       const hasChildren = filter
         ? foldersIn(folder.id).length > 0 || notesIn(folder.id).length > 0
         : stats.folders > 0 || stats.notes > 0;
-      rows.push({ kind: "folder", key: folderRowKey(folder.id), folder, depth, open, hasChildren, count: stats.notes });
+      rows.push({ kind: "folder", key: folderRowKey(folder.id), folder, depth, open, hasChildren, count: stats.notes, pos, size });
       return;
     }
     const children = foldersIn(folder.id);
@@ -90,17 +100,19 @@ export function flattenTree({ library, sort, expanded, collapsed, filter }: Tree
       open,
       hasChildren: children.length > 0 || notes.length > 0,
       count: 0,
+      pos,
+      size,
     });
-    for (const child of children) walk(child, depth + 1);
-    pushNotes(notes, depth + 1);
+    children.forEach((child, index) => walk(child, depth + 1, index + 1, children.length + notes.length));
+    pushNotes(notes, depth + 1, children.length);
   };
 
   const roots = foldersIn(null);
-  for (const folder of roots) walk(folder, 0);
   const loose = notesIn(null);
+  roots.forEach((folder, index) => walk(folder, 0, index + 1, roots.length + loose.length));
   if (loose.length) {
     if (roots.length) rows.push({ kind: "group", key: "group:loose", label: "未归档" });
-    pushNotes(loose, 0);
+    pushNotes(loose, 0, roots.length);
   }
   return rows;
 }

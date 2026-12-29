@@ -144,6 +144,25 @@ describe("createTreeRows：结构没变就复用同一个数组", () => {
   });
 });
 
+describe("同级里的第几个、共几个（读屏用）", () => {
+  /** `层级 第几/共几`，层级从 1 数。 */
+  const places = (rows: TreeRow[]): string[] =>
+    rows.map((row) => (row.kind === "group" ? "-" : `${row.depth + 1} ${row.pos}/${row.size}`));
+
+  it("文件夹和笔记一起数，未归档的笔记和顶层文件夹是同级", () => {
+    const rows = flattenTree(input({ expanded: ["a", "a/x"] }));
+    expect(draw(rows)).toEqual([
+      "+a", "  +x", "    -深 1", "    a/x/三.md", "  a/二.md", "  a/一.md", "-b 1", "-z 空", "[未归档]", "散.md",
+    ]);
+    expect(places(rows)).toEqual(["1 1/4", "2 1/3", "3 1/2", "3 2/2", "2 2/3", "2 3/3", "1 2/4", "1 3/4", "-", "1 4/4"]);
+  });
+
+  it("搜索时只数看得见的", () => {
+    const filter = { folders: new Set(["a"]), notes: new Set(["a/一.md", "散.md"]) };
+    expect(places(flattenTree(input({ filter })))).toEqual(["1 1/2", "2 1/1", "-", "1 2/2"]);
+  });
+});
+
 describe("侧栏只有这一份行数组", () => {
   const sidebar = readFileSync(new URL("./Sidebar.tsx", import.meta.url), "utf8");
 
