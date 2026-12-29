@@ -97,16 +97,15 @@ export interface VirtualRows {
   indices: number[];
   /** 把一行滚进可视区（已经看得见就不动），并立刻换好要渲染的范围。 */
   scrollToRow: (index: number, align: "nearest" | "center") => void;
-  /** 铺在列表元素上：记住焦点和拖拽在哪一行（行元素要带 `data-row-key`）。 */
+  /** 铺在列表元素上：记住正在拖哪一行（行元素要带 `data-row-key`）。 */
   holdProps: {
-    onFocus: (event: React.FocusEvent) => void;
-    onBlur: (event: React.FocusEvent) => void;
     onDragStart: (event: React.DragEvent) => void;
     onDragEnd: () => void;
   };
 }
 
-function rowKeyOf(target: EventTarget): string | null {
+/** 事件落在哪一行；不在行里是 `null`。 */
+export function rowKeyOf(target: EventTarget): string | null {
   return target instanceof Element ? (target.closest<HTMLElement>("[data-row-key]")?.dataset.rowKey ?? null) : null;
 }
 
@@ -116,14 +115,11 @@ export function useVirtualRows(
     scroller: scrollerSelector,
     editingKey,
     tabStop,
-    onFocusRow,
   }: {
     scroller: string;
     editingKey: string | null;
     /** Tab 停留在第几行，滚远了也留在 DOM 里。 */
     tabStop: number;
-    /** 焦点进了哪一行；离开列表时是 `null`。引用要稳定。 */
-    onFocusRow: (key: string | null) => void;
   },
 ): VirtualRows {
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -217,18 +213,10 @@ export function useVirtualRows(
 
   const holdProps = useMemo<VirtualRows["holdProps"]>(
     () => ({
-      onFocus: (event) => onFocusRow(rowKeyOf(event.target)),
-      onBlur: (event) => {
-        // 焦点去了列表里的另一行：由那一行的 focus 接手，这里先清掉会把它卸载。
-        if (event.relatedTarget && event.currentTarget.contains(event.relatedTarget)) return;
-        // 只是切走了窗口：焦点还在原来那行上，回来要接着用。
-        if (event.currentTarget.contains(document.activeElement)) return;
-        onFocusRow(null);
-      },
       onDragStart: (event) => setDraggedKey(rowKeyOf(event.target)),
       onDragEnd: () => setDraggedKey(null),
     }),
-    [onFocusRow],
+    [],
   );
 
   return { listRef, indices, scrollToRow, holdProps };

@@ -1362,7 +1362,7 @@ hover：--paper-3 底 + --ink 字 + 图标转 --accent
 
 **侧栏文件树只渲染可视区**：行先拍平成数组（`components/fileTreeRows.ts`，平时和搜索同一份），再由 `components/virtualRows.ts` 按序号绝对定位，每行套一层 `.tree__slot`。前提是**行高固定**（27px + 1px 间隔，CSS 与 `ROW_HEIGHT` / `ROW_GAP` 两处一起改，有测试守着）：树里不要放会变高的行，「未归档」小标题也占一整行。行滚进来才挂载，所以挂载时不放动效（`.is-still`），需要留住的状态也不能只存在行组件里。
 
-**侧栏文件树的键盘与定位**：整棵树只有一个 Tab 停留点（有焦点的行 → 当前笔记 → 第一行），方向键按 WAI-ARIA 的 tree 模式走（`components/treeKeys.ts`）；层级、同级序号和总数写在行上，因为没渲染的行读屏数不到。当前笔记换了才自动展开并滚到它（`components/treeLocate.ts`），打字、保存、同步、改名都不触发；从侧栏里点开的不滚。
+**侧栏两棵树（文件、标签）的键盘与文件树的定位**：每棵树只有一个 Tab 停留点（有焦点的行 → 当前笔记 → 第一行），方向键按 WAI-ARIA 的 tree 模式走（规则 `components/treeKeys.ts`，焦点 `components/useTreeFocus.ts`）；标签树也先拍平成行数组（`components/tagRows.ts`），同一篇笔记在几个标签下各一行，行的 key 带着标签路径。星标是平的列表（`role="list"`），行是按钮。层级、同级序号和总数写在行上，因为文件树里没渲染的行读屏数不到。当前笔记换了才自动展开并滚到它（`components/treeLocate.ts`），打字、保存、同步、改名都不触发；从侧栏里点开的不滚。
 
 **共通的实现约定**：行元素一律是 `<button>`（或 `role="button"`）而不是 `<div onclick>`；文字列一律 `min-width: 0` + `overflow: hidden` + `text-overflow: ellipsis` + `white-space: nowrap` 三件套。
 

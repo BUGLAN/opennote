@@ -10,7 +10,6 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { flushSync } from "react-dom";
 import {
   collapseFolder,
   deleteFolder,
@@ -35,7 +34,6 @@ import {
   tagTree,
   trashNote,
   type LibraryState,
-  type TagTreeNode,
 } from "../data/library";
 import type { EntryOptions } from "../data/entryOptions";
 import { noteKind, type Folder, type Id, type Note, type SidebarSections, type UiSettings } from "../data/types";
@@ -51,8 +49,9 @@ import { cn, excerpt, formatRelativeTime } from "../lib/utils";
 import { Icon, type IconName } from "./Icons";
 import { menuStore, openMenu, type MenuItem } from "./Overlays";
 import { createTreeRows, folderRowKey, noteRowKey, type TreeFilter, type TreePlace, type TreeRow } from "./fileTreeRows";
-import { isTreeKey, neighborKey, tabStopIndex, treeKeyAction } from "./treeKeys";
+import { flattenTags, type TagRow } from "./tagRows";
 import { createTreeLocator } from "./treeLocate";
+import { useTreeFocus, useTreeKeys } from "./useTreeFocus";
 import { listHeight, ROW_PITCH, useVirtualRows, type VirtualRows } from "./virtualRows";
 import { openShareDialog, type ShareMode } from "../lib/share";
 import { syncAccountStore } from "../sync/account";
@@ -508,12 +507,11 @@ export function Sidebar(rawProps: SidebarProps): ReactNode {
                 open={sections.starred}
                 onClick={() => toggleSection("starred")}
               />
-              {sections.starred ? (
-                <div className="tree">
-                  {starredNotes(library).length ? (
-                    starredNotes(library).map((note) => (
+              {!sections.starred ? null : starredNotes(library).length ? (
+                <div className="tree" role="list" aria-label="星标">
+                  {starredNotes(library).map((note) => (
+                    <div key={note.id} role="listitem">
                       <NoteRow
-                        key={note.id}
                         note={note}
                         depth={1}
                         dirty={Boolean(library.dirty[note.id])}
@@ -521,12 +519,14 @@ export function Sidebar(rawProps: SidebarProps): ReactNode {
                         onOpen={props.onOpenNote}
                         dnd={false}
                       />
-                    ))
-                  ) : (
-                    <p className="sidebar__hint">还没有星标笔记。右键笔记即可加星标。</p>
-                  )}
+                    </div>
+                  ))}
                 </div>
-              ) : null}
+              ) : (
+                <div className="tree">
+                  <p className="sidebar__hint">还没有星标笔记。右键笔记即可加星标。</p>
+                </div>
+              )}
               <NavRow icon="download" label="收件箱" count={props.inboxPending} onClick={() => props.onOpenInbox()} />
 
               <SectionHeader
@@ -718,14 +718,18 @@ function TreeBody(props: TreeProps): ReactNode {
   const [treeRows] = useState(createTreeRows);
   const rows = treeRows({ library, sort: ui.sort, expanded: ui.expanded, collapsed: ui.collapsed, filter });
   const currentKey = activeId === null ? null : noteRowKey(activeId);
-  /** 焦点在哪一行（行本身或行里的「更多」）；不在树里是 `null`。 */
-  const [focusedKey, setFocusedKey] = useState<string | null>(null);
-  const tabStop = useMemo(() => tabStopIndex(rows, focusedKey, currentKey), [rows, focusedKey, currentKey]);
+  const focus = useTreeFocus(rows, currentKey);
+  const { tabStop } = focus;
   const { listRef, indices, scrollToRow, holdProps } = useVirtualRows(rows, {
     scroller: ".sidebar__body",
     editingKey: currentKey,
     tabStop,
-    onFocusRow: setFocusedKey,
+  });
+  const onKeyDown = useTreeKeys(rows, focus, {
+    listRef,
+    showRow: (index) => scrollToRow(index, "nearest"),
+    expand: expandFolder,
+    collapse: collapseFolder,
   });
 
   const { handle } = props;
@@ -736,52 +740,6 @@ function TreeBody(props: TreeProps): ReactNode {
       handle.current = null;
     };
   }, [handle, rows, scrollToRow]);
-
-  const focusRow = (key: string): void => {
-    listRef.current
-      ?.querySelector<HTMLElement>(`[data-row-key="${CSS.escape(key)}"] > [role="treeitem"]`)
-      ?.focus({ preventScroll: true });
-  };
-
-  /*
-   * 有焦点的行没了（被删、被改名、被同步掉），浏览器把焦点丢给 body：交给旁边那行。
-   * 分两拍：先换停留点，让那行一定在 DOM 里，下一次渲染再聚焦。
-   */
-  const focusedIndex = useRef(-1);
-  const refocus = useRef(false);
-  useLayoutEffect(() => {
-    if (focusedKey === null) return;
-    const index = rows.findIndex((row) => row.key === focusedKey);
-    if (index < 0) {
-      refocus.current = document.activeElement === document.body;
-      setFocusedKey(neighborKey(rows, focusedIndex.current));
-      return;
-    }
-    focusedIndex.current = index;
-    if (!refocus.current) return;
-    refocus.current = false;
-    focusRow(focusedKey);
-  }, [rows, focusedKey]);
-
-  const onKeyDown = (event: React.KeyboardEvent): void => {
-    // 只管焦点就在行上的时候：行里的「更多」按钮有自己的键。
-    if (!(event.target instanceof HTMLElement) || event.target.getAttribute("role") !== "treeitem") return;
-    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || !isTreeKey(event.key)) return;
-    if (menuStore.get()) return;
-    event.preventDefault();
-    const action = treeKeyAction(rows, tabStop, event.key);
-    if (action?.kind === "expand") expandFolder(action.id);
-    else if (action?.kind === "collapse") collapseFolder(action.id);
-    else if (action) {
-      // 先滚过去、把那行渲染出来，再聚焦：目标可能远在可视区外，还没有 DOM。
-      const { key } = rows[action.index];
-      flushSync(() => {
-        scrollToRow(action.index, "nearest");
-        setFocusedKey(key);
-      });
-      focusRow(key);
-    }
-  };
 
   const renderRow = (row: TreeRow, index: number): ReactNode => {
     if (row.kind === "group") return <div className="tree__group">{row.label}</div>;
@@ -826,6 +784,7 @@ function TreeBody(props: TreeProps): ReactNode {
       className={cn("tree", "tree--virtual", props.dropTarget === "root" && "is-drop")}
       style={rows.length ? { height: listHeight(rows.length) } : undefined}
       onKeyDown={onKeyDown}
+      {...focus.focusProps}
       {...holdProps}
       {...dropZoneProps(latest, "root", null)}
     >
@@ -1088,7 +1047,7 @@ async function pickMoveTarget(note: Note): Promise<void> {
   await moveNoteWithFeedback(note.id, choice.id, { announce: true });
 }
 
-/** `pos` / `size` 只有文件树里的行才给：星标和标签两块不是 `role="tree"`，报层级没有意义。 */
+/** `pos` / `size` 只有树（文件、标签）里的行才给；星标是平的列表，行就是按钮。 */
 interface NoteRowProps extends Partial<TreePlace> {
   note: Note;
   depth: number;
@@ -1101,7 +1060,7 @@ interface NoteRowProps extends Partial<TreePlace> {
    */
   dnd?: boolean;
   onOpen: (id: Id) => void;
-  /** 能不能用 Tab 走到；文件树里只有一行能。 */
+  /** 能不能用 Tab 走到；一棵树里只有一行能。 */
   tabStop?: boolean;
   dropTarget?: string | null;
   setDropTarget?: (key: string | null) => void;
@@ -1142,6 +1101,7 @@ const NoteRow = memo(function NoteRow({
   setDropTarget,
 }: NoteRowProps): ReactNode {
   const key = `note:${note.id}`;
+  const inTree = size !== undefined;
   const menu = (x: number, y: number) =>
     openMenu(x, y, [
       { id: "open", label: "打开", icon: "note", run: () => onOpen(note.id) },
@@ -1195,12 +1155,13 @@ const NoteRow = memo(function NoteRow({
 
   return (
     <div
-      role="treeitem"
+      role={inTree ? "treeitem" : "button"}
       tabIndex={tabStop ? 0 : -1}
-      aria-level={size === undefined ? undefined : depth + 1}
+      aria-level={inTree ? depth + 1 : undefined}
       aria-posinset={pos}
       aria-setsize={size}
-      aria-selected={active}
+      aria-selected={inTree ? active : undefined}
+      aria-current={!inTree && active ? "true" : undefined}
       className={cn("tree__row", active && "is-active", dropTarget === key && "is-drop", variant === "list" && "tree__row--stacked")}
       style={{ paddingLeft: 6 + depth * TREE_INDENT }}
       onClick={() => onOpen(note.id)}
@@ -1425,8 +1386,8 @@ function SearchBody({
 
 /*
  * 「标签」页与「文件」页用同一套树的语言：分支 = 标签（`/` 切层级，见 `tagTree()`），
- * 叶子 = 笔记。展开/收起、过滤时命中分支默认展开、点行改 scope（`is-current` 记号）——
- * 行为与 `FolderBranch` 一一对应；标签不是文件，所以不挂拖放与右键菜单。
+ * 叶子 = 笔记，先拍平成行数组（`tagRows.ts`）。展开/收起、过滤时命中分支默认展开、方向键、
+ * 点行改 scope（`is-current` 记号）—— 行为与文件树一一对应；标签不是文件，所以不挂拖放与右键菜单。
  */
 
 /** 展开一个标签分支：同时从「过滤时的收起名单」里摘掉 —— 两个名单不能同时记它。 */
@@ -1466,29 +1427,6 @@ export function revealTag(path: string): void {
   patchUi({ expandedTags: [...current, ...missing] });
 }
 
-/** 过滤后的可见子树：只保留「标签路径命中」或「子树里有命中」的节点。 */
-interface VisibleTagNode {
-  node: TagTreeNode;
-  /** 这个节点下要画的笔记：标签自身命中时是全部（文件夹名命中的同款语义），否则只剩标题命中的。 */
-  notes: Note[];
-  children: VisibleTagNode[];
-}
-
-/** 多关键词 AND（与 `treeFilterFor()` 同一口径）：标签按完整路径、笔记按标题参与匹配。 */
-function filterTagTree(nodes: TagTreeNode[], terms: string[]): VisibleTagNode[] {
-  const result: VisibleTagNode[] = [];
-  for (const node of nodes) {
-    const children = filterTagTree(node.children, terms);
-    const pathHit = terms.length > 0 && terms.every((term) => node.path.toLowerCase().includes(term));
-    const notes = pathHit
-      ? node.notes
-      : node.notes.filter((note) => terms.every((term) => note.title.toLowerCase().includes(term)));
-    if (!pathHit && !notes.length && !children.length) continue;
-    result.push({ node, notes, children });
-  }
-  return result;
-}
-
 function TagsBody({
   library,
   ui,
@@ -1511,32 +1449,23 @@ function TagsBody({
 }): ReactNode {
   const roots = useMemo(() => tagTree(library, { sort: ui.sort }), [library, ui.sort]);
   const terms = useMemo(() => filter.trim().toLowerCase().split(/\s+/).filter(Boolean), [filter]);
-  const visible = useMemo(() => filterTagTree(roots, terms), [roots, terms]);
+  const rows = useMemo(
+    () => flattenTags({ roots, terms, expanded: ui.expandedTags, collapsed: ui.collapsedTags }),
+    [roots, terms, ui.expandedTags, ui.collapsedTags],
+  );
+  // 打开着的笔记可能在几个标签下都有：停在第一处。
+  const currentRow = rows.find((row) => row.kind === "note" && row.note.id === activeId);
+  const focus = useTreeFocus(rows, currentRow?.key ?? null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const onKeyDown = useTreeKeys(rows, focus, {
+    listRef,
+    showRow: (index) => listRef.current?.children[index]?.scrollIntoView({ block: "nearest" }),
+    expand: expandTag,
+    collapse: collapseTag,
+  });
 
-  if (asSearchResult) {
-    if (!visible.length) return null;
-    return (
-      <div className="tree">
-        <div className="tree__group">标签</div>
-        {visible.map((entry) => (
-          <TagBranch
-            key={entry.node.path}
-            entry={entry}
-            depth={0}
-            filtered
-            library={library}
-            ui={ui}
-            scope={scope}
-            activeId={activeId}
-            onScope={onScope}
-            onOpen={onOpen}
-          />
-        ))}
-      </div>
-    );
-  }
-
-  if (!roots.length) {
+  if (!rows.length) {
+    if (asSearchResult) return null;
     return (
       <p className="tree__empty">
         还没有标签。
@@ -1546,27 +1475,40 @@ function TagsBody({
     );
   }
 
+  const tree = (
+    <div ref={listRef} role="tree" aria-label="标签" className="tree" onKeyDown={onKeyDown} {...focus.focusProps}>
+      {rows.map((row, index) => (
+        <div key={row.key} role="none" data-row-key={row.key}>
+          {row.kind === "tag" ? (
+            <TagBranch
+              row={row}
+              current={scope.kind === "tag" && scope.tag === row.node.path}
+              tabStop={index === focus.tabStop}
+              onScope={onScope}
+            />
+          ) : (
+            <NoteRow
+              note={row.note}
+              depth={row.depth}
+              dirty={Boolean(library.dirty[row.note.id])}
+              active={activeId === row.note.id}
+              onOpen={onOpen}
+              pos={row.pos}
+              size={row.size}
+              tabStop={index === focus.tabStop}
+              dnd={false}
+            />
+          )}
+        </div>
+      ))}
+    </div>
+  );
+  // 「标签」这几个字平时由分区标题说（`SectionHeader`）。
+  if (!asSearchResult) return tree;
   return (
     <div className="tree">
-      {/* 「标签」这几个字由分区标题说（`SectionHeader`），这里不再重复一行「全部标签」。 */}
-      {visible.length ? (
-        visible.map((entry) => (
-          <TagBranch
-            key={entry.node.path}
-            entry={entry}
-            depth={0}
-            filtered={terms.length > 0}
-            library={library}
-            ui={ui}
-            scope={scope}
-            activeId={activeId}
-            onScope={onScope}
-            onOpen={onOpen}
-          />
-        ))
-      ) : (
-        <p className="tree__empty">没有匹配「{filter.trim()}」的标签或笔记。</p>
-      )}
+      <div className="tree__group">标签</div>
+      {tree}
     </div>
   );
 }
@@ -1575,90 +1517,51 @@ function TagsBody({
 const SearchTags = memo(TagsBody);
 
 interface TagBranchProps {
-  entry: VisibleTagNode;
-  depth: number;
-  /** 过滤中（筛选框有词）：命中路径默认全展开，`collapsedTags` 是用户手动收下的例外。 */
-  filtered: boolean;
-  library: LibraryState;
-  ui: UiSettings;
-  scope: Scope;
-  activeId: Id | null;
+  row: Extract<TagRow, { kind: "tag" }>;
+  current: boolean;
+  /** 整棵树只有一行能用 Tab 走到。 */
+  tabStop: boolean;
   onScope: (scope: Scope) => void;
-  onOpen: (id: Id) => void;
 }
 
-function TagBranch({ entry, depth, filtered, library, ui, scope, activeId, onScope, onOpen }: TagBranchProps): ReactNode {
-  const { node, notes, children } = entry;
-  const hasChildren = children.length > 0 || notes.length > 0;
-  // 与 `FolderBranch` 同一条规则：平时看 `expandedTags`；过滤时默认全展开（命中要一眼看得见）。
-  const open = filtered ? !ui.collapsedTags.includes(node.path) : ui.expandedTags.includes(node.path);
-  const current = scope.kind === "tag" && scope.tag === node.path;
+/** 标签那一行。它下面的子标签和笔记是行数组里的后续行，不在这里渲染。 */
+function TagBranch({ row, current, tabStop, onScope }: TagBranchProps): ReactNode {
+  const { node, depth, open, hasChildren, pos, size } = row;
+  const toggle = (): void => {
+    onScope({ kind: "tag", tag: node.path });
+    if (open) collapseTag(node.path);
+    else expandTag(node.path);
+  };
 
   return (
-    <>
-      <div
-        role="treeitem"
-        tabIndex={0}
-        aria-expanded={hasChildren ? open : undefined}
-        aria-selected={false}
-        aria-current={current ? "true" : undefined}
-        className={cn("tree__row", current && "is-current")}
-        style={{ paddingLeft: 6 + depth * TREE_INDENT }}
-        onClick={() => {
-          onScope({ kind: "tag", tag: node.path });
-          if (open) collapseTag(node.path);
-          else expandTag(node.path);
-        }}
-        onKeyDown={(event) => {
-          if (event.target !== event.currentTarget) return;
-          if (event.key !== "Enter" && event.key !== " ") return;
-          event.preventDefault();
-          onScope({ kind: "tag", tag: node.path });
-          if (open) collapseTag(node.path);
-          else expandTag(node.path);
-        }}
-      >
-        {/* 同文件夹：`#` 本身就是开合记号（展开时转一个角度、上强调色），不再另挂箭头。 */}
-        <span className={cn("tree__icon", "tree__icon--toggle", "tree__icon--hash", open && "is-open", !hasChildren && "is-leaf")}>
-          <Icon name="hash" size={13} />
-        </span>
-        {/* 子标签只显示最后一段；完整路径放悬浮提示里，重名时靠它分辨。 */}
-        <span className="tree__label truncate" title={node.path === node.name ? undefined : `#${node.path}`}>
-          {node.name}
-        </span>
-        {/* 收起时才显示计数：展开后子项自己会说话（与文件夹行的写法一致）。 */}
-        {!open && node.total ? <span className="tree__meta">{node.total}</span> : null}
-      </div>
-
-      {open ? (
-        <>
-          {children.map((child) => (
-            <TagBranch
-              key={child.node.path}
-              entry={child}
-              depth={depth + 1}
-              filtered={filtered}
-              library={library}
-              ui={ui}
-              scope={scope}
-              activeId={activeId}
-              onScope={onScope}
-              onOpen={onOpen}
-            />
-          ))}
-          {notes.map((note) => (
-            <NoteRow
-              key={note.id}
-              note={note}
-              depth={depth + 1}
-              dirty={Boolean(library.dirty[note.id])}
-              active={activeId === note.id}
-              onOpen={onOpen}
-              dnd={false}
-            />
-          ))}
-        </>
-      ) : null}
-    </>
+    <div
+      role="treeitem"
+      tabIndex={tabStop ? 0 : -1}
+      aria-level={depth + 1}
+      aria-posinset={pos}
+      aria-setsize={size}
+      aria-expanded={hasChildren ? open : undefined}
+      aria-selected={false}
+      aria-current={current ? "true" : undefined}
+      className={cn("tree__row", current && "is-current")}
+      style={{ paddingLeft: 6 + depth * TREE_INDENT }}
+      onClick={toggle}
+      onKeyDown={(event) => {
+        if (!isRowActivation(event)) return;
+        event.preventDefault();
+        toggle();
+      }}
+    >
+      {/* 同文件夹：`#` 本身就是开合记号（展开时转一个角度、上强调色），不再另挂箭头。 */}
+      <span className={cn("tree__icon", "tree__icon--toggle", "tree__icon--hash", open && "is-open", !hasChildren && "is-leaf")}>
+        <Icon name="hash" size={13} />
+      </span>
+      {/* 子标签只显示最后一段；完整路径放悬浮提示里，重名时靠它分辨。 */}
+      <span className="tree__label truncate" title={node.path === node.name ? undefined : `#${node.path}`}>
+        {node.name}
+      </span>
+      {/* 收起时才显示计数：展开后子项自己会说话（与文件夹行的写法一致）。 */}
+      {!open && node.total ? <span className="tree__meta">{node.total}</span> : null}
+    </div>
   );
 }
