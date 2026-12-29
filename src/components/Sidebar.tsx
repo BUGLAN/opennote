@@ -39,10 +39,13 @@ import type { EntryOptions } from "../data/entryOptions";
 import { noteKind, type Folder, type Id, type Note, type SidebarSections, type UiSettings } from "../data/types";
 import { getUi, patchUi, themeKind } from "../data/ui";
 import type { WorkspaceRecord } from "../data/workspaces";
+import { topLevelItems, type TreeItem } from "../data/treeBatch";
+import { CANVAS_NOTE_DRAG_MIME } from "../canvas/types";
 import { isCapacitorNative } from "../fs";
 import { askConfirm, askFolder, askText } from "../lib/dialogs";
 import { copyPathToClipboard, noteAbsolutePath } from "../lib/notePath";
 import { sealIconUrl } from "../lib/sealIcon";
+import { createStore, useStore } from "../lib/store";
 import { notify } from "../lib/toast";
 import type { UpdateAction, UpdateView } from "../lib/updateView";
 import { cn, excerpt, formatRelativeTime } from "../lib/utils";
@@ -50,7 +53,9 @@ import { Icon, type IconName } from "./Icons";
 import { menuStore, openMenu, type MenuItem } from "./Overlays";
 import { createTreeRows, folderRowKey, noteRowKey, type TreeFilter, type TreePlace, type TreeRow } from "./fileTreeRows";
 import { flattenTags, type TagRow } from "./tagRows";
+import { batchMenu, moveBatch } from "./treeBatchMenu";
 import { createTreeLocator } from "./treeLocate";
+import { anchorAt, itemKey, NO_SELECTION, pruneSelection, remapSelection, selectedItems, selectRange, toggleRow } from "./treeSelect";
 import { useTreeFocus, useTreeKeys } from "./useTreeFocus";
 import { listHeight, ROW_PITCH, useVirtualRows, type VirtualRows } from "./virtualRows";
 import { openShareDialog, type ShareMode } from "../lib/share";
@@ -139,7 +144,7 @@ export interface SidebarProps {
 const TREE_INDENT = 16;
 
 /** Drag state lives outside React: it only matters between two native events. */
-let dragPayload: { kind: "note" | "folder"; id: Id } | null = null;
+let dragPayload: readonly TreeItem[] | null = null;
 
 export function currentFolderId(scope: Scope): Id | null {
   return scope.kind === "folder" ? scope.id : null;
@@ -246,20 +251,19 @@ export function Sidebar(rawProps: SidebarProps): ReactNode {
   );
 
   const handleDrop = (folderId: Id | null) => {
-    const payload = dragPayload;
+    const items = dragPayload;
     dragPayload = null;
     setDropTarget(null);
-    if (!payload) return;
-    if (payload.kind === "note") {
-      void moveNoteWithFeedback(payload.id, folderId);
-      return;
-    }
-    if (folderId === payload.id) return;
-    if (folderId && descendantFolderIds(payload.id, library.folders).includes(folderId)) {
+    if (!items) return;
+    const folders = items.filter((item) => item.kind === "folder");
+    if (folders.some((folder) => folder.id === folderId)) return;
+    if (folderId && folders.some((folder) => descendantFolderIds(folder.id, library.folders).includes(folderId))) {
       notify("不能把文件夹移动到它自己的子目录里", { kind: "danger" });
       return;
     }
-    moveFolder(payload.id, folderId);
+    if (items.length > 1) void moveBatch(items, folderId);
+    else if (folders.length) moveFolder(folders[0].id, folderId);
+    else void moveNoteWithFeedback(items[0].id, folderId);
   };
 
   return (
@@ -684,6 +688,32 @@ interface TreeProps extends SidebarProps {
   filter?: TreeFilter | null;
 }
 
+/** 行上的点击、菜单、拖放先问这里：和多选有关的由树处理（选中了什么存在树上，不在行里）。 */
+interface RowActions {
+  /** 是增减、连选就处理掉并返回 `true`；普通点击返回 `false`，由行自己打开或开合。 */
+  pick: (event: React.MouseEvent, key: string) => boolean;
+  /** 点的是选中的那一批就给批量菜单，否则取消选中、给这一行自己的菜单。 */
+  menu: (key: string, own: MenuItem[]) => MenuItem[];
+  dragStart: (event: React.DragEvent, item: TreeItem) => void;
+  dropOnNote: (note: Note) => void;
+}
+
+/** 触屏没有 Ctrl / Shift：从行的菜单进多选，选着的时候点一下就是增减。 */
+function isTouch(): boolean {
+  return window.matchMedia("(pointer: coarse)").matches;
+}
+
+/** 拖一批时跟着指针走的牌子：浏览器自带的只画得出被拖的那一行。 */
+function setBatchDragImage(event: React.DragEvent, count: number): void {
+  const badge = document.createElement("div");
+  badge.className = "tree__drag-badge";
+  badge.textContent = `${count} 项`;
+  document.body.append(badge);
+  event.dataTransfer.setDragImage(badge, -12, -8);
+  // 浏览器在这一拍之后才截图。
+  setTimeout(() => badge.remove());
+}
+
 /** 拖放的落点：文件夹行 = 移进那个文件夹，整棵树的空白处 = 移到根目录。 */
 function dropZoneProps(latest: RefObject<TreeProps>, key: string, folderId: Id | null) {
   return {
@@ -725,12 +755,82 @@ function TreeBody(props: TreeProps): ReactNode {
     editingKey: currentKey,
     tabStop,
   });
-  const onKeyDown = useTreeKeys(rows, focus, {
+
+  /* 多选（规则见 `treeSelect.ts`）。路径改名和笔记库在同一拍里换，所以放 store，不放 React state。 */
+  const [selectionStore] = useState(() => createStore(NO_SELECTION));
+  const selection = useStore(selectionStore);
+  useEffect(() => onIdsRemapped((replace) => selectionStore.set((prev) => remapSelection(prev, replace))), [selectionStore]);
+  useLayoutEffect(() => selectionStore.set((prev) => pruneSelection(prev, rows)), [selectionStore, rows]);
+  // 换了当前笔记（标签栏、搜索……）：还没选东西时，连选从它算起。
+  useLayoutEffect(() => {
+    if (currentKey !== null) selectionStore.set((prev) => (prev.keys.size ? prev : anchorAt(currentKey)));
+  }, [selectionStore, currentKey]);
+
+  const moveFocus = useTreeKeys(rows, focus, {
     listRef,
     showRow: (index) => scrollToRow(index, "nearest"),
     expand: expandFolder,
     collapse: collapseFolder,
+    onMove: (from, to, extend) =>
+      selectionStore.set((prev) => (extend ? selectRange(rows, prev.keys.size ? prev.anchor : from, to) : anchorAt(to))),
   });
+  const onKeyDown = (event: React.KeyboardEvent): void => {
+    if (event.key === "Escape" && selection.keys.size) {
+      event.stopPropagation();
+      selectionStore.set(anchorAt(selection.anchor));
+      return;
+    }
+    // 回车、空格和普通点击一样：行自己打开或开合，选中的那一批放掉。
+    if ((event.key === "Enter" || event.key === " ") && (event.target as HTMLElement).getAttribute("role") === "treeitem") {
+      selectionStore.set(anchorAt(focus.focusedKey));
+    }
+    moveFocus(event);
+  };
+
+  const rowActions = useRef<RowActions>(null!);
+  rowActions.current = {
+    pick: (event, key) => {
+      if (event.shiftKey) selectionStore.set(selectRange(rows, selection.anchor, key));
+      else if (event.ctrlKey || event.metaKey || (selection.keys.size > 0 && isTouch())) selectionStore.set(toggleRow(selection, key));
+      else {
+        selectionStore.set(anchorAt(key));
+        return false;
+      }
+      return true;
+    },
+    menu: (key, own) => {
+      if (selection.keys.size > 1 && selection.keys.has(key)) {
+        const items = batchMenu(selectedItems(selection, rows));
+        return isTouch()
+          ? [...items, { id: "unselect", label: "取消多选", icon: "close", separatorBefore: true, run: () => selectionStore.set(NO_SELECTION) }]
+          : items;
+      }
+      if (!selection.keys.has(key)) selectionStore.set(anchorAt(key));
+      return isTouch()
+        ? [...own, { id: "select", label: "多选", icon: "check", separatorBefore: true, run: () => selectionStore.set(toggleRow(NO_SELECTION, key)) }]
+        : own;
+    },
+    dragStart: (event, item) => {
+      const dragged = selection.keys.has(itemKey(item)) ? selectedItems(selection, rows) : [item];
+      dragPayload = topLevelItems(dragged);
+      if (dragPayload.length > 1) setBatchDragImage(event, dragPayload.length);
+      /*
+       * 拖到画布的约定（`CANVAS_NOTE_DRAG_MIME`）：每行一个笔记 id，文件夹不算。
+       * 树内拖放只认 `dragPayload`，不看这一份。
+       */
+      const notes = dragged.filter((entry) => entry.kind === "note").map((entry) => entry.id);
+      if (!notes.length) return;
+      event.dataTransfer.setData(CANVAS_NOTE_DRAG_MIME, notes.join("\n"));
+      event.dataTransfer.effectAllowed = "copy";
+    },
+    dropOnNote: (note) => {
+      // 拖到另一篇笔记上 = 拖进它所在的那个文件夹；只拖文件夹时不算。
+      const items = dragPayload ?? [];
+      if (items.some((item) => item.kind === "note") && !items.some((item) => item.id === note.id)) props.onDropOn(note.folderId);
+      dragPayload = null;
+      props.setDropTarget(null);
+    },
+  };
 
   const { handle } = props;
   useLayoutEffect(() => {
@@ -756,6 +856,8 @@ function TreeBody(props: TreeProps): ReactNode {
           pos={row.pos}
           size={row.size}
           tabStop={index === tabStop}
+          selected={selection.keys.has(row.key)}
+          actions={rowActions}
           latest={latest}
         />
       );
@@ -770,6 +872,8 @@ function TreeBody(props: TreeProps): ReactNode {
         pos={row.pos}
         size={row.size}
         tabStop={index === tabStop}
+        selected={selection.keys.has(row.key)}
+        actions={rowActions}
         dropTarget={props.dropTarget}
         setDropTarget={props.setDropTarget}
       />
@@ -781,6 +885,7 @@ function TreeBody(props: TreeProps): ReactNode {
       ref={listRef}
       role={rows.length ? "tree" : undefined}
       aria-label={rows.length ? "文件树" : undefined}
+      aria-multiselectable={rows.length ? true : undefined}
       className={cn("tree", "tree--virtual", props.dropTarget === "root" && "is-drop")}
       style={rows.length ? { height: listHeight(rows.length) } : undefined}
       onKeyDown={onKeyDown}
@@ -843,6 +948,9 @@ interface BranchProps extends TreePlace {
   drop: boolean;
   /** 整棵树只有一行能用 Tab 走到。 */
   tabStop: boolean;
+  /** 在多选的那一批里。 */
+  selected: boolean;
+  actions: RefObject<RowActions>;
   latest: RefObject<TreeProps>;
 }
 
@@ -858,6 +966,8 @@ const FolderBranch = memo(function FolderBranch({
   pos,
   size,
   tabStop,
+  selected,
+  actions,
   latest,
 }: BranchProps): ReactNode {
   /*
@@ -874,6 +984,8 @@ const FolderBranch = memo(function FolderBranch({
     if (open) collapseFolder(folder.id);
     else expandFolder(folder.id);
   };
+  const key = folderRowKey(folder.id);
+  const menu = (x: number, y: number) => openMenu(x, y, actions.current.menu(key, folderMenu(folder, latest.current)));
 
   return (
     <div
@@ -883,12 +995,14 @@ const FolderBranch = memo(function FolderBranch({
       aria-posinset={pos}
       aria-setsize={size}
       aria-expanded={hasChildren ? open : undefined}
-      aria-selected={false}
+      aria-selected={selected}
       aria-current={current ? "true" : undefined}
       draggable
-      className={cn("tree__row", current && "is-current", drop && "is-drop")}
+      className={cn("tree__row", current && "is-current", selected && "is-selected", drop && "is-drop")}
       style={{ paddingLeft: 6 + depth * TREE_INDENT }}
-      onClick={toggle}
+      onClick={(event) => {
+        if (!actions.current.pick(event, key)) toggle();
+      }}
       onKeyDown={(event) => {
         if (!isRowActivation(event)) return;
         event.preventDefault();
@@ -896,16 +1010,14 @@ const FolderBranch = memo(function FolderBranch({
       }}
       onContextMenu={(event) => {
         event.preventDefault();
-        openMenu(event.clientX, event.clientY, folderMenu(folder, latest.current));
+        menu(event.clientX, event.clientY);
       }}
-      onDragStart={() => {
-        dragPayload = { kind: "folder", id: folder.id };
-      }}
+      onDragStart={(event) => actions.current.dragStart(event, { kind: "folder", id: folder.id })}
       onDragEnd={() => {
         dragPayload = null;
         latest.current.setDropTarget(null);
       }}
-      {...dropZoneProps(latest, folderRowKey(folder.id), folder.id)}
+      {...dropZoneProps(latest, key, folder.id)}
     >
       {/*
         没有单独的展开箭头：文件夹图标本身就是开合的记号（合上 / 打开两张图，切换时轻轻一弹），
@@ -925,7 +1037,7 @@ const FolderBranch = memo(function FolderBranch({
           onClick={(event) => {
             event.stopPropagation();
             const rect = (event.target as HTMLElement).getBoundingClientRect();
-            openMenu(rect.left, rect.bottom, folderMenu(folder, latest.current));
+            menu(rect.left, rect.bottom);
           }}
         >
           <Icon name="more" size={13} />
@@ -1062,6 +1174,9 @@ interface NoteRowProps extends Partial<TreePlace> {
   onOpen: (id: Id) => void;
   /** 能不能用 Tab 走到；一棵树里只有一行能。 */
   tabStop?: boolean;
+  /** 在多选的那一批里；只有文件树里的行能多选，别处不传。 */
+  selected?: boolean;
+  actions?: RefObject<RowActions>;
   dropTarget?: string | null;
   setDropTarget?: (key: string | null) => void;
 }
@@ -1097,13 +1212,16 @@ const NoteRow = memo(function NoteRow({
   pos,
   size,
   tabStop = true,
+  selected,
+  actions,
   dropTarget,
   setDropTarget,
 }: NoteRowProps): ReactNode {
   const key = `note:${note.id}`;
   const inTree = size !== undefined;
+  const openRowMenu = (x: number, y: number, own: MenuItem[]) => openMenu(x, y, actions ? actions.current.menu(key, own) : own);
   const menu = (x: number, y: number) =>
-    openMenu(x, y, [
+    openRowMenu(x, y, [
       { id: "open", label: "打开", icon: "note", run: () => onOpen(note.id) },
       { id: "star", label: note.starred ? "取消星标" : "加星标", icon: "star", run: () => setStarred(note.id, !note.starred) },
       {
@@ -1160,11 +1278,13 @@ const NoteRow = memo(function NoteRow({
       aria-level={inTree ? depth + 1 : undefined}
       aria-posinset={pos}
       aria-setsize={size}
-      aria-selected={inTree ? active : undefined}
-      aria-current={!inTree && active ? "true" : undefined}
-      className={cn("tree__row", active && "is-active", dropTarget === key && "is-drop", variant === "list" && "tree__row--stacked")}
+      aria-selected={inTree ? (selected ?? active) : undefined}
+      aria-current={(!inTree || selected !== undefined) && active ? "true" : undefined}
+      className={cn("tree__row", active && "is-active", selected && "is-selected", dropTarget === key && "is-drop", variant === "list" && "tree__row--stacked")}
       style={{ paddingLeft: 6 + depth * TREE_INDENT }}
-      onClick={() => onOpen(note.id)}
+      onClick={(event) => {
+        if (!actions?.current.pick(event, key)) onOpen(note.id);
+      }}
       onKeyDown={(event) => {
         if (!isRowActivation(event)) return;
         event.preventDefault();
@@ -1177,16 +1297,7 @@ const NoteRow = memo(function NoteRow({
       {...(dnd
         ? {
             draggable: true,
-            onDragStart: (event: React.DragEvent) => {
-              dragPayload = { kind: "note", id: note.id };
-              /*
-               * 画布侧拖拽契约（与并行队友共享，一字不改）：额外带
-               * `application/x-opennote-note` = 笔记 id 纯字符串，`effectAllowed` 为 copy。
-               * 树内拖放仍只认模块级 dragPayload，这条 setData 不参与树内判定。
-               */
-              event.dataTransfer.setData("application/x-opennote-note", note.id);
-              event.dataTransfer.effectAllowed = "copy";
-            },
+            onDragStart: (event: React.DragEvent) => actions?.current.dragStart(event, { kind: "note", id: note.id }),
             onDragEnd: () => {
               dragPayload = null;
               setDropTarget?.(null);
@@ -1198,13 +1309,7 @@ const NoteRow = memo(function NoteRow({
             onDrop: (event: React.DragEvent) => {
               event.preventDefault();
               event.stopPropagation();
-              // 拖到另一篇笔记上 = 拖进它所在的那个目录。走**同一个**带反馈的入口，
-              // 否则同一次移动从菜单走会报「图没跟上」、从拖放走就静默丢图。
-              if (dragPayload?.kind === "note" && dragPayload.id !== note.id) {
-                void moveNoteWithFeedback(dragPayload.id, note.folderId);
-              }
-              dragPayload = null;
-              setDropTarget?.(null);
+              actions?.current.dropOnNote(note);
             },
           }
         : {})}

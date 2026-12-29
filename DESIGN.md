@@ -1364,6 +1364,8 @@ hover：--paper-3 底 + --ink 字 + 图标转 --accent
 
 **侧栏两棵树（文件、标签）的键盘与文件树的定位**：每棵树只有一个 Tab 停留点（有焦点的行 → 当前笔记 → 第一行），方向键按 WAI-ARIA 的 tree 模式走（规则 `components/treeKeys.ts`，焦点 `components/useTreeFocus.ts`）；标签树也先拍平成行数组（`components/tagRows.ts`），同一篇笔记在几个标签下各一行，行的 key 带着标签路径。星标是平的列表（`role="list"`），行是按钮。层级、同级序号和总数写在行上，因为文件树里没渲染的行读屏数不到。当前笔记换了才自动展开并滚到它（`components/treeLocate.ts`），打字、保存、同步、改名都不触发；从侧栏里点开的不滚。
 
+**文件树多选**（规则在 `components/treeSelect.ts`）：Ctrl/⌘ + 点击增减，Shift + 点击、Shift + ↑ / ↓ 连选，Esc 或普通点击放掉；触屏从行的菜单选「多选」进入，之后点一下就是增减。选中的行是中性墨色底（`is-selected`），和「当前笔记」的强调色底（`is-active`）、「新建落点」的左侧竖条（`is-current`）分开，可以叠在同一行上。选中的只算看得见的行：文件夹一收起，里面的就放掉。批量移动、移到回收站只说一次结果，撤销也是整批（`data/treeBatch.ts`）。
+
 **共通的实现约定**：行元素一律是 `<button>`（或 `role="button"`）而不是 `<div onclick>`；文字列一律 `min-width: 0` + `overflow: hidden` + `text-overflow: ellipsis` + `white-space: nowrap` 三件套。
 
 ### 面板与浮层

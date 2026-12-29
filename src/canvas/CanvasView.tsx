@@ -1088,8 +1088,8 @@ function CanvasSurface(props: CanvasViewProps): ReactNode {
   const onHostDrop = useCallback(
     (event: ReactDragEvent<HTMLDivElement>) => {
       const position = instance.screenToFlowPosition({ x: event.clientX, y: event.clientY });
-      const noteId = event.dataTransfer.getData(CANVAS_NOTE_DRAG_MIME);
-      if (!noteId) {
+      const noteIds = event.dataTransfer.getData(CANVAS_NOTE_DRAG_MIME).split("\n").filter(Boolean);
+      if (!noteIds.length) {
         // 不含图片就不拦：放给 App 的全局拖入导入（Markdown 等照旧进笔记本）。
         // 含图片则由画布接管 —— preventDefault 让全局那条跳过，其余文件如实告知被忽略。
         const files = Array.from(event.dataTransfer.files);
@@ -1101,12 +1101,12 @@ function CanvasSurface(props: CanvasViewProps): ReactNode {
         return;
       }
       event.preventDefault();
-      const info = propsRef.current.getNoteInfo(noteId);
-      if (!info || !info.exists) {
-        notify("拖入的笔记在当前工作区里不存在");
-        return;
-      }
-      addFileCard(noteId, position);
+      const present = noteIds.filter((id) => propsRef.current.getNoteInfo(id)?.exists);
+      if (present.length < noteIds.length) notify("拖入的笔记在当前工作区里不存在");
+      // 和一次拖进多张图片一样错开一点，不叠成一张。
+      present.forEach((id, index) => {
+        addFileCard(id, { x: position.x + index * PASTE_OFFSET, y: position.y + index * PASTE_OFFSET });
+      });
     },
     [addFileCard, dropImageFiles, instance],
   );

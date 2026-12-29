@@ -159,7 +159,7 @@ export function isCanvasColorPreset(value: unknown): value is CanvasColorPreset 
 
 /**
  * 画布侧消费的笔记拖拽 MIME（与侧栏源侧共享的契约，一字不改）：
- * data 为笔记 id（工作区相对路径）纯字符串。
+ * data 为笔记 id（工作区相对路径）；一次拖多篇时每行一个。
  */
 export const CANVAS_NOTE_DRAG_MIME = "application/x-opennote-note";
 

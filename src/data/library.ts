@@ -2438,6 +2438,11 @@ export interface MoveNoteResult {
 
 const NO_MOVE: MoveNoteResult = { path: null, assetsWarning: null };
 
+/** `collectWarning`：附件告警不当场报，放进返回值里，由批量操作合并成一条说。 */
+interface WarningOptions {
+  collectWarning?: boolean;
+}
+
 export async function moveNote(id: Id, folderId: Id | null): Promise<MoveNoteResult> {
   const note = libraryStore.get().notes[id];
   const target = backend;
@@ -2545,10 +2550,11 @@ async function rebaseNoteAssets(
   return { content: next, warning: null };
 }
 
-export async function trashNote(id: Id): Promise<void> {
+/** `path` 是笔记在回收站里的路径。 */
+export async function trashNote(id: Id, options: WarningOptions = {}): Promise<MoveNoteResult> {
   const note = libraryStore.get().notes[id];
   const target = backend;
-  if (!note || !target) return;
+  if (!note || !target) return NO_MOVE;
   const requested = joinPath(TRASH_DIR, id);
   const taken = new Set(Object.keys(libraryStore.get().trash));
   try {
@@ -2563,7 +2569,7 @@ export async function trashNote(id: Id): Promise<void> {
     // 否则「删了再恢复」或「在回收站里看一眼」时图片全是裂图（而且不报错）。
     const assets = await rebaseNoteAssets(target, id, trashPath, legacy.moved);
     const warning = combineWarnings(legacy.warning, assets.warning);
-    if (warning) reportError(new Error(warning), "已移入回收站，但附件未完全处理");
+    if (warning && !options.collectWarning) reportError(new Error(warning), "已移入回收站，但附件未完全处理");
     // 画布视口跟到回收站路径下：恢复时还要用（restoreNote 会把它搬到最终路径）。
     moveCanvasViewport(id, trashPath);
     const current = libraryStore.get().notes[id] ?? note;
@@ -2587,15 +2593,18 @@ export async function trashNote(id: Id): Promise<void> {
       };
     });
     closeTab(id);
+    return { path: trashPath, assetsWarning: warning };
   } catch (error) {
     reportError(error, "移入回收站失败");
+    return NO_MOVE;
   }
 }
 
-export async function restoreNote(id: Id): Promise<void> {
+/** `id` 是笔记在回收站里的路径；返回的 `path` 是恢复后的路径。 */
+export async function restoreNote(id: Id, options: WarningOptions = {}): Promise<MoveNoteResult> {
   const note = libraryStore.get().trash[id];
   const target = backend;
-  if (!note || !target) return;
+  if (!note || !target) return NO_MOVE;
   const original = id.startsWith(`${TRASH_DIR}/`) ? id.slice(TRASH_DIR.length + 1) : baseName(id);
   const taken = new Set(Object.keys(libraryStore.get().notes));
   try {
@@ -2619,7 +2628,7 @@ export async function restoreNote(id: Id): Promise<void> {
     // 共享 `.assets/` 的引用按恢复后的路径重算前缀（回收站深两层，回来就要去掉）。
     const assets = await rebaseNoteAssets(target, id, nextPath, legacy.moved);
     const warning = combineWarnings(legacy.warning, assets.warning);
-    if (warning) reportError(new Error(warning), "已恢复，但附件未完全处理");
+    if (warning && !options.collectWarning) reportError(new Error(warning), "已恢复，但附件未完全处理");
     // 恢复后的路径可能带序号（`第一章 2.md`）：视口的键跟着落到最终路径上。
     moveCanvasViewport(id, nextPath);
     setState((prev) => {
@@ -2659,10 +2668,12 @@ export async function restoreNote(id: Id): Promise<void> {
         activeId: ui.activeId === id ? nextPath : ui.activeId,
       });
     }
+    return { path: nextPath, assetsWarning: warning };
   } catch (error) {
     await rescanWorkspace().catch(() => undefined);
     // 重扫会按「扫描期间的新错误」清理旧 error；恢复失败本身必须留在界面上。
     reportError(error, "恢复失败");
+    return NO_MOVE;
   }
 }
 
@@ -2932,11 +2943,13 @@ export function isDescendant(candidate: Id, ancestor: Id): boolean {
   return descendantFolderIds(ancestor).includes(candidate);
 }
 
-export async function deleteFolder(id: Id, mode: "trash" | "promote"): Promise<void> {
+/** `trash` 时返回文件夹在回收站里的路径（撤回要用，见 `restoreFolder`）；没删成、或只删文件夹时是 `null`。 */
+export async function deleteFolder(id: Id, mode: "trash" | "promote"): Promise<Id | null> {
   const folder = libraryStore.get().folders[id];
   const target = backend;
-  if (!folder || !target) return;
+  if (!folder || !target) return null;
   const within = (path: Id): boolean => path === id || path.startsWith(`${id}/`);
+  let trashed: Id | null = null;
   try {
     await flushAll();
     if (mode === "trash") {
@@ -2946,6 +2959,7 @@ export async function deleteFolder(id: Id, mode: "trash" | "promote"): Promise<v
       // Move the entire directory, including nested notes and their assets,
       // before touching the in-memory tree. No recursive delete follows this.
       await target.move(id, trashPath);
+      trashed = trashPath;
       await moveHistory(target, id, trashPath);
       meta = {
         ...meta,
@@ -2991,13 +3005,41 @@ export async function deleteFolder(id: Id, mode: "trash" | "promote"): Promise<v
     reportError(error, "删除文件夹失败");
     await rescanWorkspace().catch(() => undefined);
   }
+  return trashed;
 }
 
-export async function moveFolder(id: Id, parentId: Id | null): Promise<void> {
+/**
+ * 把 `deleteFolder(id, "trash")` 移走的文件夹整个搬回原处（里面的附件、空文件夹一起），
+ * 返回落到的路径；原处已经有同名的就带序号。
+ */
+export async function restoreFolder(trashPath: Id, id: Id): Promise<Id | null> {
+  const target = backend;
+  if (!target) return null;
+  try {
+    await flushAll();
+    const nextPath = await resolveAvailablePath(target, id, new Set(), trashPath);
+    await target.move(trashPath, nextPath);
+    remapIds(trashPath, nextPath, { prefix: true });
+    await moveHistory(target, trashPath, nextPath);
+    // 进回收站时画布里的引用没动过，还是原路径：只有换了名字才要改写。
+    if (nextPath !== id) rewriteCanvasRefs(id, nextPath, { prefix: true });
+    await flushMeta();
+    await rescanWorkspace();
+    for (const ancestor of ancestorPaths(nextPath)) if (ancestor !== nextPath) expandFolder(ancestor);
+    return nextPath;
+  } catch (error) {
+    await rescanWorkspace().catch(() => undefined);
+    reportError(error, "恢复文件夹失败");
+    return null;
+  }
+}
+
+/** 返回移动后的路径；没移成、或路径没变时是 `null`。 */
+export async function moveFolder(id: Id, parentId: Id | null): Promise<Id | null> {
   const folder = libraryStore.get().folders[id];
   const target = backend;
-  if (!folder || !target || (folder.parentId ?? null) === (parentId ?? null)) return;
-  if (parentId && (parentId === id || isDescendant(parentId, id))) return;
+  if (!folder || !target || (folder.parentId ?? null) === (parentId ?? null)) return null;
+  if (parentId && (parentId === id || isDescendant(parentId, id))) return null;
   const nextPath = joinPath(parentId ?? "", baseName(id));
   try {
     // A folder name that already exists under a different casing is the same
@@ -3007,15 +3049,17 @@ export async function moveFolder(id: Id, parentId: Id | null): Promise<void> {
       throw new Error(`目标文件夹已存在：${nextPath}`);
     }
     await flushAll();
-    if (nextPath.toLowerCase() === id.toLowerCase()) return;
+    if (nextPath.toLowerCase() === id.toLowerCase()) return null;
     await target.move(id, nextPath);
     remapIds(id, nextPath, { prefix: true });
     await moveHistory(target, id, nextPath);
     // 目录整体搬家 ⇒ 目录下所有笔记的路径都换了前缀，画布引用按前缀跟随。
     rewriteCanvasRefs(id, nextPath, { prefix: true });
     if (parentId) expandFolder(parentId);
+    return nextPath;
   } catch (error) {
     reportError(error, "移动文件夹失败");
+    return null;
   }
 }
 
@@ -3048,8 +3092,9 @@ export function folderPathLabel(id: Id | null, folders = libraryStore.get().fold
  *
  * `currentFolderId` 那一项标成 `disabled`：把笔记移到它已经在的目录是一次空操作，
  * 与其让用户白点一次、再由数据层静默 return，不如在界面上就说「你已经在这儿了」。
+ * 一次移一批、它们又不在同一个目录时没有「当前」，传 `undefined`。
  */
-export function folderChoiceList(currentFolderId: Id | null, state = libraryStore.get()): FolderChoice[] {
+export function folderChoiceList(currentFolderId: Id | null | undefined, state = libraryStore.get()): FolderChoice[] {
   const out: FolderChoice[] = [];
   const walk = (parentId: Id | null, depth: number): void => {
     for (const folder of childFolders(state, parentId)) {
@@ -3164,7 +3209,8 @@ function remapIds(oldId: Id, newId: Id, options: { prefix?: boolean } = {}): voi
     const next: Record<Id, Folder> = {};
     for (const [key, folder] of Object.entries(folders)) {
       const id = replace(key);
-      next[id] = { ...folder, id, parentId: folder.parentId ? replace(folder.parentId) : null, name: baseName(id) };
+      // 上一层从新路径取：被移动的那个文件夹自己换了父级，旧 `parentId` 推不出来。
+      next[id] = id === key ? folder : { ...folder, id, parentId: parentPath(id) || null, name: baseName(id) };
     }
     return next;
   });
@@ -3203,6 +3249,8 @@ function remapIds(oldId: Id, newId: Id, options: { prefix?: boolean } = {}): voi
   const patch: Record<string, unknown> = {};
   if (ui.activeId) patch.activeId = replace(ui.activeId);
   if (ui.tabs.some((tab) => replace(tab) !== tab)) patch.tabs = ui.tabs.map(replace);
+  // 开着的文件夹改名、移动之后还开着（树里选中的行也就还看得见）。
+  if (ui.expanded.some((folder) => replace(folder) !== folder)) patch.expanded = ui.expanded.map(replace);
   if (Object.keys(patch).length) patchUi(patch as never);
   meta = {
     ...meta,

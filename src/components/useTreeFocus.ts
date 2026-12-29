@@ -49,12 +49,15 @@ export function useTreeKeys(
     showRow,
     expand,
     collapse,
+    onMove,
   }: {
     listRef: RefObject<HTMLElement | null>;
     /** 把第几行滚进可视区。 */
     showRow: (index: number) => void;
     expand: (id: Id) => void;
     collapse: (id: Id) => void;
+    /** 方向键把焦点从 `from` 移到了 `to`。给了它的树能多选：按着 Shift 是连选（`extend`）。 */
+    onMove?: (from: string | null, to: string, extend: boolean) => void;
   },
 ): (event: KeyboardEvent) => void {
   const focusRow = (key: string): void => {
@@ -86,7 +89,8 @@ export function useTreeKeys(
   return (event) => {
     // 只管焦点就在行上的时候：行里的「更多」按钮有自己的键。
     if (!(event.target instanceof HTMLElement) || event.target.getAttribute("role") !== "treeitem") return;
-    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || !isTreeKey(event.key)) return;
+    if (event.ctrlKey || event.metaKey || event.altKey || !isTreeKey(event.key)) return;
+    if (event.shiftKey && (!onMove || event.key === "ArrowLeft" || event.key === "ArrowRight")) return;
     if (menuStore.get()) return;
     event.preventDefault();
     const action = treeKeyAction(rows, tabStop, event.key);
@@ -98,6 +102,7 @@ export function useTreeKeys(
       flushSync(() => {
         showRow(action.index);
         setFocusedKey(key);
+        onMove?.(rows[tabStop]?.key ?? null, key, event.shiftKey);
       });
       focusRow(key);
     }

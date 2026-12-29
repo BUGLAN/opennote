@@ -982,6 +982,30 @@
   color: var(--accent);
 }
 
+/*
+ * 多选选中的行：中性的墨色底，比悬停深一档。不用强调色 —— 那是「编辑器里打开的那篇」（`is-active`）。
+ * 两种状态叠在一行上时，底色说「选中」，加粗的字和强调色图标照旧说「当前」。
+ */
+.tree__row.is-selected {
+  background: color-mix(in srgb, var(--ink) 14%, transparent);
+  color: var(--ink);
+}
+
+.app--touch .tree__row.is-selected .tree__extra {
+  opacity: 1;
+}
+
+.tree__drag-badge {
+  position: fixed;
+  top: -100px;
+  left: 0;
+  padding: 3px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: var(--fs-sm);
+}
+
 .tree__row.is-drop {
   box-shadow: inset 0 0 0 1.5px var(--accent-line);
   background: var(--accent-soft);

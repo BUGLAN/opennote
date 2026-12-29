@@ -78,9 +78,9 @@ describe("侧栏文件树：同一时刻只有一行是选中态", () => {
     }
   });
 
-  it("文件夹行不是树上的「选中项」：`aria-selected` 为 false，用 `aria-current` 说落点", () => {
+  it("`aria-selected` 只说多选选中没有；文件夹的落点用 `aria-current` 说", () => {
     const body = bodyOf(sidebar, "FolderBranch");
-    expect(body).toContain("aria-selected={false}");
+    expect(body).toContain("aria-selected={selected}");
     expect(body).toContain('aria-current={current ? "true" : undefined}');
   });
 
@@ -100,6 +100,11 @@ describe("侧栏文件树：同一时刻只有一行是选中态", () => {
     expect(rule(app, ".tree__row.is-current")).toMatch(/position:\s*relative/);
     expect(rule(app, ".tree__row.is-current::before")).toMatch(/background:\s*var\(--accent\)/);
     expect(rule(app, ".tree__row.is-current .tree__icon")).toMatch(/color:\s*var\(--accent\)/);
+  });
+
+  it("多选选中的行（`is-selected`）用中性底色，不和「当前笔记」的强调色混在一起", () => {
+    expect(rule(app, ".tree__row.is-selected")).toMatch(/background:[^;]*var\(--ink\)/);
+    expect(rule(app, ".tree__row.is-selected")).not.toContain("--accent");
   });
 
   it("真·选中态仍是 S-C8：`--accent-soft` 底（这条不许被顺手改掉）", () => {
