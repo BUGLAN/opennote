@@ -176,6 +176,7 @@ describe.each<CryptoMode>(["none", "user-key"])("应用里（%s）", (cryptoMode
     await vi.waitFor(() => expect(syncUiStore.get().last?.conflicts).toMatchObject([{ path: "a.md", kind: "deleted-remotely-modified-locally" }]));
     expect(getLibrary().notes["a.md"]?.content).toBe("原文，刚敲的字");
     expect(await here.read("a.md")).toBe("原文，刚敲的字");
-    expect(trash()).toEqual(["a.md"]);
+    // 界面按路径逐条刷新：先留下字、列出冲突，再轮到回收站里那一条。
+    await vi.waitFor(() => expect(trash()).toEqual(["a.md"]));
   });
 });
