@@ -719,6 +719,17 @@ describe("块级内容源码态补白", () => {
 
 /* ------------------------------------------------------- 嵌套引用的竖线 */
 describe("嵌套引用：每层一个行类，竖线由样式按层画", () => {
+  it("列表里的引用另用一个行类：竖线不在最左边，由列表的悬挂缩进来画", () => {
+    const doc = "> - 甲\n> - > 乙\n\n- 丙\n  > 丁\n";
+    const keys = currentKeys(stateFor(doc, { anchor: doc.length }));
+    expect(keysContaining(keys, "md-quote")).toEqual([
+      "0-0|md-quote md-quote-1",
+      "19-19|md-quote-li",
+      "6-6|md-quote md-quote-1",
+      "6-6|md-quote-li",
+    ]);
+  });
+
   it("二级、三级引用的行各自带到最里层", () => {
     const doc = "> 一\n> > 二\n> > > 三\n";
     const keys = currentKeys(stateFor(doc, { anchor: doc.length }));
@@ -756,12 +767,11 @@ describe("高亮里嵌套的粗体、斜体、代码、链接照常渲染", () =
  * 对齐本身由 `pnpm verify:geometry` 守着。
  */
 describe("列表的悬挂缩进：每一行文字之前画了什么", () => {
-  /** 把一段标记写成一行字：圆点按层数 `•◦▪`，勾选框 `☐`，制表符 `→`。 */
+  /** 把一段标记写成一行字：圆点按层数 `•◦▪`，勾选框 `☐`，制表符 `→`，列表里的引用竖线 `┃`。 */
+  const glyph = { tab: "→", task: "☐", quote: "┃" };
   const draw = (parts: readonly PrefixPart[]) =>
     parts
-      .map((part) =>
-        part.kind === "text" ? part.text : part.kind === "tab" ? "→" : part.kind === "task" ? "☐" : "•◦▪"[part.depth - 1],
-      )
+      .map((part) => (part.kind === "text" ? part.text : part.kind === "bullet" ? "•◦▪"[part.depth - 1] : glyph[part.kind]))
       .join("");
   const hangs = (doc: string, options: Parameters<typeof stateFor>[1] = {}) => {
     const state = settled(stateFor(doc, options));
@@ -826,6 +836,42 @@ describe("列表的悬挂缩进：每一行文字之前画了什么", () => {
 
   it("制表符缩进单独成段（它的宽度要包成一格才量得准）", () => {
     expect(hangs("- 甲\n\t- 乙\n")[1]).toEqual(["乙", "• →◦ ", "→◦ "]);
+  });
+
+  it("列表里的引用：竖线在标记后面，与标记同一行时首行也要给它留位置", () => {
+    expect(hangs("- > 甲\n  > 乙\n懒\n")).toEqual([
+      ["> 甲", "• ┃", "• ┃"],
+      ["乙", "• ┃", "  "],
+      ["懒", "• ┃", ""],
+    ]);
+    expect(hangs("1. 文字\n   > 甲\n- [ ] 任务\n  > 乙\n")).toEqual([
+      ["文字", "1. ", "1. "],
+      ["甲", "1. ┃", "   "],
+      ["任务", "☐ ", "☐ "],
+      ["乙", "☐ ┃", "  "],
+    ]);
+  });
+
+  it("二级列表、两层引用、引用里再套列表：竖线各在自己那一级标记后面", () => {
+    expect(hangs("- 一\n  - > 二\n    > > 三\n")).toEqual([
+      ["一", "• ", "• "],
+      ["> 二", "•   ◦ ┃", "  ◦ ┃"],
+      ["三", "•   ◦ ┃┃", "    "],
+    ]);
+    expect(hangs("- > - > 甲\n  >   - 乙\n")).toEqual([
+      ["> 甲", "• ┃◦ ┃", "• ┃◦ ┃"],
+      ["乙", "• ┃◦   ▪ ", "    ▪ "],
+    ]);
+    // 列表外面的引用由样式留出，不算在里面
+    expect(hangs("> - > 甲\n")).toEqual([["> 甲", "• ┃", "• ┃"]]);
+  });
+
+  it("给竖线留的位置在标记后面、`>` 前面，每层一处", () => {
+    const spaces = (doc: string) => {
+      const state = settled(stateFor(doc));
+      return listHangs(state, prefixView(state), 0, doc.length).map((line) => line.quoteSpaces);
+    };
+    expect(spaces("- > > 甲\n  > 乙\n- > - > 丙\n")).toEqual([[2, 2], [], [16, 20]]);
   });
 
   it("只算给定范围里的行", () => {

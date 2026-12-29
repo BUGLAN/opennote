@@ -394,6 +394,23 @@ export class BulletWidget extends WidgetType {
   }
 }
 
+/** `- > 甲`：圆点与文字之间留给引用竖线的一格，宽度见 `editor.css`；竖线画在行上，不在这里。 */
+export class QuoteSpaceWidget extends WidgetType {
+  eq(): boolean {
+    return true;
+  }
+
+  toDOM(): HTMLElement {
+    const host = document.createElement("span");
+    host.className = "md-li-quote";
+    return host;
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
 export class CheckboxWidget extends WidgetType {
   constructor(readonly checked: boolean) {
     super();

@@ -10,15 +10,16 @@ import type { EditorState, Text } from "@codemirror/state";
  * 宽度由 `listHang.ts` 用真实样式量出来。
  */
 
-/** 标记里的一段：原样显示的文字、行首缩进里的制表符，或换成 widget 的圆点 / 勾选框。 */
+/** 标记里的一段：原样显示的文字、行首缩进里的制表符、换成 widget 的圆点 / 勾选框，或列表里一层引用的竖线与留白。 */
 export type PrefixPart =
   | { kind: "text"; text: string }
   | { kind: "tab" }
   | { kind: "bullet"; depth: number }
-  | { kind: "task" };
+  | { kind: "task" }
+  | { kind: "quote" };
 
 export interface ListHang {
-  /** 文字的左缘：各级标记逐级累加（上级文字的位置 + 本级多出的缩进 + 本级标记）。 */
+  /** 文字的左缘：各级标记逐级累加（上级文字的位置 + 本级多出的缩进 + 本级标记）；列表外面的引用不算，由样式留出。 */
   column: readonly PrefixPart[];
   /** 这一行文字之前实际画出来的内容（首行向左悬出的宽度）。 */
   lead: readonly PrefixPart[];
@@ -73,6 +74,15 @@ function parentItem(item: SyntaxNode): SyntaxNode | null {
   return node;
 }
 
+/** 列表项与上级列表项之间隔着的引用，每层一段。 */
+function quotesAbove(item: SyntaxNode): PrefixPart[] {
+  const parts: PrefixPart[] = [];
+  for (let node = item.parent; node && node.name !== "ListItem"; node = node.parent) {
+    if (node.name === "Blockquote") parts.push({ kind: "quote" });
+  }
+  return parts;
+}
+
 /** 圆点按无序列表的嵌套层数换字形。 */
 export function bulletDepth(node: SyntaxNode): number {
   let depth = 0;
@@ -110,7 +120,7 @@ function firstLineLead(view: PrefixView, item: SyntaxNode, marker: ItemMarker): 
   const line = view.doc.lineAt(marker.mark.from);
   const parent = parentItem(item);
   const outer = parent && parent.from >= line.from ? itemMarker(view, parent) : null;
-  const before = parent && outer ? firstLineLead(view, parent, outer) : [];
+  const before = parent && outer ? [...firstLineLead(view, parent, outer), ...quotesAbove(item)] : [];
   const start = outer ? outer.contentFrom : line.from;
   const source = showsListMarkSource(view, item, marker.mark);
   return [
@@ -134,8 +144,10 @@ function ownIndent(view: PrefixView, item: SyntaxNode): string {
 function contentColumn(view: PrefixView, item: SyntaxNode, marker: ItemMarker): PrefixPart[] {
   const parent = parentItem(item);
   const outer = parent ? itemMarker(view, parent) : null;
-  const before = parent && outer ? contentColumn(view, parent, outer) : [];
-  const indent = ownIndent(view, item).slice(parent ? ownIndent(view, parent).length : 0);
+  const quotes = parent ? quotesAbove(item) : [];
+  const before = parent && outer ? [...contentColumn(view, parent, outer), ...quotes] : [];
+  // 隔着引用时，两级的缩进从不同的地方数起，不能相减。
+  const indent = ownIndent(view, item).slice(parent && !quotes.length ? ownIndent(view, parent).length : 0);
   return [...before, ...textParts(indent), ...markerParts(view, item, marker, false)];
 }
 
@@ -146,6 +158,8 @@ export interface HangingLine extends ListHang {
   from: number;
   /** 行首容器前缀的末尾；这之前的制表符要单独包成一格（见 `listHang.ts`）。 */
   contentFrom: number;
+  /** 引用与列表标记写在同一行（`- > 甲`）时，标记后面要给竖线留的位置，每层一处。 */
+  quoteSpaces: readonly number[];
 }
 
 /** 视口里每个列表行的悬挂缩进，按行首位置升序。同一行属于多层列表项时以最里层为准。 */
@@ -156,19 +170,47 @@ export function listHangs(state: EditorState, view: PrefixView, from: number, to
     from,
     to,
     enter: ({ name, node }) => {
+      // 先进列表项、后进它里面的引用：引用盖住的每一行，文字再往右让出一层。
+      if (name === "Blockquote") {
+        const item = parentItem(node);
+        if (!item) return;
+        const first = doc.lineAt(node.from);
+        const last = doc.lineAt(Math.min(node.to, to)).number;
+        for (let n = Math.max(first.number, doc.lineAt(from).number); n <= last; n += 1) {
+          const line = lines.get(doc.line(n).from);
+          if (!line) continue;
+          line.column = [...line.column, { kind: "quote" }];
+          if (n > first.number || item.from < first.from) continue;
+          line.lead = [...line.lead, { kind: "quote" }];
+          line.quoteSpaces = [...line.quoteSpaces, line.contentFrom];
+        }
+        return;
+      }
       if (name !== "ListItem") return;
       const marker = itemMarker(view, node);
       if (!marker) return;
       const column = contentColumn(view, node, marker);
       const first = doc.lineAt(node.from);
-      lines.set(first.from, { from: first.from, contentFrom: marker.contentFrom, column, lead: firstLineLead(view, node, marker) });
+      lines.set(first.from, {
+        from: first.from,
+        contentFrom: marker.contentFrom,
+        column,
+        lead: firstLineLead(view, node, marker),
+        quoteSpaces: lines.get(first.from)?.quoteSpaces ?? [],
+      });
       const blocks = OWN_LAYOUT.flatMap((type) => node.getChildren(type));
       const last = doc.lineAt(Math.min(node.to, to)).number;
       for (let n = Math.max(first.number + 1, doc.lineAt(from).number); n <= last; n += 1) {
         const line = doc.line(n);
         const own = blocks.some((block) => line.to >= block.from && line.from <= block.to);
         const contentFrom = own ? line.from : line.from + CONTAINER_RE.exec(line.text)![0].length;
-        lines.set(line.from, { from: line.from, contentFrom, column, lead: textParts(containerText(view, line.from, contentFrom)) });
+        lines.set(line.from, {
+          from: line.from,
+          contentFrom,
+          column,
+          lead: textParts(containerText(view, line.from, contentFrom)),
+          quoteSpaces: [],
+        });
       }
     },
   });

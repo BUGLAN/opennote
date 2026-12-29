@@ -679,11 +679,17 @@ function decorate(
         /* ------------------------------------------------------------ quotes */
         if (name === "Blockquote") {
           let depth = 0;
-          for (let cur: SyntaxNode | null = node; cur; cur = cur.parent) if (cur.name === "Blockquote") depth += 1;
+          let inList = false;
+          for (let cur: SyntaxNode | null = node; cur; cur = cur.parent) {
+            if (cur.name === "Blockquote") depth += 1;
+            if (cur.name === "ListItem") inList = true;
+          }
+          // 列表里的引用，竖线在圆点右边，位置取决于标记画出来的宽度，由 `listHang.ts` 现量。
+          const cls = inList ? "md-quote-li" : `md-quote md-quote-${Math.min(depth, 3)}`;
           const startLine = doc.lineAt(from);
           const endLine = doc.lineAt(to);
           for (let n = startLine.number; n <= endLine.number; n += 1) {
-            lineDeco(doc.line(n).from, `md-quote md-quote-${Math.min(depth, 3)}`);
+            lineDeco(doc.line(n).from, cls);
           }
           return;
         }

@@ -595,6 +595,10 @@ async function main() {
   const externalRows = await evaluate(cdp, "return await GEOM.measureExternalReplace()", 180_000);
   console.log("[measure] 不变量 5：列表与引用…");
   const listRows = await evaluate(cdp, "return await GEOM.measureLists()", 180_000);
+  console.log("[measure] 不变量 6：列表里的引用…");
+  await evaluate(cdp, "await GEOM.mountListQuotes()", 60_000);
+  const { data: quoteShot } = await cdp.send("Page.captureScreenshot", { format: "png" });
+  const quoteRows = await evaluate(cdp, `return await GEOM.measureListQuotes("${quoteShot}")`, 60_000);
   console.log(`[measure] 采集完成（${((Date.now() - t0) / 1000).toFixed(1)}s）`);
 
   /* ---------------------------------------------------------- 判定 */
@@ -712,6 +716,7 @@ async function main() {
   }
 
   for (const row of listRows) push("l", row.id, row.label, row.delta, row.reason, row.detail);
+  for (const row of quoteRows) push("q", row.id, row.label, row.delta, row.reason, row.detail);
 
   /* ---------------------------------------------------------- 报告 */
 
@@ -740,6 +745,14 @@ async function main() {
 
   printInvariantHeader("不变量 5 · 列表折行对齐、引用空行", "折行片段的左缘 − 首行文字的左缘；光标进出、输入、缩进时首行文字的位移");
   for (const r of results.filter((x) => x.invariant === "l")) {
+    printRow(r.status, r.label, r.delta, r.status === STATUS.PASS ? "" : r.reason || "");
+  }
+
+  printInvariantHeader(
+    "不变量 6 · 列表里的引用，竖线在标记右边",
+    "截图里竖线的左缘 − 同级列表项文字的左缘；竖线到文字的距离与顶层引用相同；光标进出时文字的位移",
+  );
+  for (const r of results.filter((x) => x.invariant === "q")) {
     printRow(r.status, r.label, r.delta, r.status === STATUS.PASS ? "" : r.reason || "");
   }
 
@@ -796,7 +809,7 @@ async function main() {
           const tail = tl.length > 6 ? `  …  末帧 ${tl[tl.length - 1].at}ms:${tl[tl.length - 1].markerTop}` : "";
           console.log(`        时间线 top: ${head}${tail}`);
         }
-      } else if (r.invariant === "l") {
+      } else if (r.invariant === "l" || r.invariant === "q") {
         console.log(`        ${JSON.stringify(d)}`);
       } else if (r.invariant === "e") {
         console.log(
@@ -834,7 +847,7 @@ async function main() {
     console.log("─".repeat(78));
     console.log("原始测量数据");
     console.log("─".repeat(78));
-    console.log(JSON.stringify({ env, vertical, horizontal, asyncRows, externalRows, listRows }, null, 2));
+    console.log(JSON.stringify({ env, vertical, horizontal, asyncRows, externalRows, listRows, quoteRows }, null, 2));
   }
 
   /* ---------------------------------------------------------- 汇总 */
@@ -866,7 +879,7 @@ async function main() {
           chromeWindow: CHROME_WINDOW,
           tolerancePx: TOLERANCE_PX,
           results: results.map((r) => ({ invariant: r.invariant, id: r.id, label: r.label, status: r.status, delta: r.delta, reason: r.reason })),
-          raw: { vertical, horizontal, asyncRows, externalRows, listRows },
+          raw: { vertical, horizontal, asyncRows, externalRows, listRows, quoteRows },
         },
         null,
         2,

@@ -209,6 +209,20 @@
   display: inline-block;
 }
 
+/* 列表里的引用（`editor/listHang.ts`）：标记不跟着标题放大，各行的竖线才在同一列。 */
+.cm-content .cm-line.md-quote-li:not(.md-code-line) :is(.md-li-prefix, .md-bullet, .md-task) {
+  font-size: var(--doc-fs);
+}
+
+:is(.cm-content, .md-li-probe) .md-li-quote {
+  display: inline-block;
+  width: calc(var(--quote-gap) + 2px);
+}
+
+.cm-content .cm-line.md-code-line .md-li-quote {
+  display: none;
+}
+
 /* 量标记宽度用的容器（`editor/listHang.ts`）：不占版面、看不见。 */
 .cm-editor .md-li-probe {
   position: absolute;
@@ -268,21 +282,24 @@
  * 里层的画在行背景上；`--quote-gap` 取整像素，竖线才不会在 1x / 1.5x 屏上被抗锯齿糊掉
  * （`round()` 要 Chrome 125 / Safari 15.4，更旧的内核用原值）。
  */
-.cm-content .cm-line.md-quote {
+.cm-editor {
   --quote-gap: calc(1.1 * var(--doc-fs));
   --quote-bar: linear-gradient(var(--rule-strong), var(--rule-strong));
+}
+
+@supports (width: round(1.1px, 1px)) {
+  .cm-editor {
+    --quote-gap: round(1.1 * var(--doc-fs), 1px);
+  }
+}
+
+.cm-content .cm-line.md-quote {
   --line-start: var(--quote-gap);
   position: relative;
   border-left: 2px solid var(--rule-strong);
   color: var(--ink-2);
   background-repeat: no-repeat;
   background-size: 2px 100%;
-}
-
-@supports (width: round(1.1px, 1px)) {
-  .cm-content .cm-line.md-quote {
-    --quote-gap: round(1.1 * var(--doc-fs), 1px);
-  }
 }
 
 /*
@@ -310,6 +327,23 @@
   background-position:
     var(--quote-gap) 0,
     calc(2 * var(--quote-gap) + 2px) 0;
+}
+
+/*
+ * 列表里的引用：竖线在圆点右边，和阅读视图一样。位置随标记的宽度走，由 `editor/listHang.ts` 写进 `--li-bars`；
+ * `-1` 让竖线压在选区层上面。代码行、就地编辑的表格有自己的排版，不画。
+ */
+.cm-content .cm-line.md-quote-li {
+  position: relative;
+  color: var(--ink-2);
+}
+
+.cm-content .cm-line.md-quote-li:not(.md-code-line, .md-trow)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--li-bars);
 }
 
 /* ---- code blocks ------------------------------------------------------- */

@@ -798,6 +798,148 @@ async function measureLists() {
   return rows;
 }
 
+/* =========================================== 不变量 6：列表里的引用，竖线在标记右边 */
+
+interface ListQuoteSpec {
+  id: string;
+  label: string;
+  /** 引用那几行；`@` 换成折行的长文字。 */
+  lines: string[];
+  /** 每条竖线应当对齐谁的左缘：`【参照】` 文字，或 `null` 表示正文栏的最左边。 */
+  bars: (string | null)[];
+}
+
+/** 参照项：同一种标记、不带引用，它的文字左缘就是竖线该在的位置。 */
+const LIST_QUOTE_DOC: { refs: string[]; specs: ListQuoteSpec[] }[] = [
+  {
+    refs: ["- 【无序】", "  - 【二级】"],
+    specs: [
+      { id: "bullet", label: "无序 `- > `", lines: ["- > @"], bars: ["无序"] },
+      { id: "bullet-next", label: "无序，引用在下一行", lines: ["- 项", "  > @"], bars: ["无序"] },
+      { id: "bullet-2", label: "二级无序 `  - > `", lines: ["  - > @"], bars: ["二级"] },
+      { id: "bullet-2-next", label: "二级无序，引用在下一行", lines: ["  - 项", "    > @"], bars: ["二级"] },
+      { id: "double", label: "两层，里层在下一行", lines: ["- > 外", "  > > @"], bars: ["无序", "无序"] },
+      { id: "double-same", label: "两层写在同一行", lines: ["- > > @"], bars: ["无序", "无序"] },
+      { id: "heading", label: "引用里是标题", lines: ["- > ### @"], bars: ["无序"] },
+    ],
+  },
+  {
+    refs: ["1. 【有序】"],
+    specs: [
+      { id: "ordered", label: "有序 `1. > `", lines: ["2. > @"], bars: ["有序"] },
+      { id: "ordered-next", label: "有序，引用在下一行", lines: ["3. 项", "   > @"], bars: ["有序"] },
+    ],
+  },
+  {
+    refs: ["- [ ] 【任务】"],
+    specs: [{ id: "task", label: "任务，引用在下一行", lines: ["- [ ] 项", "  > @"], bars: ["任务"] }],
+  },
+  { refs: [], specs: [{ id: "top", label: "对照：顶层引用", lines: ["> @"], bars: [null] }] },
+  {
+    refs: ["> - 【引用里】"],
+    specs: [{ id: "quote-list-quote", label: "引用里的列表里的引用", lines: ["> - > @"], bars: [null, "引用里"] }],
+  },
+];
+
+const listQuoteSpecs = LIST_QUOTE_DOC.flatMap((group) => group.specs);
+const listQuoteText = (spec: ListQuoteSpec) => `【${spec.id}】${WRAP_TEXT}`;
+let listQuoteView: EditorView | null = null;
+
+async function mountListQuotes(): Promise<void> {
+  const box = document.createElement("div");
+  box.className = "probe-host";
+  box.style.height = "1600px";
+  document.body.appendChild(box);
+  await showHost(box);
+  const doc = LIST_QUOTE_DOC.map(({ refs, specs }) =>
+    [...refs, ...specs.flatMap((spec) => spec.lines.map((line) => line.replace("@", listQuoteText(spec))))].join("\n"),
+  ).join("\n\n");
+  listQuoteView = newView(box, `${doc}\n\n尾`);
+  setCursor(listQuoteView, listQuoteView.state.doc.length);
+  await settle();
+}
+
+/** 一行里竖线的左缘：从上到下整列都是竖线颜色的像素列。截图由判据脚本拍下来传进来，不看样式怎么写的。 */
+function barLefts(shot: ImageData, scale: number, line: HTMLElement, color: number[]): number[] {
+  const rect = line.getBoundingClientRect();
+  const top = Math.ceil(rect.top + 1);
+  const bottom = Math.floor(rect.bottom - 1);
+  const isBar = (x: number) => {
+    for (let y = top * scale; y < bottom * scale; y += 1) {
+      const at = (y * shot.width + x) * 4;
+      if (color.some((value, i) => Math.abs(shot.data[at + i] - value) > 3)) return false;
+    }
+    return true;
+  };
+  const lefts: number[] = [];
+  const from = Math.floor(rect.left) * scale;
+  for (let x = from; x < from + 200 * scale; x += 1) if (isBar(x) && !isBar(x - 1)) lefts.push(x / scale);
+  return lefts;
+}
+
+async function measureListQuotes(png: string) {
+  const v = listQuoteView!;
+  const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
+  const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d")!;
+  context.drawImage(bitmap, 0, 0);
+  const shot = context.getImageData(0, 0, bitmap.width, bitmap.height);
+  const scale = bitmap.width / window.innerWidth;
+  const swatch = document.createElement("i");
+  swatch.style.color = "var(--rule-strong)";
+  v.dom.appendChild(swatch);
+  const color = getComputedStyle(swatch).color.match(/\d+/g)!.slice(0, 3).map(Number);
+  swatch.remove();
+
+  const doc = v.state.doc.toString();
+  const column = v.contentDOM.getBoundingClientRect().left;
+  const worst = (deltas: number[]) => deltas.reduce((a, b) => (Math.abs(b) > Math.abs(a) ? b : a), 0);
+  const read = (spec: ListQuoteSpec) => {
+    const from = doc.indexOf(listQuoteText(spec));
+    return { from, lefts: visualRowLefts(v, from, from + listQuoteText(spec).length) };
+  };
+  const barsOf = (spec: ListQuoteSpec) => barLefts(shot, scale, lineByText(v, `【${spec.id}】`)!, color);
+  // 竖线到文字的距离以顶层引用为准
+  const top = listQuoteSpecs.find((spec) => spec.id === "top")!;
+  const inset = read(top).lefts[0] - barsOf(top)[0];
+
+  const rows: { id: string; label: string; delta: number | null; reason: string | null; detail: unknown }[] = [];
+  for (const spec of listQuoteSpecs) {
+    const bars = barsOf(spec);
+    const { lefts, from } = read(spec);
+    // 同一级标记后面的第二条竖线，再往右一层
+    const expected = spec.bars.map((ref, i) => {
+      if (ref === null) return column;
+      const at = doc.indexOf(`【${ref}】`);
+      return v.coordsAtPos(at, 1)!.left + (i > 0 && spec.bars[i - 1] === ref ? inset : 0);
+    });
+    setCursor(v, from + 2);
+    await settle();
+    const inside = read(spec).lefts;
+    setCursor(v, v.state.doc.length);
+    await settle();
+    const text = expected[expected.length - 1] + inset;
+    rows.push({
+      id: spec.id,
+      label: spec.label,
+      delta:
+        bars.length === expected.length
+          ? r2(worst([...bars.map((bar, i) => bar - expected[i]), ...lefts.map((left) => left - text), inside[0] - lefts[0]]))
+          : null,
+      reason:
+        bars.length !== expected.length
+          ? `应有 ${expected.length} 条竖线，画出来 ${bars.length} 条`
+          : lefts.length < 2
+            ? "这一项没有折行，量不到续行"
+            : null,
+      detail: { bars, expected: expected.map(r2), lefts, inside, inset },
+    });
+  }
+  v.dom.parentElement!.remove();
+  v.destroy();
+  listQuoteView = null;
+  return rows;
+}
+
 /* =========================================================== 调试用接口 */
 
 /** 逐行 DOM/rect 快照 —— 修复过程中定位问题用。 */
@@ -1045,6 +1187,8 @@ const GEOM = {
   measureAsync,
   measureExternalReplace,
   measureLists,
+  mountListQuotes,
+  measureListQuotes,
   dumpLines,
   internals,
 };
