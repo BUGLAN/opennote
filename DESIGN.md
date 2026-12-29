@@ -735,12 +735,12 @@ components:
   # ── 编辑区（editor.css，CodeMirror） ────────────────────────────────
   md-h1:
     fontSize: "1.85em"
-    lineHeight: 1.28
+    lineHeight: 1.32
     fontWeight: 600
-    letterSpacing: "-0.014em"
+    letterSpacing: "-0.012em"
     borderBottom: "2px solid {colors.rule}"
   md-h6:
-    fontSize: "0.84em"
+    fontSize: "0.83em"
     textTransform: uppercase
     letterSpacing: "{typography.tracking-wide}"
     textColor: "{colors.ink-3}"
@@ -975,7 +975,7 @@ font-variation-settings: "SOFT" 40, "WONK" 1;
 | `--doc-fs` | 16.5px | **正文**。用户可在设置里调，运行时由 `root.style.setProperty("--doc-fs", …)` 覆盖 |
 | `--doc-lh` | 1.78 | **正文行高**。同上可由用户覆盖 |
 
-**正文里的字号是相对的**：`.prose` 与 `.cm-content` 里的标题用 `em`（h1 `1.85em`、h2 `1.45em`、h3 `1.2em`、h4 `1.06em`、h5 `0.95em`、h6 `0.83em/0.84em`），代码 `0.875em`（行内）/ `0.85em`（块内），表格 `0.94em`，脚注 `0.88em`。这样用户调 `--doc-fs` 时整篇**等比缩放**，不需要逐条改。
+**正文里的字号是相对的**：`.prose` 与 `.cm-content` 里的标题用 `em`（h1 `1.85em`、h2 `1.45em`、h3 `1.2em`、h4 `1.06em`、h5 `0.95em`、h6 `0.83em`），代码 `0.875em`（行内）/ `0.85em`（块内），表格 `0.94em`，脚注 `0.88em`。这样用户调 `--doc-fs` 时整篇**等比缩放**，不需要逐条改。
 
 ### 层级与字重
 
@@ -1433,6 +1433,7 @@ hover：--paper-3 底 + --ink 字 + 图标转 --accent
 | 脚注 | 上方 1px `--rule` + `0.88em` + `--ink-2` |
 
 **编辑区专属**（`editor.css`）：
+- **上锁、解锁时标题和第一段不许跳**：标题的字号、行高、横线与 `prose.css` 一致，上间距 `--head-top` 与阅读视图共用；阅读视图（`.reading`）标题上下的空白按源码的空行排，只写在 `.reading` 上，不影响分享页、导出和画布卡片。`pnpm verify:geometry` 的不变量 7 守着。
 - 选择器是**两到三层深**（`.cm-editor .cm-content .cm-line.md-h1`），因为 CodeMirror 在运行时注入自己的基础主题，层级不够会输掉层叠。**这是刻意的，不要为了「简洁」把选择器缩短。**
 - **源码只在「拆它」或「它还没成立」时出现**（`UiSettings.showMarks` 默认 `false`）。这是编辑区最容易改错的一条，展开说：
   - **渲染态是持久的**：光标停到某一行上**不会**把标记露出来。露标记靠 `Decoration.replace` 把 `#`、`**`、`> ` **塞回文本流**，那一行以及它后面的文字会横向窜动 —— 真实浏览器实测 `**` 14.18px、`# ` 24.11px、`[链接](url)` 64.47px，而每次移动光标都会触发一次。这是「位置一直在变」里最频繁的一类。

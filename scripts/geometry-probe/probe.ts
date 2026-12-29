@@ -37,6 +37,8 @@ import { markdownSupport } from "../../src/editor/markdown";
 import { editorSettingsField } from "../../src/editor/settings";
 import { editorTheme } from "../../src/editor/theme";
 import { unwrapKeymap } from "../../src/editor/unwrap";
+import { renderReadingMarkdown } from "../../src/lib/readingMarkdown";
+import appCss from "../../src/styles/app.css?raw";
 
 /* =========================================================== 测试文档 */
 
@@ -940,6 +942,94 @@ async function measureListQuotes(png: string) {
   return rows;
 }
 
+/* =========================================== 不变量 7：上锁（换成阅读视图）文字不位移 */
+
+/** 正文栏的宽度：桌面默认栏宽，和 390 宽的手机。 */
+const LOCK_WIDTHS = [1240, 390];
+
+const LOCK_CASES: { id: string; label: string; doc: string }[] = [
+  ...[1, 2, 3].flatMap((level) => {
+    const mark = "#".repeat(level);
+    return [
+      { id: `h${level}`, label: `以 h${level} 开头`, doc: `${mark} 【标题】\n\n【第一段】${WRAP_TEXT}` },
+      { id: `h${level}-tight`, label: `以 h${level} 开头，下面没有空行`, doc: `${mark} 【标题】\n【第一段】${WRAP_TEXT}` },
+      { id: `mid-h${level}`, label: `文中的 h${level}`, doc: `【第一段】${WRAP_TEXT}\n\n${mark} 【标题】\n\n【第二段】` },
+      { id: `mid-h${level}-tight`, label: `文中的 h${level}，上下没有空行`, doc: `【第一段】\n${mark} 【标题】\n【第二段】` },
+    ];
+  }),
+  { id: "h1-wrap", label: "折行的 h1", doc: `# 【标题】${WRAP_TEXT}\n\n【第一段】` },
+  { id: "h1-h2", label: "h1 下面接 h2", doc: "# 【标题】\n\n## 【二级】\n\n【第一段】" },
+  { id: "setext", label: "Setext 标题", doc: `【标题】\n=====\n\n【第一段】${WRAP_TEXT}` },
+  { id: "h2-list", label: "h2 下面接列表", doc: `## 【标题】\n\n- 【第一项】${WRAP_TEXT}` },
+  { id: "text", label: "以正文开头", doc: `【第一段】${WRAP_TEXT}` },
+  { id: "list", label: "以列表开头", doc: `- 【第一项】${WRAP_TEXT}` },
+];
+
+/** `【…】` 首字的上沿，和一、二级标题下横线的位置。 */
+function markTops(root: HTMLElement): Record<string, number> {
+  const base = root.parentElement!.getBoundingClientRect().top;
+  const tops: Record<string, number> = {};
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const match = /【.+?】/.exec((node as Text).data);
+    if (!match) continue;
+    const range = document.createRange();
+    range.setStart(node, match.index);
+    range.setEnd(node, match.index + 1);
+    tops[match[0]] = r2(range.getBoundingClientRect().top - base);
+    const ruled = node.parentElement!.closest(".md-h1, .md-h2, h1, h2");
+    if (ruled) tops[`${match[0]}横线`] = r2(ruled.getBoundingClientRect().bottom - base);
+  }
+  return tops;
+}
+
+/** 同一篇笔记，编辑器与阅读视图（`ReadingView` 的结构与渲染）里每处文字上沿的差，取最大的。 */
+async function measureLock() {
+  // 探针不带 app.css：阅读视图的外框只要 `.reading` 这一条，从源文件里取，免得抄一份走样。
+  const frame = /^\.reading \{[^}]*\}/m.exec(appCss);
+  if (!frame) throw new Error("app.css 里找不到 .reading 规则");
+  const style = document.createElement("style");
+  style.textContent = frame[0];
+  document.head.appendChild(style);
+  const box = document.createElement("div");
+  box.className = "probe-host";
+  box.style.height = "900px";
+  document.body.appendChild(box);
+  await showHost(box);
+
+  const rows: { id: string; label: string; delta: number | null; reason: string | null; detail: unknown }[] = [];
+  for (const width of LOCK_WIDTHS) {
+    box.style.width = `${width}px`;
+    for (const { id, label, doc } of LOCK_CASES) {
+      const v = newView(box, doc);
+      setCursor(v, doc.length);
+      await settle();
+      const editing = markTops(v.contentDOM);
+      v.destroy();
+      const article = document.createElement("article");
+      article.className = "reading prose";
+      article.innerHTML = renderReadingMarkdown(doc);
+      box.appendChild(article);
+      await frames(2);
+      const reading = markTops(article);
+      article.remove();
+      const keys = Object.keys(editing);
+      const complete = keys.length > 0 && keys.join() === Object.keys(reading).join();
+      const deltas = keys.map((key) => reading[key] - editing[key]);
+      rows.push({
+        id: `${id}-${width}`,
+        label: `${label} · ${width}px`,
+        delta: complete ? r2(deltas.reduce((a, b) => (Math.abs(b) > Math.abs(a) ? b : a), 0)) : null,
+        reason: complete ? null : "两边量到的文字对不上",
+        detail: { editing, reading },
+      });
+    }
+  }
+  box.remove();
+  style.remove();
+  return rows;
+}
+
 /* =========================================================== 调试用接口 */
 
 /** 逐行 DOM/rect 快照 —— 修复过程中定位问题用。 */
@@ -1189,6 +1279,7 @@ const GEOM = {
   measureLists,
   mountListQuotes,
   measureListQuotes,
+  measureLock,
   dumpLines,
   internals,
 };

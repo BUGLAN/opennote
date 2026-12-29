@@ -108,11 +108,19 @@ md.renderer.rules.fence = (tokens, idx, options, env, self) => {
   return lang ? html.replace("<pre>", `<pre><span class="code-lang">${escapeHtml(lang)}</span>`) : html;
 };
 
+/** 空行，引用里的空行（只有 `>`）也算。 */
+const isBlank = (line: string | undefined) => line === undefined || /^[\s>]*$/.test(line);
+
 // 标题带上它在笔记里的行号（从 1 起）：大纲、命令面板都按行号跳转。
+// 和上下文字之间没有空行的，用 `data-tight` 标出来：编辑器里那里也没有空白（`editor.css` 的标题一节）。
 md.renderer.rules.heading_open = (tokens, idx, options, env, self) => {
   const { map } = tokens[idx];
-  const { lineOffset } = env as { lineOffset: number };
-  if (map) tokens[idx].attrSet("data-line", String(lineOffset + map[0] + 1));
+  const { lineOffset, lines } = env as { lineOffset: number; lines: string[] };
+  if (map) {
+    tokens[idx].attrSet("data-line", String(lineOffset + map[0] + 1));
+    const tight = [!isBlank(lines[map[0] - 1]) && "above", !isBlank(lines[map[1]]) && "below"].filter(Boolean);
+    if (tight.length) tokens[idx].attrSet("data-tight", tight.join(" "));
+  }
   return self.renderToken(tokens, idx, options);
 };
 
@@ -121,5 +129,5 @@ md.renderer.rules.heading_open = (tokens, idx, options, env, self) => {
  * `lineOffset`：`source` 前面被切掉的行数（front matter）。
  */
 export function renderReadingMarkdown(source: string, lineOffset = 0): string {
-  return sanitizeHtml(md.render(source, { lineOffset }));
+  return sanitizeHtml(md.render(source, { lineOffset, lines: source.split(/\r\n?|\n/) }));
 }

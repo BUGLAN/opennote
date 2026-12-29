@@ -75,4 +75,13 @@ describe("renderReadingMarkdown", () => {
     expect(lines).toEqual([4, 12]);
     expect(lines).toEqual(extractHeadings(note).map((heading) => heading.line));
   });
+
+  it("标题和上下文字之间没有空行的标出来，空行、笔记的头尾不标", () => {
+    const tight = (source: string) =>
+      [...renderReadingMarkdown(source).matchAll(/<h\d([^>]*)>/g)].map((match) => /data-tight="([^"]*)"/.exec(match[1])?.[1] ?? "");
+    expect(tight("# 一\n\n正文\n\n## 二\n")).toEqual(["", ""]);
+    expect(tight("# 一\n正文\n## 二\n\n正文\n### 三")).toEqual(["below", "above", "above"]);
+    expect(tight("# 一\r\n正文\r\n\r\n二\r\n---\r\n正文")).toEqual(["below", "below"]);
+    expect(tight("> 引\n>\n> # 一\n>\n> 正文")).toEqual([""]);
+  });
 });
