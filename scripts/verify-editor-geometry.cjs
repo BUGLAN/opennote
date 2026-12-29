@@ -477,6 +477,50 @@ async function evaluate(cdp, expression, timeoutMs = 30000) {
   return result.result.value;
 }
 
+/* ============================================================ 字体 */
+
+/**
+ * 量之前先确认字体是真的。字体没加载出来时浏览器静默换成系统字体，
+ * 数字照样有、只是不可信，所以有一个不对就抛错，不往下量。
+ *
+ *  1. 每个 `@font-face` 都加载成功；
+ *  2. 摆出样张，用 CDP 问浏览器实际用了哪个字体画（`isCustomFont`：来自 `@font-face`，不是系统字体）。
+ *     漏了 import 时第 1 步看不出来（根本没有这条 `@font-face`），靠这一步。
+ */
+async function checkFonts(cdp) {
+  const faces = await evaluate(cdp, "return await GEOM.loadFonts()", 60_000);
+  const broken = faces.filter((f) => f.error);
+  if (broken.length) {
+    throw new Error(
+      [
+        `${faces.length} 个字体里有 ${broken.length} 个没加载成功，量出来的会是系统替补字体，不再往下量：`,
+        ...broken.flatMap((f) => [
+          `  ${f.family} · ${f.style} ${f.weight} · ${f.unicodeRange.split(",").slice(0, 3).join(",")}`,
+          `    原因 ${f.error}`,
+          ...f.sources.map((s) => `    地址 ${s.url}\n         → ${s.answer}`),
+        ]),
+      ].join("\n"),
+    );
+  }
+
+  const samples = await evaluate(cdp, "return GEOM.mountFontSamples()");
+  await cdp.send("DOM.enable");
+  await cdp.send("CSS.enable");
+  const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
+  const { nodeIds } = await cdp.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector: "#font-samples > span" });
+  const wrong = [];
+  for (const [i, sample] of samples.entries()) {
+    const { fonts } = await cdp.send("CSS.getPlatformFontsForNode", { nodeId: nodeIds[i] });
+    const real = sample.whole ? fonts.length > 0 && fonts.every((f) => f.isCustomFont) : fonts.some((f) => f.isCustomFont);
+    if (!real) wrong.push(`  ${sample.label} → 实际用的是系统字体 ${fonts.map((f) => f.familyName).join("、") || "（没有画出字）"}`);
+  }
+  await cdp.send("CSS.disable");
+  await cdp.send("DOM.disable");
+  if (wrong.length) throw new Error(["样张没有用上自带的字体，不再往下量：", ...wrong].join("\n"));
+  await evaluate(cdp, "await GEOM.removeFontSamples()");
+  console.log(`  字体     ${faces.length} 个都加载成功，${samples.length} 份样张都没有用系统字体`);
+}
+
 /* ============================================================ 判定 */
 
 const STATUS = { PASS: "PASS", FAIL: "FAIL", UNMEASURED: "UNMEASURED" };
@@ -567,6 +611,8 @@ async function main() {
   console.log(
     `  视口     ${env.innerWidth}×${env.innerHeight} @${env.dpr}x  ${/HeadlessChrome\/([\d.]+)/.exec(env.ua)?.[0] ?? ""}`,
   );
+
+  await checkFonts(cdp);
 
   if (DUMP) {
     const dump = await evaluate(cdp, "return { lines: GEOM.dumpLines(), internals: GEOM.internals() }");

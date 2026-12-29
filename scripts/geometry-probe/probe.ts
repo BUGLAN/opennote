@@ -1264,6 +1264,101 @@ async function measureExternalReplace() {
   return rows;
 }
 
+/* =========================================================== 字体 */
+
+const FONT_LOAD_TIMEOUT_MS = 15_000;
+const FONT_RETRY_TIMEOUT_MS = 5_000;
+/** 正文、界面、标题、代码各自的字体栈（tokens.css）；拉丁字母都应当落在自带的字体上。 */
+const FONT_STACKS = ["--font-doc", "--font-ui", "--font-serif", "--font-display", "--font-mono"];
+
+/** 字体没加载出来时再请求一次它的地址，把服务器的回答原样带回去。 */
+async function describeUrl(url: string) {
+  try {
+    const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(FONT_RETRY_TIMEOUT_MS) });
+    const size = (await res.arrayBuffer()).byteLength;
+    return { url, answer: `HTTP ${res.status} ${res.statusText} · ${res.headers.get("content-type") ?? "没有 content-type"} · ${size} 字节` };
+  } catch (error) {
+    return { url, answer: `请求失败：${String(error)}` };
+  }
+}
+
+/**
+ * 把页面声明的每一个 `@font-face` 都加载一遍。
+ *
+ * 不看 `document.fonts.status` / `check()`：没用到的字体一直是 `unloaded`，
+ * 失败之后 `ready` 照样 resolve，`check()` 对没声明过的字体名也返回 true。
+ */
+async function loadFonts() {
+  const rules = [...document.styleSheets].flatMap((sheet) =>
+    [...sheet.cssRules].filter((rule) => rule instanceof CSSFontFaceRule),
+  );
+  const faces = [...document.fonts];
+  const unquote = (name: string) => name.replace(/["']/g, "");
+  const familyOf = (rule: CSSFontFaceRule) => unquote(rule.style.getPropertyValue("font-family"));
+  /* `document.fonts` 按规则的先后排列；对不上就说不清哪个字体是哪个地址。 */
+  if (faces.length !== rules.length || faces.some((face, i) => unquote(face.family) !== familyOf(rules[i]))) {
+    throw new Error(`document.fonts（${faces.length} 个）和样式表里的 @font-face（${rules.length} 条）对不上`);
+  }
+  return Promise.all(
+    faces.map(async (face, i) => {
+      const error = await Promise.race([
+        face.load().then(
+          () => null,
+          (e) => String(e),
+        ),
+        new Promise<string>((r) =>
+          setTimeout(() => r(`${FONT_LOAD_TIMEOUT_MS / 1000}s 没有加载完`), FONT_LOAD_TIMEOUT_MS),
+        ),
+      ]);
+      const base = rules[i].parentStyleSheet?.href ?? document.baseURI;
+      const urls = [...rules[i].style.getPropertyValue("src").matchAll(/url\("?([^")]+)"?\)/g)].map(
+        (m) => new URL(m[1], base).href,
+      );
+      return {
+        family: unquote(face.family),
+        style: face.style,
+        weight: face.weight,
+        unicodeRange: face.unicodeRange,
+        error,
+        sources: error ? await Promise.all(urls.map(describeUrl)) : [],
+      };
+    }),
+  );
+}
+
+/**
+ * 摆出字体样张，给判据脚本问浏览器「这几个字实际是用哪个字体画的」。
+ *
+ * `whole`：整段都得是自带字体；否则有一个字是就行（KaTeX_Size* 里只有括号，没有字母）。
+ */
+function mountFontSamples() {
+  const box = document.createElement("div");
+  box.id = "font-samples";
+  const samples: { label: string; whole: boolean }[] = [];
+  const add = (label: string, whole: boolean, text: string, css: Partial<CSSStyleDeclaration>) => {
+    const span = document.createElement("span");
+    span.textContent = text;
+    Object.assign(span.style, css);
+    box.append(span);
+    samples.push({ label, whole });
+  };
+  for (const name of FONT_STACKS) add(`var(${name})`, true, "Hamburgefonstiv0123", { fontFamily: `var(${name})` });
+  const seen = new Set<string>();
+  for (const face of document.fonts) {
+    const label = `${face.family} ${face.style} ${face.weight}`;
+    if (seen.has(label)) continue;
+    seen.add(label);
+    add(label, false, "A(", { fontFamily: face.family, fontStyle: face.style, fontWeight: face.weight.split(" ")[0] });
+  }
+  document.body.append(box);
+  return samples;
+}
+
+async function removeFontSamples() {
+  document.getElementById("font-samples")?.remove();
+  await settle();
+}
+
 /* =========================================================== 对外 */
 
 const GEOM = {
@@ -1272,6 +1367,9 @@ const GEOM = {
   docLines: DOC_LINES,
   posOf,
   updateCount: () => updateCount,
+  loadFonts,
+  mountFontSamples,
+  removeFontSamples,
   measureVertical,
   measureHorizontal,
   measureAsync,

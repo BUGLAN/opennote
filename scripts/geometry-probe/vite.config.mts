@@ -12,11 +12,21 @@
  *
  *   node node_modules/vite/bin/vite.js --config scripts/geometry-probe/vite.config.mts
  */
+import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vite";
+import { defineConfig, searchForWorkspaceRoot } from "vite";
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 const port = Number(process.env.GEOMETRY_VITE_PORT ?? 5211);
+
+/** 样式表里用 url() 引字体文件的包，与 probe.ts 里的 import 对应。 */
+const fontPackages = [
+  "@fontsource-variable/fraunces",
+  "@fontsource-variable/newsreader",
+  "@fontsource-variable/figtree",
+  "@fontsource-variable/jetbrains-mono",
+  "katex",
+];
 
 export default defineConfig({
   root: repoRoot,
@@ -48,6 +58,16 @@ export default defineConfig({
     port,
     strictPort: true,
     host: "127.0.0.1",
+    fs: {
+      /*
+       * node_modules 是软链接（或包装在仓库外）时，字体文件的真实路径不在仓库里，vite 会回 403。
+       * 只放开这几个字体包的真实目录；JS 依赖走预打包，不需要放开。
+       */
+      allow: [
+        searchForWorkspaceRoot(repoRoot),
+        ...fontPackages.map((name) => realpathSync(`${repoRoot}/node_modules/${name}`)),
+      ],
+    },
     /*
      * 关掉 HMR 与文件监听 —— 判据要的是**一次测量期间的绝对稳定**。
      *

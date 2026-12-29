@@ -6,7 +6,7 @@
 node scripts/verify-editor-geometry.cjs        # 或 pnpm verify:geometry
 ```
 
-退出码：**0 = 全绿，1 = 有 FAIL 或有 UNMEASURED，2 = 判据脚本自身失败**（2 不代表被测代码通过）。
+退出码：**0 = 全绿，1 = 有 FAIL 或有 UNMEASURED，2 = 判据脚本自身失败，包括字体没加载成功**（2 不代表被测代码通过）。
 
 ---
 
@@ -23,9 +23,9 @@ node scripts/verify-editor-geometry.cjs --keep            # 跑完不杀自己�
 node scripts/verify-editor-geometry.cjs --help
 ```
 
-脚本**自己**完成全套：起 vite（后台）→ 起 headless Chrome → 连 CDP → 跑测量 → 判定 → 打印 → **杀掉自己起的进程** → 给退出码。它不假设任何东西已经在跑，也不会去杀别的进程。
+脚本**自己**完成全套：起 vite（后台）→ 起 headless Chrome → 连 CDP → 确认字体 → 跑测量 → 判定 → 打印 → **杀掉自己起的进程** → 给退出码。它不假设任何东西已经在跑，也不会去杀别的进程。
 
-**前提**：仓库根已 `pnpm install`；机器上装了 Chrome；端口空闲（可用环境变量换）。
+**前提**：仓库根已 `pnpm install`；机器上装了 Chrome；端口空闲（可用环境变量换）。`node_modules` 可以是软链接（worktree 里常这么做），见下面「量之前先确认字体」。
 
 ### 依赖真实 Chrome —— 这是硬依赖
 
@@ -41,6 +41,21 @@ node scripts/verify-editor-geometry.cjs --help
 > **不要用 jsdom / 假 DOM 替换探针页面。** 这个工具的全部价值就在于量的是真实浏览器的真实布局；换成假 DOM 之后它一条都测不出来。
 >
 > 也**不要**用 `taskkill /IM chrome.exe` 收工 —— 那会杀掉用户正在用的浏览器。脚本只按 PID 精确杀自己 spawn 出来的进程树。
+
+### 量之前先确认字体
+
+字体没加载出来时，浏览器会静默换成系统字体：数字照样有，但不可信。所以测量之前（`--dump` 也一样）先过两步，有一个不对就退出码 2，不往下量：
+
+1. 页面声明的每个 `@font-face`（正文、界面、标题、代码字体和 KaTeX，现在 37 个）都加载一遍。失败的逐个列出字体、原因、地址，以及重新请求这个地址得到的回答。
+2. 摆出样张，用 CDP 的 `CSS.getPlatformFontsForNode` 问浏览器实际用了哪个字体画，用了系统字体就报错。`probe.ts` 漏了某个字体的 import 时，第 1 步看不出来，靠这一步。
+
+不看 `document.fonts` 的状态：没用到的字体一直是 `unloaded`，加载失败之后 `ready` 照样 resolve。
+
+回答怎么看：
+
+* `403`：文件的真实路径不在 vite 允许的目录里。`node_modules` 是软链接时就会这样，所以 `vite.config.mts` 的 `server.fs.allow` 放开了那几个字体包的真实目录（只有它们）。`probe.ts` 新引一个字体包时，也要加进那里的 `fontPackages`。
+* `200` 且是 `text/html`：文件不存在，vite 回的是首页。
+* `200` 且是 `font/woff2`：文件在，但内容是坏的。
 
 ### 为什么窗口要 2900px 高
 
@@ -100,7 +115,7 @@ CodeMirror 的 `visiblePixelRange()`（`@codemirror/view` dist）会把像素视
 | `scripts/verify-editor-geometry.cjs` | **判据**。零依赖 Node 脚本：起进程、连 CDP、判定、打印、清理、给退出码 |
 | `scripts/geometry-probe/probe.ts` | **探针页面**。挂载真实的 `livePreviewField` / `markdownSupport` / `editorTheme` / `editorSettingsField`，对外只暴露 `window.GEOM` 的**测量原语**（不判定） |
 | `scripts/geometry-probe/index.html` | vite 入口（真实样式表 + 内联的 6 条 `.editor-host` 外壳规则） |
-| `scripts/geometry-probe/vite.config.mts` | 独立 vite 配置（端口 5211 + 预打包 mermaid/katex，避免跑到一半触发依赖优化重载） |
+| `scripts/geometry-probe/vite.config.mts` | 独立 vite 配置（端口 5211 + 预打包 mermaid/katex，避免跑到一半触发依赖优化重载；放开字体包的真实目录） |
 
 **判据和被测代码是分开的**：`probe.ts` 只负责把原始像素交给 Node 脚本，PASS/FAIL 全部在 `verify-editor-geometry.cjs` 里做。这样「尺子」不会跟着「被测物」一起变。
 
