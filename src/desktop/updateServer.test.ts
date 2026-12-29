@@ -79,6 +79,8 @@ interface Fixture {
   redirectAsset?: boolean;
   /** 慢速分块发送（验取消）。 */
   slow?: boolean;
+  /** 传到一半断开连接。 */
+  drop?: boolean;
   /** 资产地址的状态码（验 404）。 */
   assetStatus?: number;
 }
@@ -144,6 +146,10 @@ async function startFixtureServer(fixture: Fixture): Promise<Harness> {
         "content-type": "application/zip",
         "content-length": String(fixture.zip.length),
       });
+      if (fixture.drop) {
+        response.write(fixture.zip.subarray(0, 100), () => response.destroy());
+        return;
+      }
       if (!fixture.slow) {
         response.end(fixture.zip);
         return;
@@ -411,6 +417,18 @@ describe("下载与解压", () => {
     const status = await pending;
     expect(status.phase).toBe("available");
     expect(status.error).toBeNull();
+    expect(fs.readdirSync(updatesDir).filter((name) => name.endsWith(".part"))).toEqual([]);
+  });
+
+  it("下载中途断线 → 仍是 error/NETWORK，不当成取消，不留 .part", async () => {
+    const data = await fixture({ drop: true });
+    const server = await startFixtureServer(data);
+    const { updater, updatesDir } = makeUpdater(server.base, data);
+    await updater.check();
+    const status = await updater.download();
+    expect(status.phase).toBe("error");
+    expect(status.error?.code).toBe("NETWORK");
+    expect(server.zipRequests).toBe(1);
     expect(fs.readdirSync(updatesDir).filter((name) => name.endsWith(".part"))).toEqual([]);
   });
 

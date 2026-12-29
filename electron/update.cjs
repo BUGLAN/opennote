@@ -369,7 +369,10 @@ async function downloadToFile(url, targetPath, options = {}) {
     )
   } catch (error) {
     // 取消（用户点了「取消」或正在退出）不是「失败」：上层据此回到「可下载」而不是报错。
-    if (error && error.name === 'AbortError') throw new UpdateError('ABORTED', '已取消')
+    // 不能只看错误名字：Node 24（Electron 44）取消时先抛的是响应流的 ECONNRESET。
+    if ((options.signal && options.signal.aborted) || (error && error.name === 'AbortError')) {
+      throw new UpdateError('ABORTED', '已取消')
+    }
     throw error
   }
   const digest = hash.digest('hex')
