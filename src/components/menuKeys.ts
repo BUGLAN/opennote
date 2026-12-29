@@ -66,3 +66,24 @@ export function useMenuFocus(ref: RefObject<HTMLElement | null>, open: unknown, 
     return () => leaveMenu(menu, opener, fallback.current);
   }, [ref, open, fallback]);
 }
+
+/**
+ * 点菜单外面就调 `close`，返回取消监听的函数。`inside` 里是不算外面的元素：菜单自己，和开关它的按钮
+ * （点按钮由按钮自己的 click 来关；这里先关了，会被那一下 click 又打开）。
+ * 不拦这一下点击：点到的东西照常有反应，焦点也照常过去。
+ */
+export function watchOutsidePress(inside: readonly RefObject<Element | null>[], close: () => void): () => void {
+  const onPointerDown = (event: PointerEvent): void => {
+    if (!inside.some((ref) => ref.current?.contains(event.target as Node))) close();
+  };
+  const onBlur = (): void => {
+    // 点进 HTML 笔记的 iframe，外面收不到 pointerdown，只知道焦点进去了。切到别的窗口不算。
+    if (document.activeElement?.tagName === "IFRAME") close();
+  };
+  window.addEventListener("pointerdown", onPointerDown, true);
+  window.addEventListener("blur", onBlur);
+  return () => {
+    window.removeEventListener("pointerdown", onPointerDown, true);
+    window.removeEventListener("blur", onBlur);
+  };
+}

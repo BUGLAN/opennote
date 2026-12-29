@@ -49,7 +49,7 @@ import { notify } from "../lib/toast";
 import type { UpdateAction, UpdateView } from "../lib/updateView";
 import { cn, excerpt, formatRelativeTime } from "../lib/utils";
 import { Icon, type IconName } from "./Icons";
-import { onMenuKeyDown, useMenuFocus } from "./menuKeys";
+import { onMenuKeyDown, useMenuFocus, watchOutsidePress } from "./menuKeys";
 import { menuStore, openMenu, type MenuItem } from "./Overlays";
 import { createTreeRows, folderRowKey, noteRowKey, type TreeFilter, type TreePlace, type TreeRow } from "./fileTreeRows";
 import { flattenTags, type TagRow } from "./tagRows";
@@ -225,6 +225,10 @@ export function Sidebar(rawProps: SidebarProps): ReactNode {
   const switcherRef = useRef<HTMLDivElement | null>(null);
   const switcherButtonRef = useRef<HTMLButtonElement | null>(null);
   useMenuFocus(switcherRef, props.switcherOpen, switcherButtonRef);
+  const { switcherOpen, onSwitcherOpen } = props;
+  useEffect(() => {
+    if (switcherOpen) return watchOutsidePress([switcherRef, switcherButtonRef], () => onSwitcherOpen(false));
+  }, [switcherOpen, onSwitcherOpen]);
   /** 选中切换菜单里的一项：先收起菜单，再做这一项的事。 */
   const pickInSwitcher = (action: () => void) => () => {
     props.onSwitcherOpen(false);

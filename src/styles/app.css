@@ -61,6 +61,11 @@
   -webkit-app-region: drag;
 }
 
+/* 切换菜单开着时先不能拖窗口：拖动区的点击到不了页面，点那里菜单就收不起来。 */
+.app--desktop:has(.workspace__menu) :is(.sidebar__head, .tabbar, .tabbar__scroll, .outline__head) {
+  -webkit-app-region: no-drag;
+}
+
 .app--desktop .tabbar {
   padding-right: var(--titlebar-inset);
 }

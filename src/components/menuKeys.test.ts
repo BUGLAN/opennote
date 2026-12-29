@@ -6,7 +6,7 @@ import { getLibrary } from "../data/library";
 import { getUi } from "../data/ui";
 import type { WorkspaceRecord } from "../data/workspaces";
 import { updateViewFor } from "../lib/updateView";
-import { enterMenu, leaveMenu, menuKeyTarget, onMenuKeyDown } from "./menuKeys";
+import { enterMenu, leaveMenu, menuKeyTarget, onMenuKeyDown, watchOutsidePress } from "./menuKeys";
 import { closeMenu, MenuHost, openMenu, type MenuItem } from "./Overlays";
 import { Sidebar, type SidebarProps } from "./Sidebar";
 
@@ -169,5 +169,47 @@ describe("菜单的焦点：切换菜单、画布右键菜单共用", () => {
       .flatMap((name) => readFileSync(new URL(name, src), "utf8").match(/<div[^<]*role="menu"[^<]*/g) ?? []);
     expect(menus).toHaveLength(3);
     for (const tag of menus) expect(tag).toContain("onMenuKeyDown(event, ");
+  });
+});
+
+describe("点切换菜单外面", () => {
+  function watch() {
+    const listeners = new Map<string, (event: unknown) => void>();
+    const doc = { activeElement: { tagName: "BUTTON" } };
+    vi.stubGlobal("document", doc);
+    vi.stubGlobal("window", {
+      addEventListener: (type: string, listener: (event: unknown) => void) => listeners.set(type, listener),
+      removeEventListener: (type: string) => listeners.delete(type),
+    });
+    const region = (...nodes: string[]) => ({ current: { contains: (node: unknown) => nodes.includes(node as string) } as unknown as Element });
+    const close = vi.fn();
+    const stop = watchOutsidePress([region("菜单项", "菜单空处"), region("笔记本名", "箭头")], close);
+    return { doc, listeners, close, stop };
+  }
+
+  it("点外面收起；点菜单里、点笔记本名按钮都不算外面", () => {
+    const { listeners, close, stop } = watch();
+    for (const target of ["菜单项", "菜单空处", "笔记本名", "箭头"]) listeners.get("pointerdown")!({ target });
+    expect(close).not.toHaveBeenCalled();
+    listeners.get("pointerdown")!({ target: "正文" });
+    expect(close).toHaveBeenCalledOnce();
+    stop();
+    expect(listeners.size).toBe(0);
+  });
+
+  it("点进 HTML 笔记的 iframe 也收起，切到别的窗口不收", () => {
+    const { doc, listeners, close } = watch();
+    listeners.get("blur")!({});
+    expect(close).not.toHaveBeenCalled();
+    doc.activeElement = { tagName: "IFRAME" };
+    listeners.get("blur")!({});
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("侧栏接上了它；桌面版菜单开着时标题栏不是拖动区", () => {
+    const sidebar = readFileSync(new URL("./Sidebar.tsx", import.meta.url), "utf8");
+    expect(sidebar).toContain("watchOutsidePress([switcherRef, switcherButtonRef]");
+    const css = readFileSync(new URL("../styles/app.css", import.meta.url), "utf8");
+    expect(css).toMatch(/\.app--desktop:has\(\.workspace__menu\) :is\(\.sidebar__head, \.tabbar, \.tabbar__scroll, \.outline__head\) \{\s*-webkit-app-region: no-drag;/);
   });
 });
