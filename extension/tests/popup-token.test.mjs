@@ -110,7 +110,7 @@ async function openPopup(replies) {
     view() {
       if (nodes.tokenRow.hidden) return "没有";
       if (!nodes.tokenSaved.hidden) return `已保存 ${nodes.tokenCode.textContent}`;
-      return nodes.tokenInputRow.hidden ? "只有说明" : `输入框｜${nodes.tokenMain.textContent}`;
+      return nodes.tokenInputRow.hidden ? "只有说明" : `输入框｜${nodes.tokenMain.hidden ? "" : nodes.tokenMain.textContent}`;
     },
     restore() { Object.assign(globalThis, real); },
   };
@@ -225,11 +225,19 @@ test("插件设置：打开看得到尾 4 位，关上就收起；点过「重�
 
   await popup.menu("settings");
   popup.nodes.tokenRepaste.click();
-  assert.ok(popup.view().startsWith("输入框｜"), popup.view());
+  assert.equal(popup.view(), "输入框｜", "旧令牌还有效，只要输入框，不说没配置过");
+  assert.equal(popup.nodes.tokenHint.hidden, false, "令牌在哪里拿那一行还在");
   await popup.menu("settings");
   assert.equal(popup.view(), "没有", "旧令牌还在，不能说没配过");
   await popup.menu("settings");
   assert.equal(popup.view(), "已保存 opn_••••••••••••TTTT");
+});
+
+test("插件设置：本来就没配过令牌时，照样说没配置过", async (t) => {
+  const popup = await openPopup({ load: snapshotOf(STATE.NEEDS_PAIRING, { hasToken: false }), preview });
+  t.after(() => popup.restore());
+  await popup.menu("settings");
+  assert.ok(popup.view().startsWith(`输入框｜${NOT_CONFIGURED}`), popup.view());
 });
 
 test("清除本地令牌：连不上桌面版时也回到输入框，不留旧令牌的尾号", async (t) => {

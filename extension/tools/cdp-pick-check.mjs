@@ -432,6 +432,10 @@ async function main() {
       console.log(`     后台实际存储：${JSON.stringify(stored)}（粘贴的令牌尾 4 位=${MOCK_TOKEN.slice(-4)}）`);
     }
     observe(Boolean(saved) && saved.endsWith(MOCK_TOKEN.slice(-4)), "「插件设置」只读回显令牌尾 4 位", saved);
+    await evaluate(popup, `document.getElementById("tokenRepaste").click()`);
+    const repasting = await tokenBlock();
+    observe(Boolean(repasting && repasting.input && !repasting.main), "点「重新粘贴令牌」：只露出输入框，不说没配置过", JSON.stringify(repasting));
+    await capture(popup, "popup-03-repaste");
     await toggleSettings();
     const afterSettings = await tokenBlock();
     observe(afterSettings === null, "关上「插件设置」后令牌块跟着收起", JSON.stringify(afterSettings));

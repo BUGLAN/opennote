@@ -691,7 +691,8 @@ function tokenInputBlock(force = false) {
   tokenSaved.hidden = needInput;
   tokenInputRow.hidden = !needInput;
   tokenHint.hidden = !needInput;
-  tokenMain.hidden = !needInput;
+  // 主句说的是「没配置过 / 不正确」：旧令牌还有效、只是要换一个时不说
+  tokenMain.hidden = !needInput || (!force && Boolean(state.hasToken));
   if (appearing) tokenError.hidden = true;
   if (!needInput) {
     // C58 / UI-04 S6 的只读写法：`opn_••••••••••••1234`（明文不留在界面上）。
