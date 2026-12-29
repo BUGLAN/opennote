@@ -5,13 +5,18 @@
  * 「另一台设备」就是直接往远端替身里写。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { WorkspaceRecord } from "../data/workspaces";
+import { workspaceStore, type WorkspaceRecord } from "../data/workspaces";
 import { observeWrites } from "../fs/writeObserver";
 import { MemoryBackend } from "../lib/clip/testing/memoryBackend";
 import { idForPath } from "../../shared/paths";
 import { createMemoryProvider, type MemoryProvider } from "./providers/memory";
 
-const h = vi.hoisted(() => ({ provider: null as unknown, backend: null as unknown }));
+const h = vi.hoisted(() => ({
+  provider: null as unknown,
+  backend: null as unknown,
+  signedIn: true,
+  accountChanged: () => undefined as void,
+}));
 vi.hoisted(() => {
   const storage = new Map<string, string>();
   vi.stubGlobal("localStorage", {
@@ -22,11 +27,14 @@ vi.hoisted(() => {
 });
 vi.mock("./account", () => ({
   createRemoteNotebook: async () => { throw new Error("用不到"); },
-  currentCredentials: () => ({ server: "http://sync.test", token: "t", accountId: "x" }),
+  currentCredentials: () => (h.signedIn ? { server: "http://sync.test", token: "t", accountId: "x" } : null),
   currentEncRoot: () => null,
   devicePlatform: () => "desktop",
   loadAccount: async () => undefined,
-  onAccountChange: () => () => undefined,
+  onAccountChange: (listener: () => void) => {
+    h.accountChanged = listener;
+    return () => undefined;
+  },
   remoteNotebooks: async () => [],
   reportSessionProblem: () => undefined,
 }));
@@ -47,8 +55,8 @@ vi.mock("../data/workspaces", async (original) => ({
 
 import { applyExternalPaths, closeWorkspace, flushAll, getLibrary, listSnapshotMeta, openWorkspace, updateNoteContent } from "../data/library";
 import { patchUi } from "../data/ui";
-import { closeWorkspaceSync, manualSync, openWorkspaceSync, resolveConflict, syncStatusBarInfo, syncUiStore } from "./appSync";
-import { syncHistoryStore } from "./history";
+import { closeWorkspaceSync, manualSync, openWorkspaceSync, resolveConflict, setWorkspaceSyncEnabled, syncStatusBarInfo, syncUiStore } from "./appSync";
+import { clearSyncHistory, syncHistoryStore } from "./history";
 import { readSyncLedger } from "./state";
 
 const NOTE = "a.md";
@@ -98,7 +106,9 @@ async function close(): Promise<void> {
 beforeEach(async () => {
   // 停笔才存（`afterDelay`）之外的那一档：落盘只由用例显式触发，不和定时器抢时序。
   patchUi({ autoSave: "onFocusChange" });
+  h.signedIn = true;
   record = newRecord();
+  clearSyncHistory(record.sync!.notebookId);
   provider = createMemoryProvider();
   h.provider = provider;
   disk = new MemoryBackend();
@@ -244,5 +254,85 @@ describe("其他会撞上没落盘的字的情况", () => {
     await applyExternalPaths([NOTE]);
     expect(editor()).toBeUndefined();
     expect(conflicts()).toEqual([]);
+  });
+});
+
+describe("正在记冲突时又请求了一轮，这一轮还排着就停掉同步", () => {
+  const syncHistory = () => syncHistoryStore.get()[record.sync!.notebookId] ?? [];
+
+  /** 停在「替别的程序写的那一版上传」这一步，后面排上一轮手动同步。`calls` 记下此后向远端发的请求。 */
+  async function queueBehindKeep() {
+    updateNoteContent(NOTE, "第一段\n还没存的话");
+    disk.seed(NOTE, "第一段\n别的编辑器写的");
+    disk.seed("b.md", "等着推的另一篇");
+    const calls: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let enter!: () => void;
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    let gated = true;
+    for (const name of ["tree", "read", "put", "delete", "changes", "checkpoint"] as const) {
+      const real = provider[name] as (...args: unknown[]) => Promise<unknown>;
+      (provider as unknown as Record<string, unknown>)[name] = async (...args: unknown[]) => {
+        calls.push(name);
+        if (name === "put" && gated) {
+          gated = false;
+          enter();
+          await gate;
+        }
+        return real(...args);
+      };
+    }
+    const flushing = flushAll();
+    await entered;
+    const queued = manualSync();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(calls).toEqual(["put"]);
+    return { calls, release, flushing, queued };
+  }
+
+  it.each<[string, () => Promise<unknown> | void]>([
+    ["关掉笔记本", () => closeWorkspaceSync()],
+    ["直接切到另一个笔记本", async () => {
+      // 新笔记本接到自己的远端，不和旧的混着数请求。
+      h.provider = createMemoryProvider();
+      await openWorkspaceSync({ ...newRecord(), id: "other" }, observeWrites(new MemoryBackend()));
+    }],
+    ["退出登录", () => {
+      h.signedIn = false;
+      h.accountChanged();
+    }],
+    ["关掉同步", () => {
+      workspaceStore.set({ workspaces: [record], activeId: record.id });
+      expect(setWorkspaceSyncEnabled(record, false)?.sync?.enabled).toBe(false);
+    }],
+  ])("%s ⇒ 不发请求、不写账本、不记失败，两边都有结论", async (_label, stop) => {
+    const world = await queueBehindKeep();
+    const before = disk.calls.length;
+    await stop();
+    world.release();
+    await world.flushing;
+    expect(await world.queued).toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(world.calls).toEqual(["put"]); // 只有正在做的那一次上传，它做完了
+    expect(await remoteText()).toBe("第一段\n别的编辑器写的");
+    // 没落盘的字留在历史里（记冲突那一步自己做的）；账本、哈希缓存、笔记都没再写过。
+    const written = disk.calls.slice(before).filter((call) => /^(write|move|remove)/.test(call));
+    expect(written.filter((call) => !call.includes(":.opennote/history/"))).toEqual([]);
+    expect(syncHistory().filter((item) => item.kind !== "synced")).toEqual([]);
+  });
+
+  it("重新打开同一个笔记本 ⇒ 新会话照常同步，排着的那一轮没推的由它推", async () => {
+    const world = await queueBehindKeep();
+    await closeWorkspaceSync();
+    world.release();
+    await world.flushing;
+    await world.queued;
+    expect(await provider.read(idForPath("b.md"))).toBeNull();
+    await openWorkspaceSync(record, h.backend as never);
+    await vi.waitFor(async () => expect(await provider.read(idForPath("b.md"))).not.toBeNull());
+    await vi.waitFor(() => expect(syncUiStore.get().status?.phase).toBe("idle"));
+    expect(new TextDecoder().decode((await provider.read(idForPath("b.md")))!.bytes)).toBe("等着推的另一篇");
+    expect(syncHistory().filter((item) => item.kind !== "synced")).toEqual([]);
   });
 });

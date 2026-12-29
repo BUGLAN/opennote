@@ -121,6 +121,7 @@ export interface SyncRunner {
    *
    * 返回这次**实际跑到**的结果；如果合并进了正在进行的那一次，返回 `null`
    * （调用方不需要知道细节，它只要「同步过了」这个事实）。
+   * 还没轮到就被 `dispose()` 了也不会挂着：这一轮不跑，返回之前跑完的那一轮，没有就是 `null`。
    *
    * `needed`：真要跑之前再问一次还有没有必要，返回 `false` 就不跑。正在同步时等这一轮跑完才问 ——
    * 远端信号靠它认出「那就是这一轮自己推上去的」或「这一轮已经拉到了」。
@@ -149,7 +150,10 @@ export interface SyncRunner {
   exclusive<T>(job: () => Promise<T>): Promise<T>;
   /** 本地写成功之后调（去抖）。重复调用只保留最后一次。 */
   scheduleAfterLocalWrite(): void;
-  /** 停掉定时器（关工作区 / 卸载）。 */
+  /**
+   * 停掉（关工作区 / 切走 / 退出登录 / 关掉同步）：清掉定时器，还没开始的一轮不再开始。
+   * 已经开始的那一轮照旧收尾，`exclusive` 里正在做的和排着的照样执行。
+   */
   dispose(): void;
 }
 
@@ -362,8 +366,9 @@ export function createSyncRunner(deps: SyncRunnerDeps): SyncRunner {
           do {
             pendingAgain = false;
             pendingIfNeeded = [];
-            last = await inTurn(runOnce);
-          } while ((pendingAgain || pendingIfNeeded.some((check) => check())) && !disposed);
+            // 排队期间可能已经停掉了（前面有一段 `exclusive` 在做）：轮到时再看一次，停了就不开始。
+            last = await inTurn(async () => (disposed ? last : runOnce()));
+          } while (!disposed && (pendingAgain || pendingIfNeeded.some((check) => check())));
           return last;
         } finally {
           inFlight = null;

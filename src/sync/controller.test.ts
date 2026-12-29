@@ -7,7 +7,8 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import { createSyncController } from "./controller";
-import type { SyncRunner, SyncStatus } from "./runner";
+import type { SyncOnceResult } from "./engine";
+import { createSyncRunner, type SyncRunner, type SyncStatus } from "./runner";
 import type { StreamPhase, SyncStream } from "./stream";
 
 /** 一个记录触发的假调度器。 */
@@ -216,6 +217,47 @@ describe("停止", () => {
     expect(world.created[0]!.stop).toHaveBeenCalledOnce();
     expect(world.controller.subscribed()).toBe(false);
     expect((world.runner.dispose as ReturnType<typeof vi.fn>)).toHaveBeenCalledOnce();
+  });
+
+  it("`stop()` 之后，信号触发、还没轮到的那一轮不再开始；迟到的信号、核对结果、兜底也不触发（真的 runner）", async () => {
+    let calls = 0;
+    const seen: SyncStatus[] = [];
+    const runner = createSyncRunner({
+      syncOnce: async () => {
+        calls += 1;
+        return { conflicts: [], pushConflicts: [], appliedPaths: [] } as unknown as SyncOnceResult;
+      },
+      onStatus: (status) => seen.push(status),
+    });
+    const timers: (() => void)[] = [];
+    let signal!: (cursor: string | null, live?: boolean) => void;
+    let upToDate!: () => void;
+    let checked!: (dirty: boolean) => void;
+    const controller = createSyncController({
+      runner,
+      openStream: (onSignal, onUpToDate) => {
+        signal = onSignal;
+        upToDate = onUpToDate;
+        return fakeStream({ reconciles: true, phase: "connecting" }).stream;
+      },
+      hasLocalChanges: () => new Promise((resolve) => (checked = resolve)),
+      setTimeoutFn: (fn) => timers.push(fn),
+      clearTimeoutFn: () => undefined,
+    });
+    controller.start();
+    let release!: () => void;
+    const job = runner.exclusive(() => new Promise<void>((resolve) => (release = resolve)));
+    signal("42", true); // 排在 exclusive 后面
+    upToDate();
+    controller.stop();
+    signal("43", true);
+    checked(true);
+    timers[0]!();
+    release();
+    await job;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(calls).toBe(0);
+    expect(seen).toEqual([]);
   });
 
   it("`syncNow()` 用 `manual` 触发（与自动触发区分得开，便于日志与诊断）", async () => {

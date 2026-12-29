@@ -729,3 +729,111 @@ describe("与同步互斥的一段（exclusive）", () => {
     expect(seen.at(-1)).toMatchObject({ phase: "idle", conflicts: 1 });
   });
 });
+
+describe("关掉之后（dispose），还没开始的那一轮不再开始", () => {
+  /** 一段停在半路的 `exclusive`，后面可以排队。 */
+  function setup() {
+    let calls = 0;
+    const seen: SyncStatus[] = [];
+    const timers: (() => void)[] = [];
+    const releases: (() => void)[] = [];
+    const runner = createSyncRunner({
+      syncOnce: async () => {
+        calls += 1;
+        await new Promise<void>((resolve) => releases.push(resolve));
+        return result({ pushed: calls });
+      },
+      onStatus: (status) => seen.push(status),
+      setTimeoutFn: (fn) => timers.push(fn),
+      clearTimeoutFn: () => undefined, // 取消不掉：到点的回调照样会来
+    });
+    let release!: () => void;
+    const block = () => runner.exclusive(async () => {
+      await new Promise<void>((resolve) => (release = resolve));
+      return "做完了";
+    });
+    return { runner, seen, timers, releases, block, release: () => release(), calls: () => calls };
+  }
+
+  it.each(["manual", "local-write", "signal", "focus", "startup", "retry"] as const)(
+    "排在 exclusive 后面的一轮（%s）：不跑、不报状态，等它的人拿到 null，exclusive 自己做完",
+    async (trigger) => {
+      const world = setup();
+      const job = world.block();
+      const queued = world.runner.request(trigger, trigger === "signal" ? () => true : undefined);
+      world.runner.dispose();
+      world.release();
+      expect(await job).toBe("做完了");
+      expect(await queued).toBeNull();
+      expect(world.calls()).toBe(0);
+      expect(world.seen).toEqual([]);
+    },
+  );
+
+  it("去抖到点之后才排上队的，同样不跑；关掉之后才到点的也不跑", async () => {
+    const world = setup();
+    const job = world.block();
+    world.runner.scheduleAfterLocalWrite();
+    world.timers[0]!(); // 到点：排在 exclusive 后面
+    world.runner.dispose();
+    world.timers[0]!(); // 迟到的回调
+    world.release();
+    await job;
+    await settle();
+    expect(world.calls()).toBe(0);
+    expect(world.seen).toEqual([]);
+  });
+
+  it("退避重试到点之后排上队的，同样不跑", async () => {
+    let calls = 0;
+    const timers: (() => void)[] = [];
+    const runner = createSyncRunner({
+      syncOnce: async () => {
+        calls += 1;
+        throw new SyncProviderError("network", "断网");
+      },
+      setTimeoutFn: (fn) => timers.push(fn),
+      clearTimeoutFn: () => undefined,
+    });
+    await runner.request("startup");
+    let release!: () => void;
+    const job = runner.exclusive(() => new Promise<void>((resolve) => (release = resolve)));
+    timers[0]!();
+    runner.dispose();
+    release();
+    await job;
+    await settle();
+    expect(calls).toBe(1);
+    expect(timers).toHaveLength(1);
+  });
+
+  it("已经开始的那一轮照旧收尾；排在它后面的 exclusive 照样执行，补跑的那一轮不再开始", async () => {
+    const world = setup();
+    const first = world.runner.request("startup");
+    await settle();
+    const job = world.runner.exclusive(async () => "排队的也做了");
+    void world.runner.request("local-write");
+    world.runner.dispose();
+    world.releases[0]!();
+    expect(await first).toMatchObject({ pushed: 1 });
+    expect(await job).toBe("排队的也做了");
+    await settle();
+    expect(world.calls()).toBe(1);
+    expect(world.seen.map((status) => status.phase)).toEqual(["syncing", "idle"]);
+  });
+
+  it("补跑的那一轮还排着就关掉 ⇒ 调用方拿到的是真正跑完的那一轮", async () => {
+    const world = setup();
+    const first = world.runner.request("manual");
+    await settle();
+    const job = world.block();
+    void world.runner.request("local-write");
+    world.releases[0]!();
+    await settle(); // 第一轮完了，exclusive 正在做，补跑排在它后面
+    world.runner.dispose();
+    world.release();
+    await job;
+    expect(await first).toMatchObject({ pushed: 1 });
+    expect(world.calls()).toBe(1);
+  });
+});
