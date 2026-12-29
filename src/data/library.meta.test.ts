@@ -37,6 +37,8 @@ class MockBackend implements FileSystemBackend {
   /** Every move that was refused because the target already existed (the console spam). */
   readonly rejectedMoves: string[] = [];
   readonly failWrites = new Set<string>();
+  /** 新建文件时先出现空文件，这么久之后才有内容（浏览器、Android 的写法）。 */
+  emptyFirstMs = 0;
   private clock = 1_000;
 
   seed(path: string, text: string): MockEntry {
@@ -89,6 +91,10 @@ class MockBackend implements FileSystemBackend {
     if (this.failWrites.has(path)) throw new Error(`EACCES ${path}`);
     this.mkdirSync(parentPath(path));
     const existing = this.files.get(path);
+    if (!existing && this.emptyFirstMs > 0) {
+      this.files.set(path, { path, text: "", mtimeMs: ++this.clock });
+      await new Promise((resolve) => setTimeout(resolve, this.emptyFirstMs));
+    }
     this.files.set(path, { path: existing?.path ?? path, text, mtimeMs: ++this.clock });
   }
 
@@ -158,7 +164,7 @@ vi.mock("./workspaces", () => ({
   setActiveWorkspace: () => undefined,
 }));
 
-import { closeWorkspace, flushMeta, openWorkspace, setStarred } from "./library";
+import { closeWorkspace, flushMeta, openWorkspace, rescanWorkspace, setStarred } from "./library";
 
 const STATE_FILE = ".opennote/state.json";
 
@@ -227,4 +233,16 @@ describe("state.json 落盘不再用「注定失败的 move」当探测", () => 
     backend.failWrites.add(STATE_FILE);
     await expect(flushMeta()).resolves.toBeUndefined();
   });
+});
+
+it("第一次写 state.json 的途中整库重扫：等它写完再读，不当成损坏", async () => {
+  const backend = await openSingle((b) => b.seed("a.md", "# 笔记"));
+  backend.emptyFirstMs = 30;
+  setStarred("a.md", true);
+  const writing = flushMeta();
+  await vi.waitFor(() => expect(backend.text(STATE_FILE)).toBe(""), { interval: 1 });
+  await rescanWorkspace();
+  await writing;
+  expect([...backend.files.keys()].filter((path) => path.includes(".corrupt-"))).toEqual([]);
+  expect(JSON.parse(backend.text(STATE_FILE)!).starred).toEqual(["a.md"]);
 });

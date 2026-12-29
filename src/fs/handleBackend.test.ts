@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { createHandleBackend } from "./handleBackend";
 import { isHiddenPath } from "./paths";
-import { MemoryFileSystem } from "./testing/memoryHandles";
+import { MemoryFileSystem, type MemoryFileSystemOptions } from "./testing/memoryHandles";
 import type { FileSystemBackend } from "./types";
 
-function build(options: { caseInsensitive?: boolean } = {}): { fs: MemoryFileSystem; backend: FileSystemBackend } {
+function build(options: MemoryFileSystemOptions = {}): { fs: MemoryFileSystem; backend: FileSystemBackend } {
   const fs = new MemoryFileSystem(options);
   return { fs, backend: createHandleBackend(fs.root, "fsa") };
 }
@@ -231,6 +231,7 @@ describe("写入路径的原子性与流释放（D21 / D37）", () => {
 
   it("成功写入同样会 close() 提交", async () => {
     const { fs, backend } = build();
+    fs.seedFile("笔记.md", "ORIGINAL");
     await backend.writeText("笔记.md", "NEW");
     expect(fs.events).toContain("close:笔记.md");
     expect(fs.events).not.toContain("abort:笔记.md");
@@ -246,5 +247,52 @@ describe("写入路径的原子性与流释放（D21 / D37）", () => {
     expect(fs.readText(".笔记.md.opennote-上次留下的.tmp")).toBe("someone else");
     expect(fs.events.some((event) => /^open:\.笔记\.md\.opennote-.+\.tmp$/.test(event))).toBe(true);
     expect(isHiddenPath(".笔记.md.opennote-x1y2.tmp")).toBe(true);
+  });
+});
+
+describe("新建文件（页面随时可能被关掉或重新加载）", () => {
+  /** 每次磁盘有变化就看一眼 `path`：页面死在哪一刻，留下的就是那一刻的样子。 */
+  class WatchedFileSystem extends MemoryFileSystem {
+    readonly seen = new Set<string | undefined>();
+    watched = "";
+    private look(): void {
+      if (this.watched) this.seen.add(this.readText(this.watched));
+    }
+    override createFile(dirPath: string, name: string): string {
+      const path = super.createFile(dirPath, name);
+      this.look();
+      return path;
+    }
+    override setContent(...args: Parameters<MemoryFileSystem["setContent"]>): void {
+      super.setContent(...args);
+      this.look();
+    }
+    override renameFile(path: string, name: string): string {
+      const next = super.renameFile(path, name);
+      this.look();
+      return next;
+    }
+  }
+
+  it("要么还没有，要么就是完整内容，不会留下空文件", async () => {
+    const fs = new WatchedFileSystem();
+    fs.watched = ".opennote/state.json";
+    await createHandleBackend(fs.root, "fsa").writeText(".opennote/state.json", "{}");
+    expect([...fs.seen]).toEqual([undefined, "{}"]);
+    expect(fs.paths("file")).toEqual([".opennote/state.json"]);
+  });
+
+  it.each(["missing", "rejects"] as const)("改不了名（%s）时照旧直接写，内容完整、不留临时文件", async (move) => {
+    const { fs, backend } = build({ move });
+    await backend.writeText("笔记.md", "NEW");
+    expect(fs.readText("笔记.md")).toBe("NEW");
+    expect(fs.paths()).toEqual(["笔记.md"]);
+  });
+
+  it("同名的是文件夹：报错，文件夹原样，不留临时文件", async () => {
+    const { fs, backend } = build();
+    fs.seedDirectory("资料");
+    await expect(backend.writeText("资料", "NEW")).rejects.toThrow("不是文件：资料");
+    expect(fs.paths()).toEqual(["资料"]);
   });
 });

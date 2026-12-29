@@ -28,6 +28,8 @@ type Node = FileNode | DirectoryNode;
 export interface MemoryFileSystemOptions {
   /** 模拟 Windows / macOS 的大小写不敏感磁盘。 */
   caseInsensitive?: boolean;
+  /** `FileSystemFileHandle.move()`：`missing` = 浏览器没有这个方法，`rejects` = 有但不肯做。默认可用。 */
+  move?: "missing" | "rejects";
 }
 
 async function toStoredContent(data: unknown): Promise<StoredContent> {
@@ -47,6 +49,7 @@ function bytesOf(content: StoredContent): Uint8Array {
 
 export class MemoryFileSystem {
   readonly caseInsensitive: boolean;
+  readonly move: MemoryFileSystemOptions["move"];
   /** 关键调用的轨迹：`open:` / `write:` / `close:` / `abort:` + 路径。 */
   readonly events: string[] = [];
   private readonly nodes = new Map<string, Node>();
@@ -54,6 +57,7 @@ export class MemoryFileSystem {
 
   constructor(options: MemoryFileSystemOptions = {}) {
     this.caseInsensitive = options.caseInsensitive ?? false;
+    this.move = options.move;
     this.nodes.set("", { kind: "directory" });
   }
 
@@ -150,6 +154,17 @@ export class MemoryFileSystem {
     if (existing !== null) return existing;
     this.nodes.set(path, { kind: "file", content: "", lastModified: Date.now() });
     return path;
+  }
+
+  /** 同目录改名，目标已存在就盖掉（Chrome 的 `move()` 就是这样）。 */
+  renameFile(path: string, name: string): string {
+    const node = this.node(path);
+    const from = this.resolve(path);
+    if (from === null || node?.kind !== "file") throw new DOMException(`file ${path} not found`, "NotFoundError");
+    const to = joinPath(parentPath(from), name);
+    this.nodes.delete(from);
+    this.nodes.set(this.resolve(to) ?? to, node);
+    return to;
   }
 
   removeTree(path: string): void {
@@ -255,12 +270,20 @@ class MemoryDirectoryHandle {
 
 class MemoryFileHandle {
   readonly kind = "file" as const;
+  readonly move?: (name: string) => Promise<void>;
 
   constructor(
     readonly fs: MemoryFileSystem,
-    readonly name: string,
-    readonly path: string,
-  ) {}
+    public name: string,
+    public path: string,
+  ) {
+    if (fs.move === "missing") return;
+    this.move = async (next) => {
+      if (fs.move === "rejects") throw new DOMException("move is not allowed", "NotAllowedError");
+      this.path = fs.renameFile(this.path, next);
+      this.name = next;
+    };
+  }
 
   async isSameEntry(other: { path?: string; fs?: MemoryFileSystem }): Promise<boolean> {
     return other?.path === this.path && other.fs === this.fs;

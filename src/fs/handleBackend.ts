@@ -93,13 +93,38 @@ export function createHandleBackend(root: FileSystemDirectoryHandle, kind: Backe
     return `.${name}${TEMP_MARK}${Date.now()}.tmp`;
   }
 
+  /** 只有「确实没有」才答 false；同名的是文件夹、没有权限之类照抛。 */
+  async function fileExists(dir: FileSystemDirectoryHandle, name: string): Promise<boolean> {
+    try {
+      await dir.getFileHandle(name);
+      return true;
+    } catch (error) {
+      if (isDomError(error, "NotFoundError")) return false;
+      throw error;
+    }
+  }
+
+  /** 同目录改名。`move()` 不在标准里，没有它或它不肯做时返回 false，由调用方照旧写目标。 */
+  async function renameInto(handle: FileSystemFileHandle, name: string): Promise<boolean> {
+    const movable = handle as FileSystemFileHandle & { move?: (name: string) => Promise<void> };
+    if (typeof movable.move !== "function") return false;
+    return movable.move(name).then(
+      () => true,
+      () => false,
+    );
+  }
+
   /**
-   * D21: FSA 没有 `rename`，`createWritable()` 直接作用在目标文件上——写一半失败
+   * D21: `createWritable()` 直接作用在目标文件上——写一半失败
    * 就毁掉原文。这里先把整份内容写进同目录临时文件，成功后再覆盖目标：失败只损失
    * 临时文件，原文件一个字节都没动。
    *
-   * 注意：这不是真正的原子替换（浏览器里没有可用的 rename），只是把「半截内容」
-   * 的窗口缩到最小；最后的覆盖写如果失败，目标仍可能不完整。
+   * 目标还不存在时，直接把写好的临时文件改名过去（`renameInto`）：`getFileHandle({ create })`
+   * 会先在磁盘上建出一个空文件，页面这时被关掉或重新加载，空文件就一直留在那里，
+   * 下次打开会把空的 `state.json` 当成损坏。
+   *
+   * 覆盖已有文件不是真正的原子替换，只是把「半截内容」的窗口缩到最小；
+   * 最后的覆盖写如果失败，目标仍可能不完整。
    */
   async function writeFileSafely(
     dir: FileSystemDirectoryHandle,
@@ -116,10 +141,12 @@ export function createHandleBackend(root: FileSystemDirectoryHandle, kind: Backe
     } finally {
       if (!ready) await dir.removeEntry(tempName).catch(() => undefined);
     }
+    let renamed = false;
     try {
-      await writeInto(await dir.getFileHandle(name, { create: true }), data, relPath);
+      renamed = !(await fileExists(dir, name)) && (await renameInto(tempHandle, name));
+      if (!renamed) await writeInto(await dir.getFileHandle(name, { create: true }), data, relPath);
     } finally {
-      await dir.removeEntry(tempName).catch(() => undefined);
+      if (!renamed) await dir.removeEntry(tempName).catch(() => undefined);
     }
   }
 
