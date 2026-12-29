@@ -15,6 +15,10 @@ const h = vi.hoisted(() => ({ provider: null as unknown, disk: null as unknown, 
 vi.hoisted(() => {
   const storage = new Map<string, string>();
   vi.stubGlobal("localStorage", {
+    get length() {
+      return storage.size;
+    },
+    key: (index: number) => [...storage.keys()][index] ?? null,
     getItem: (key: string) => storage.get(key) ?? null,
     setItem: (key: string, value: string) => void storage.set(key, value),
     removeItem: (key: string) => void storage.delete(key),
@@ -159,6 +163,21 @@ describe("磁盘上的变化刷新到所有标签页", () => {
     await vi.waitFor(() => expect(one.text("新/b.md")).toBe("b"));
     expect(one.text("旧/b.md")).toBeUndefined();
   });
+});
+
+it("打完字没存下就关掉，期间另一台设备改了同一篇：再打开时字还在，两版记成冲突，远端没被盖掉", async () => {
+  await two.close();
+  await one.close();
+  open = [];
+  const { stashUnsavedNote } = await import("../data/unsavedNotes");
+  stashUnsavedNote(record.id, { path: NOTE, text: "第一段\n没存下的话", saved: "第一段", writing: null });
+  await otherDeviceWrites("第一段\n另一台加的");
+  const next = await openTab(fakeLocks(), fakeChannels());
+  await next.app.manualSync();
+  await vi.waitFor(() => expect(next.conflicts()).toEqual(CONFLICT));
+  expect(next.text()).toBe("第一段\n没存下的话");
+  expect(disk.text(NOTE)).toBe("第一段\n没存下的话");
+  expect(await remoteText()).toBe("第一段\n另一台加的");
 });
 
 describe("标签 2（没拿到锁）正在打字时远端改了同一篇", () => {

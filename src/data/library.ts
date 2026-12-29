@@ -74,6 +74,8 @@ import {
 import { joinTabPeers, type TabChanges, type TabPeers } from "./tabPeers";
 import { mergeMeta, type CanvasViewport, type WorkspaceMeta } from "./workspaceMeta";
 import { applyUnsavedMeta, dropUnsavedMeta, readUnsavedMeta, stashUnsavedMeta, type UnsavedMeta } from "./unsavedMeta";
+import { dropStash } from "./leaveStash";
+import { readUnsavedNotes, stashUnsavedNote, type UnsavedNote } from "./unsavedNotes";
 import { getUi, patchUi } from "./ui";
 import { activeWorkspaceRecord, resolveBackend, setActiveWorkspace, type WorkspaceRecord } from "./workspaces";
 /*
@@ -189,6 +191,10 @@ function resetMeta(next: WorkspaceMeta): void {
 let metaTimer: ReturnType<typeof setTimeout> | null = null;
 const writeTimers = new Map<Id, ReturnType<typeof setTimeout>>();
 const pendingWrites = new Map<Id, Promise<void>>();
+/** 正在写进文件的那一版（写到一半离开页面时，磁盘上可能已经是它）。 */
+const writingContents = new Map<Id, string>();
+/** 没落盘的正文暂存在哪个键里（`unsavedNotes.ts`）；落盘了就删。 */
+const stashKeys = new Map<Id, string>();
 const lastSnapshotAt = new Map<Id, number>();
 /** Snapshot file names handed out this session, so two clicks in one millisecond differ (D14). */
 const snapshotNames = new Map<Id, Set<string>>();
@@ -734,6 +740,7 @@ export async function openWorkspace(
     corruptState = null;
     const resolved = observeWrites(await resolveBackend(record, options.requestPermission ?? false), { exclusive: peers?.exclusive });
     const scanned = await scanWorkspace(resolved, record.id);
+    const unsaved = await planUnsavedNotes(resolved, record.id, scanned);
     // A newer open/close won the race: dropping this result beats publishing a
     // stale tree (and later writing its notes into the wrong folder) — see D02.
     if (myGen !== generation) return;
@@ -743,16 +750,20 @@ export async function openWorkspace(
     resetWorkspaceTransients();
     resetMeta(scanned.meta);
     fileStates.seedFromScan(scanned);
+    for (const [id, key] of unsaved.keys) {
+      fileStates.noteEdited(id);
+      stashKeys.set(id, key);
+    }
     setActiveWorkspace(record.id);
     setState((prev) => ({
       ...prev,
       ready: true,
       loading: false,
       workspace: record,
-      notes: scanned.notes,
-      folders: scanned.folders,
-      trash: scanned.trash,
-      dirty: {},
+      notes: { ...scanned.notes, ...unsaved.notes },
+      folders: { ...unsaved.folders, ...scanned.folders },
+      trash: { ...scanned.trash, ...unsaved.trash },
+      dirty: Object.fromEntries([...unsaved.keys.keys()].map((id) => [id, true as const])),
       error: null,
       lastSavedAt: Date.now(),
       stats: { files: scanned.files, bytes: scanned.bytes },
@@ -763,7 +774,7 @@ export async function openWorkspace(
       activeId: null,
       ...(meta.ui ? { sidebarTab: meta.ui.sidebarTab } : {}),
     });
-    const last = meta.lastOpened && scanned.notes[meta.lastOpened] ? meta.lastOpened : null;
+    const last = meta.lastOpened && libraryStore.get().notes[meta.lastOpened] ? meta.lastOpened : null;
     if (last) openNote(last);
     warmSearchText(notesArray());
     setTabPeers(peers);
@@ -773,6 +784,7 @@ export async function openWorkspace(
     }
     flushMetaWarning();
     if (readUnsavedMeta(record.id).length > 0) scheduleMeta(0);
+    void settleUnsavedNotes(unsaved);
     startWatching(record.location);
     void resolved.removeAbandonedTemps?.();
   } catch (error) {
@@ -803,6 +815,126 @@ export async function openWorkspace(
   }
 }
 
+/** 上次离开时没存下的正文，这次打开要怎么处理。 */
+interface UnsavedNotesPlan {
+  /** 放回编辑器、接着保存的：笔记（按所在的桶）和各自暂存的键。 */
+  notes: Record<Id, Note>;
+  trash: Record<Id, Note>;
+  keys: Map<Id, string>;
+  /** 要补出来的文件夹节点。 */
+  folders: Record<Id, Folder>;
+  /** 其中文件已经不在了、要重新写出来的。 */
+  recreated: Id[];
+  /** 不能放回去、只能进历史的。 */
+  outdated: UnsavedNote[];
+  /** 磁盘上那一篇读不出来：暂存的不动，下次打开再说。 */
+  unreadable: { path: Id; error: unknown }[];
+}
+
+/**
+ * 逐篇核对上次没存下的正文（`unsavedNotes.ts`）：
+ *
+ * - 磁盘上还是当时那一版 → 放回编辑器，接着保存；
+ * - 磁盘上已经是这份正文 → 存好了，删掉暂存；
+ * - 磁盘上是别的内容 → **磁盘赢**（D3）：现在没有人在打这几个字，磁盘那一版更新。没存的进历史并提示；
+ * - 文件不在了（被改名、移动、删除）→ 在原来的位置写回来并提示，与「正在打字时文件被移走」一样；
+ * - 新建后还没写过盘的 → 照新建处理，名字被占了就让位。
+ *
+ * 几个标签页各留了一份同一篇：最后存的放回编辑器，其余的进历史。
+ */
+async function planUnsavedNotes(target: FileSystemBackend, workspaceId: string, scanned: ScanResult): Promise<UnsavedNotesPlan> {
+  const plan: UnsavedNotesPlan = { notes: {}, trash: {}, keys: new Map(), folders: {}, recreated: [], outdated: [], unreadable: [] };
+  for (const unsaved of readUnsavedNotes(workspaceId)) {
+    const { path, text, saved, writing, savedAt } = unsaved;
+    const bucket = path.startsWith(`${TRASH_DIR}/`) ? "trash" : "notes";
+    const resume = (id: Id, note: Note): void => {
+      plan[bucket][id] = { ...note, updatedAt: savedAt };
+      plan.keys.set(id, unsaved.key);
+    };
+    const resumed = plan[bucket][path];
+    if (resumed && saved !== null) {
+      if (resumed.content === text) dropStash(unsaved.key);
+      else plan.outdated.push(unsaved);
+      continue;
+    }
+    const known = scanned[bucket][path];
+    let disk: string | undefined;
+    try {
+      disk = known ? known.content : await readOptionalText(target, path);
+    } catch (error) {
+      plan.unreadable.push({ path, error });
+      continue;
+    }
+    // 不区分大小写的磁盘上，只改了大小写的改名之后旧名字照样读得到：认现在的名字。
+    const id = known || disk === undefined ? path : (Object.keys(scanned[bucket]).find((other) => other.toLowerCase() === path.toLowerCase()) ?? path);
+    if (disk !== undefined && normalizeEol(disk) === normalizeEol(text)) {
+      dropStash(unsaved.key);
+    } else if (disk !== undefined && [saved, writing].some((version) => version !== null && normalizeEol(version) === normalizeEol(disk))) {
+      resume(id, refresh(scanned[bucket][id] ?? makeNote(id, disk, savedAt), text));
+    } else if (saved === null) {
+      const taken = new Set([...Object.keys(scanned[bucket]), ...Object.keys(plan[bucket])]);
+      const free = await resolveAvailablePath(target, uniquePath(path, taken), taken);
+      resume(free, makeNote(free, text, savedAt, { trashed: bucket === "trash" }));
+    } else if (disk === undefined) {
+      resume(path, makeNote(path, text, savedAt, { starred: scanned.meta.starred.includes(path), trashed: bucket === "trash" }));
+      plan.recreated.push(path);
+    } else {
+      plan.outdated.push({ ...unsaved, path: id });
+    }
+  }
+  for (const folder of Object.keys(plan.notes).flatMap(ancestorPaths)) plan.folders[folder] = makeFolder(folder, Date.now());
+  return plan;
+}
+
+/** 笔记本打开之后：放回编辑器的存下去，过时的进历史，读不出来的报错。 */
+async function settleUnsavedNotes(plan: UnsavedNotesPlan): Promise<void> {
+  for (const { path, error } of plan.unreadable) reportError(error, `「${titleOf(path)}」读不出来，上次没存的字还留着`);
+  for (const id of plan.recreated) notify(`「${titleOf(id)}」已被移走或删除，上次没存的字写回来了`, { duration: 6000 });
+  // 写不下去时 `flushNote` 自己会报错，暂存的那份也还在。
+  for (const id of plan.keys.keys()) void flushNote(id).catch(() => undefined);
+  for (const { key, path, text } of plan.outdated) {
+    if (text.trim() !== "") {
+      if (!(await writeSnapshot(path, text, "before-disk"))) continue;
+      notify(`「${titleOf(path)}」在别处改过，上次没存的字在历史版本里`, { duration: 6000 });
+    }
+    dropStash(key);
+  }
+}
+
+/**
+ * 离开页面：把还没落盘的正文同步暂存一份。返回是不是都存下了。
+ * 存不下的报出来，能不能走由调用方决定。
+ */
+function stashUnsavedNotes(): boolean {
+  if (!backend) return true;
+  const { notes, trash, dirty } = libraryStore.get();
+  const workspaceId = currentWorkspace()!.id;
+  let complete = true;
+  for (const id of stashKeys.keys()) if (!dirty[id]) dropStashOf(id);
+  for (const id of Object.keys(dirty)) {
+    const note = notes[id] ?? trash[id];
+    if (!note) {
+      dropStashOf(id);
+      continue;
+    }
+    try {
+      const unsaved = { path: id, text: note.content, saved: fileStates.get(id)?.content ?? null, writing: writingContents.get(id) ?? null };
+      stashKeys.set(id, stashUnsavedNote(workspaceId, unsaved, stashKeys.get(id)));
+    } catch (error) {
+      complete = false;
+      reportError(error, `「${note.title}」还没存好，浏览器也暂存不下，先别离开`);
+    }
+  }
+  return complete;
+}
+
+function dropStashOf(id: Id): void {
+  const key = stashKeys.get(id);
+  if (key === undefined) return;
+  dropStash(key);
+  stashKeys.delete(id);
+}
+
 /** Drop everything that only means something while one notebook is open (D22/D26). */
 function resetWorkspaceTransients(): void {
   // 磁盘状态记账也在这里清：同一路径在另一个笔记本是**另一篇笔记**，A 库的记录
@@ -812,6 +944,7 @@ function resetWorkspaceTransients(): void {
   snapshotNames.clear();
   snapshotFailures.clear();
   createGuards.clear();
+  stashKeys.clear();
   for (const timer of writeTimers.values()) clearTimeout(timer);
   writeTimers.clear();
   // 自动改名与写盘同层：离开笔记本时未到点的定时器一律取消（否则它会在下一个笔记本上开火）。
@@ -1341,6 +1474,7 @@ export async function rescanWorkspace(): Promise<void> {
 /* -------------------------------------------------------------------- writes */
 
 function markClean(id: Id): void {
+  dropStashOf(id);
   setState((prev) => {
     if (!prev.dirty[id]) return { ...prev, lastSavedAt: Date.now() };
     const dirty = { ...prev.dirty };
@@ -1536,14 +1670,19 @@ async function writeNoteFile(files: FileSystemBackend, id: Id, content: string):
   // 必须在 writeText **之前**捕获「这次写的是哪个 buffer 版本」：写盘可能横跨用户的
   // 好几次击键，写完之后再取会把「写完那一版」错记成「用户后来敲的」。
   beginWrite(id);
-  await files.writeText(id, content);
-  // 「真有字节落了盘」这个事实由 `writeObserver` 在 `writeText` 成功之后报告
-  // （见 `src/fs/writeLog.ts`）——这里不再自己发通知，否则一次保存会触发两轮去抖。
-  const after = await files.stat(id).catch(() => null);
-  if (after) fileStates.commitWrite(id, content, after);
-  else {
-    fileStates.takeWriteSeq(id);
-    fileStates.delete(id);
+  writingContents.set(id, content);
+  try {
+    await files.writeText(id, content);
+    // 「真有字节落了盘」这个事实由 `writeObserver` 在 `writeText` 成功之后报告
+    // （见 `src/fs/writeLog.ts`）——这里不再自己发通知，否则一次保存会触发两轮去抖。
+    const after = await files.stat(id).catch(() => null);
+    if (after) fileStates.commitWrite(id, content, after);
+    else {
+      fileStates.takeWriteSeq(id);
+      fileStates.delete(id);
+    }
+  } finally {
+    writingContents.delete(id);
   }
 }
 
@@ -1731,18 +1870,24 @@ export async function flushForClose(): Promise<void> {
 }
 
 if (typeof window !== "undefined") {
-  window.addEventListener("beforeunload", () => {
+  window.addEventListener("beforeunload", (event) => {
+    // 暂存不下的，让浏览器问一句再走；留下来的话，下面这次保存就能做完。
+    if (!stashUnsavedNotes()) event.preventDefault();
     void flushForClose();
   });
-  // 上面那次写盘是异步的，刷新、关页面时多半做不完：没落盘的元数据同步暂存一份，下次打开再补上。
-  let stashed: UnsavedMeta[] = [];
+  // 上面那次写盘是异步的，刷新、关页面时多半做不完：没落盘的同步暂存一份，下次打开再补上。
+  // 正文在 `beforeunload` 里已经存过一次，这里再存是因为有的浏览器（iOS）不发那个事件。
+  let stashedMeta: UnsavedMeta[] = [];
   window.addEventListener("pagehide", () => {
-    if (backend) stashed = stashUnsavedMeta(currentWorkspace()!.id, metaBase, meta);
+    stashUnsavedNotes();
+    if (backend) stashedMeta = stashUnsavedMeta(currentWorkspace()!.id, metaBase, meta);
   });
   // 按「后退」原样回到这一页：改动还在内存里，暂存的那份作废，免得盖掉之后再改的。
-  window.addEventListener("pageshow", () => {
-    dropUnsavedMeta(stashed);
-    stashed = [];
+  window.addEventListener("pageshow", (event) => {
+    if (!event.persisted) return;
+    dropUnsavedMeta(stashedMeta);
+    stashedMeta = [];
+    for (const id of stashKeys.keys()) dropStashOf(id);
   });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") void flushForClose();
@@ -3268,6 +3413,7 @@ function remapIds(oldId: Id, newId: Id, options: { prefix?: boolean } = {}): voi
     persistNoteSoon(to, 200);
   }
   fileStates.remap(replace);
+  remapKeyed(stashKeys, replace);
   remapKeyed(lastSnapshotAt, replace);
   // 自动改名的状态也跟着走：定时器**必须按新路径重挂**（旧 id 上那个定时器的回调闭包
   // 指向的是一个已经不存在的路径），静默期/光标行/合成状态同理。
