@@ -30,6 +30,7 @@ import { extractHeadings } from "../lib/outline";
 import { notify } from "../lib/toast";
 import { cn } from "../lib/utils";
 import { desktopBridge } from "../desktop/bridge";
+import { onMenuKeyDown, useMenuFocus } from "../components/menuKeys";
 import { registerActiveCanvas, unregisterActiveCanvas } from "./controller";
 import { newCanvasEdgeId, newCanvasNodeId } from "./ids";
 import { createUndoHistory } from "./history";
@@ -821,6 +822,8 @@ function CanvasSurface(props: CanvasViewProps): ReactNode {
         edges.filter((edge) => !edge.selected && !removed.has(edge.source) && !removed.has(edge.target)),
       ];
     });
+    // 焦点所在的卡片马上就没了：先交给画布，接着按撤销才有人接。
+    rootRef.current?.focus({ preventScroll: true });
     setMenu(null);
   }, [applyAndEmit]);
 
@@ -864,6 +867,8 @@ function CanvasSurface(props: CanvasViewProps): ReactNode {
     },
     [],
   );
+
+  useMenuFocus(menuRef, menu, rootRef);
 
   /* 右键菜单定位：几何坐标经 CSS 变量下发（与 applyUi() 同手法），样式留在 canvas.css */
   useEffect(() => {
@@ -1625,11 +1630,12 @@ function CanvasSurface(props: CanvasViewProps): ReactNode {
       )}
 
       {menu && (
-        <div ref={menuRef} className="canvas-menu" role="menu">
+        <div ref={menuRef} className="canvas-menu" role="menu" onKeyDown={(event) => onMenuKeyDown(event, () => setMenu(null))}>
           {menuFile != null && (
             <button
               type="button"
               role="menuitem"
+              tabIndex={-1}
               className="canvas-menu__item"
               onClick={() => {
                 setMenu(null);
@@ -1643,6 +1649,7 @@ function CanvasSurface(props: CanvasViewProps): ReactNode {
             <button
               type="button"
               role="menuitem"
+              tabIndex={-1}
               className="canvas-menu__item"
               onClick={() => {
                 const nodeId = menu.nodeId!;
@@ -1658,6 +1665,7 @@ function CanvasSurface(props: CanvasViewProps): ReactNode {
             <button
               type="button"
               role="menuitem"
+              tabIndex={-1}
               className="canvas-menu__item"
               onClick={() => {
                 const nodeId = menu.nodeId!;
@@ -1673,6 +1681,7 @@ function CanvasSurface(props: CanvasViewProps): ReactNode {
               <button
                 type="button"
                 role="menuitem"
+                tabIndex={-1}
                 className="canvas-menu__item"
                 onClick={() => toggleMenuEdgeEnd("fromEnd")}
               >
@@ -1681,6 +1690,7 @@ function CanvasSurface(props: CanvasViewProps): ReactNode {
               <button
                 type="button"
                 role="menuitem"
+                tabIndex={-1}
                 className="canvas-menu__item"
                 onClick={() => toggleMenuEdgeEnd("toEnd")}
               >
@@ -1693,6 +1703,7 @@ function CanvasSurface(props: CanvasViewProps): ReactNode {
               <button
                 type="button"
                 role="menuitem"
+                tabIndex={-1}
                 aria-expanded={colorMenuOpen}
                 className="canvas-menu__item"
                 onClick={() => setColorMenuOpen((open) => !open)}
@@ -1705,6 +1716,9 @@ function CanvasSurface(props: CanvasViewProps): ReactNode {
                     <button
                       key={preset}
                       type="button"
+                      role="menuitemradio"
+                      aria-checked={menuColor === preset}
+                      tabIndex={-1}
                       className={`canvas-menu__swatch is-color-${preset}${menuColor === preset ? " is-active" : ""}`}
                       aria-label={`颜色 ${preset}`}
                       onClick={() => applyMenuColor(preset)}
@@ -1712,6 +1726,9 @@ function CanvasSurface(props: CanvasViewProps): ReactNode {
                   ))}
                   <button
                     type="button"
+                    role="menuitemradio"
+                    aria-checked={menuColor == null}
+                    tabIndex={-1}
                     className={`canvas-menu__swatch canvas-menu__swatch--none${menuColor == null ? " is-active" : ""}`}
                     aria-label="无色"
                     onClick={() => applyMenuColor(null)}
@@ -1725,52 +1742,54 @@ function CanvasSurface(props: CanvasViewProps): ReactNode {
           {menu.nodeId == null && menu.edgeId == null && (
             <>
               {/* 空白处右键：最常用的两种卡片放在最前，其次才是分组/网页卡。 */}
-              <button type="button" role="menuitem" className="canvas-menu__item" onClick={() => { setMenu(null); addTextCard(instance.screenToFlowPosition({ x: menu.x, y: menu.y })); }}>
+              <button type="button" role="menuitem" tabIndex={-1} className="canvas-menu__item" onClick={() => { setMenu(null); addTextCard(instance.screenToFlowPosition({ x: menu.x, y: menu.y })); }}>
                 新建卡片
               </button>
-              <button type="button" role="menuitem" className="canvas-menu__item" onClick={() => { setMenu(null); setPickerOpen(true); }}>
+              <button type="button" role="menuitem" tabIndex={-1} className="canvas-menu__item" onClick={() => { setMenu(null); setPickerOpen(true); }}>
                 引用笔记
               </button>
-              <div className="canvas-menu__sep" />
-              <button type="button" role="menuitem" className="canvas-menu__item" onClick={() => { setMenu(null); addGroupCard(); }}>
+              <div className="canvas-menu__sep" role="separator" />
+              <button type="button" role="menuitem" tabIndex={-1} className="canvas-menu__item" onClick={() => { setMenu(null); addGroupCard(); }}>
                 新建分组
               </button>
-              <button type="button" role="menuitem" className="canvas-menu__item" onClick={() => { setMenu(null); addLinkCard(); }}>
+              <button type="button" role="menuitem" tabIndex={-1} className="canvas-menu__item" onClick={() => { setMenu(null); addLinkCard(); }}>
                 新建网页卡
               </button>
-              <button type="button" role="menuitem" className="canvas-menu__item" onClick={() => { setMenu(null); addHtmlCard(); }}>
+              <button type="button" role="menuitem" tabIndex={-1} className="canvas-menu__item" onClick={() => { setMenu(null); addHtmlCard(); }}>
                 新建 HTML 卡
               </button>
-              <div className="canvas-menu__sep" />
+              <div className="canvas-menu__sep" role="separator" />
             </>
           )}
           {rfNodes.some((node) => node.selected) && (
             <>
-              <button type="button" role="menuitem" className="canvas-menu__item" onClick={() => { setMenu(null); groupSelection(); }}>
+              <button type="button" role="menuitem" tabIndex={-1} className="canvas-menu__item" onClick={() => { setMenu(null); groupSelection(); }}>
                 打包成分组
               </button>
-              <button type="button" role="menuitem" className="canvas-menu__item" onClick={() => { setMenu(null); restackSelection("front"); }}>
+              <button type="button" role="menuitem" tabIndex={-1} className="canvas-menu__item" onClick={() => { setMenu(null); restackSelection("front"); }}>
                 移到最前
               </button>
-              <button type="button" role="menuitem" className="canvas-menu__item" onClick={() => { setMenu(null); restackSelection("back"); }}>
+              <button type="button" role="menuitem" tabIndex={-1} className="canvas-menu__item" onClick={() => { setMenu(null); restackSelection("back"); }}>
                 移到最后
               </button>
-              <div className="canvas-menu__sep" />
+              <div className="canvas-menu__sep" role="separator" />
             </>
           )}
           <button
             type="button"
             role="menuitem"
+            tabIndex={-1}
             className="canvas-menu__item"
             disabled={menu.count === 0}
             onClick={deleteSelection}
           >
             删除所选
           </button>
-          <div className="canvas-menu__sep" />
+          <div className="canvas-menu__sep" role="separator" />
           <button
             type="button"
             role="menuitem"
+            tabIndex={-1}
             className="canvas-menu__item"
             onClick={() => {
               setMenu(null);
@@ -1782,6 +1801,7 @@ function CanvasSurface(props: CanvasViewProps): ReactNode {
           <button
             type="button"
             role="menuitem"
+            tabIndex={-1}
             className="canvas-menu__item"
             onClick={() => {
               setMenu(null);

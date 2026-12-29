@@ -1,8 +1,14 @@
-import { createElement } from "react";
+import { readdirSync, readFileSync } from "node:fs";
+import { createElement, type KeyboardEvent } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { menuKeyTarget } from "./menuKeys";
+import { getLibrary } from "../data/library";
+import { getUi } from "../data/ui";
+import type { WorkspaceRecord } from "../data/workspaces";
+import { updateViewFor } from "../lib/updateView";
+import { enterMenu, leaveMenu, menuKeyTarget, onMenuKeyDown } from "./menuKeys";
 import { closeMenu, MenuHost, openMenu, type MenuItem } from "./Overlays";
+import { Sidebar, type SidebarProps } from "./Sidebar";
 
 const items: MenuItem[] = [
   { id: "open", label: "打开", icon: "note", run: () => {} },
@@ -56,5 +62,112 @@ describe("右键菜单的键盘", () => {
     const html = renderToStaticMarkup(createElement(MenuHost));
     expect(html.match(/role="menuitem"/g)).toHaveLength(2);
     expect(html.match(/role="separator"/g)).toHaveLength(1);
+  });
+});
+
+/** `focus()` 会真的改 `document.activeElement` 的假页面；`gone` 的元素聚焦不上（和浏览器一样）。 */
+function page() {
+  const doc: { activeElement: unknown; body: unknown } = { activeElement: null, body: null };
+  class Node {
+    focus = vi.fn(() => {
+      if (!this.gone) doc.activeElement = this;
+    });
+    constructor(public gone = false) {}
+  }
+  class SvgNode extends Node {}
+  doc.body = new Node();
+  doc.activeElement = doc.body;
+  vi.stubGlobal("document", doc);
+  vi.stubGlobal("HTMLElement", Node);
+  vi.stubGlobal("SVGElement", SvgNode);
+  const items = [new Node(), new Node(), new Node()];
+  const menu = { querySelectorAll: () => items, contains: (node: unknown) => items.includes(node as Node) } as unknown as HTMLElement;
+  const el = (node: Node) => node as unknown as HTMLElement;
+  const press = (key: string, close = () => {}, repeat = false) => {
+    const preventDefault = vi.fn();
+    onMenuKeyDown({ key, repeat, currentTarget: menu, target: doc.activeElement, preventDefault } as unknown as KeyboardEvent<HTMLElement>, close);
+    return preventDefault.mock.calls.length > 0;
+  };
+  return { doc, Node, SvgNode, items, menu, el, press };
+}
+
+describe("菜单的焦点：切换菜单、画布右键菜单共用", () => {
+  it("打开时进第一项，方向键在能选的项里走", () => {
+    const { doc, items, menu, press } = page();
+    enterMenu(menu, null);
+    expect(doc.activeElement).toBe(items[0]);
+    expect(press("ArrowDown")).toBe(true);
+    expect(doc.activeElement).toBe(items[1]);
+    press("End");
+    press("ArrowDown");
+    expect(doc.activeElement).toBe(items[0]);
+    expect(press("a")).toBe(false);
+  });
+
+  it("按着回车不放不会选中第一项；Tab 当场关掉、不拦浏览器往下走", () => {
+    const { menu, press } = page();
+    const close = vi.fn();
+    enterMenu(menu, null);
+    expect(press("Enter", close, true)).toBe(true);
+    expect(press("Enter", close)).toBe(false);
+    expect(close).not.toHaveBeenCalled();
+    expect(press("Tab", close)).toBe(false);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("关掉时还给打开它的元素，连线这样的 SVG 元素也算；它没了就给备用的", () => {
+    const { doc, Node, SvgNode, menu, el } = page();
+    const fallback = new Node();
+    for (const opener of [new Node(), new SvgNode()]) {
+      enterMenu(menu, null);
+      leaveMenu(menu, el(opener), el(fallback));
+      expect(doc.activeElement).toBe(opener);
+    }
+    for (const opener of [el(new Node(true)), doc.body as HTMLElement, null]) {
+      enterMenu(menu, null);
+      leaveMenu(menu, opener, el(fallback));
+      expect(doc.activeElement).toBe(fallback);
+    }
+  });
+
+  it("期间焦点已经去了菜单以外的地方，不抢回来", () => {
+    const { doc, Node, menu, el } = page();
+    const elsewhere = new Node();
+    const opener = new Node();
+    elsewhere.focus();
+    leaveMenu(menu, el(opener), null);
+    expect(doc.activeElement).toBe(elsewhere);
+    expect(opener.focus).not.toHaveBeenCalled();
+  });
+
+  it("笔记本切换菜单里每个按钮都是 menuitem", () => {
+    const record: WorkspaceRecord = { id: "a", kind: "opfs", name: "甲本", location: "甲本", addedAt: 0, lastOpenedAt: 0 };
+    const props = {
+      library: getLibrary(),
+      ui: getUi(),
+      scope: { kind: "all" },
+      tab: "files",
+      activeId: null,
+      workspace: record,
+      workspaces: [record],
+      switcherOpen: true,
+      entries: { localFolder: true, browserWorkspace: true, uploadFolder: true },
+      onImportGithub: () => {},
+      inboxPending: 0,
+      updateView: updateViewFor(null),
+    } as unknown as SidebarProps;
+    const html = renderToStaticMarkup(createElement(Sidebar, props));
+    const menu = html.slice(html.indexOf('class="workspace__menu"'), html.indexOf("<aside"));
+    expect(menu.match(/<button/g)).toHaveLength(6);
+    expect(menu.match(/role="menuitem"/g)).toHaveLength(6);
+  });
+
+  it('每个 role="menu" 都接了方向键', () => {
+    const src = new URL("../", import.meta.url);
+    const menus = readdirSync(src, { recursive: true, encoding: "utf8" })
+      .filter((name) => name.endsWith(".tsx"))
+      .flatMap((name) => readFileSync(new URL(name, src), "utf8").match(/<div[^<]*role="menu"[^<]*/g) ?? []);
+    expect(menus).toHaveLength(3);
+    for (const tag of menus) expect(tag).toContain("onMenuKeyDown(event, ");
   });
 });

@@ -17,11 +17,10 @@ import { highlightRanges, substringRanges } from "../lib/fuzzy";
 import { getUi } from "../data/ui";
 import type { Id } from "../data/types";
 import { dismissToast, useToasts, type ToastItem } from "../lib/toast";
-import { isEditableTarget } from "../lib/appCommands";
 import { cn } from "../lib/utils";
 import { isTopOverlay, trapTab, useDialogFocus } from "./dialogFocus";
 import { Icon, type IconName } from "./Icons";
-import { menuKeyTarget } from "./menuKeys";
+import { enterMenu, onMenuKeyDown } from "./menuKeys";
 import { EXIT_MS, Leaving, usePresence } from "./presence";
 
 /* ============================== context menu ============================ */
@@ -82,31 +81,9 @@ export function MenuHost(): ReactNode {
     ref.current.style.top = `${Math.max(8, y)}px`;
   }, [menu]);
 
-  const choices = (): HTMLElement[] => [...(ref.current?.querySelectorAll<HTMLElement>("button:not([disabled])") ?? [])];
-
   useLayoutEffect(() => {
-    // 触屏上正打着字：焦点一离开软键盘就收起，窗口跟着变高，菜单会立刻被下面的 resize 关掉。
-    if (!live || (isEditableTarget(live.opener) && window.matchMedia("(pointer: coarse)").matches)) return;
-    choices()[0]?.focus({ preventScroll: true });
+    if (live && ref.current) enterMenu(ref.current, live.opener);
   }, [live]);
-
-  const onMenuKeyDown = (event: ReactKeyboardEvent): void => {
-    if (event.key === "Tab") {
-      // 不拦：焦点先还回去，浏览器再从那里走到下一个。
-      closeMenu();
-      return;
-    }
-    if (event.key === "Enter" && event.repeat) {
-      // 按着打开菜单的那一下回车不放，不能顺手选中第一项。
-      event.preventDefault();
-      return;
-    }
-    const buttons = choices();
-    const target = menuKeyTarget(event.key, buttons.indexOf(event.target as HTMLElement), buttons.length);
-    if (target === null) return;
-    event.preventDefault();
-    buttons[target].focus();
-  };
 
   useEffect(() => {
     if (!live) return;
@@ -135,7 +112,7 @@ export function MenuHost(): ReactNode {
         }}
         onContextMenu={(e) => e.preventDefault()}
       />
-      <div className="menu" ref={ref} role="menu" style={{ left: menu.x, top: menu.y }} onKeyDown={onMenuKeyDown}>
+      <div className="menu" ref={ref} role="menu" style={{ left: menu.x, top: menu.y }} onKeyDown={(event) => onMenuKeyDown(event, closeMenu)}>
         {menu.items.map((item) => (
           <div key={item.id} role="none">
             {item.separatorBefore ? <div className="menu__sep" role="separator" /> : null}

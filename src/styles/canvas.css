@@ -541,9 +541,15 @@
   inset: -8px 0;
 }
 
-.canvas-menu__item:hover:not(:disabled) {
+.canvas-menu__item:hover:not(:disabled),
+.canvas-menu__item:focus-visible {
   background: var(--paper-3);
   color: var(--ink);
+}
+
+/* 和 `.menu__item` 一样画在里面：画在外面会压住相邻两项和菜单边框。 */
+.canvas-menu__item:focus-visible {
+  outline-offset: -2px;
 }
 
 .canvas-menu__item:disabled {

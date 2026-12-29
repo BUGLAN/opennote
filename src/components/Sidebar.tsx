@@ -49,6 +49,7 @@ import { notify } from "../lib/toast";
 import type { UpdateAction, UpdateView } from "../lib/updateView";
 import { cn, excerpt, formatRelativeTime } from "../lib/utils";
 import { Icon, type IconName } from "./Icons";
+import { onMenuKeyDown, useMenuFocus } from "./menuKeys";
 import { menuStore, openMenu, type MenuItem } from "./Overlays";
 import { createTreeRows, folderRowKey, noteRowKey, type TreeFilter, type TreePlace, type TreeRow } from "./fileTreeRows";
 import { flattenTags, type TagRow } from "./tagRows";
@@ -221,6 +222,15 @@ export function Sidebar(rawProps: SidebarProps): ReactNode {
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
+  const switcherRef = useRef<HTMLDivElement | null>(null);
+  const switcherButtonRef = useRef<HTMLButtonElement | null>(null);
+  useMenuFocus(switcherRef, props.switcherOpen, switcherButtonRef);
+  /** 选中切换菜单里的一项：先收起菜单，再做这一项的事。 */
+  const pickInSwitcher = (action: () => void) => () => {
+    props.onSwitcherOpen(false);
+    action();
+  };
+
   const counts = useMemo(() => {
     const notes = Object.values(library.notes);
     return {
@@ -288,6 +298,7 @@ export function Sidebar(rawProps: SidebarProps): ReactNode {
             下拉框），而笔记本打开之后几乎不换 —— 那一行的位置让给了常驻的搜索框。
           */}
           <button
+            ref={switcherButtonRef}
             type="button"
             className="sidebar__notebook"
             aria-haspopup="menu"
@@ -360,24 +371,35 @@ export function Sidebar(rawProps: SidebarProps): ReactNode {
           </button>
         </div>
         {props.switcherOpen ? (
-          <div className="workspace__menu" role="menu">
+          <div
+            className="workspace__menu"
+            ref={switcherRef}
+            role="menu"
+            onKeyDown={(event) => onMenuKeyDown(event, () => props.onSwitcherOpen(false))}
+          >
             {props.workspaces.length ? <div className="tree__group">笔记本</div> : null}
             {props.workspaces.map((record) => (
               <button
                 key={record.id}
                 type="button"
+                role="menuitem"
+                tabIndex={-1}
                 className={cn("menu__item", record.id === props.workspace?.id && "is-active")}
-                onClick={() => {
-                  props.onSwitcherOpen(false);
-                  props.onOpenWorkspace(record);
-                }}
+                onClick={pickInSwitcher(() => props.onOpenWorkspace(record))}
               >
                 <Icon name={record.kind === "node" || record.kind === "capacitor" ? "folder" : "layers"} size={14} />
                 <span className="truncate">{record.name}</span>
               </button>
             ))}
-            {props.workspaces.length ? <div className="menu__sep" /> : null}
-            <button type="button" className="menu__item" disabled={!props.entries.localFolder} onClick={props.onAddLocalFolder}>
+            {props.workspaces.length ? <div className="menu__sep" role="separator" /> : null}
+            <button
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              className="menu__item"
+              disabled={!props.entries.localFolder}
+              onClick={pickInSwitcher(props.onAddLocalFolder)}
+            >
               <Icon name="folder" size={14} />
               <span>
                 {isCapacitorNative()
@@ -389,13 +411,25 @@ export function Sidebar(rawProps: SidebarProps): ReactNode {
             </button>
             {/* 浏览器专属的两条：桌面版整条不渲染 —— 那里有磁盘可写（见 `data/entryOptions.ts`）。 */}
             {props.entries.browserWorkspace ? (
-              <button type="button" className="menu__item" onClick={props.onNewBrowserWorkspace}>
+              <button
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
+                className="menu__item"
+                onClick={pickInSwitcher(props.onNewBrowserWorkspace)}
+              >
                 <Icon name="plus" size={14} />
                 <span>新建浏览器笔记本…</span>
               </button>
             ) : null}
             {props.entries.uploadFolder ? (
-              <button type="button" className="menu__item" onClick={props.onUploadFolder}>
+              <button
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
+                className="menu__item"
+                onClick={pickInSwitcher(props.onUploadFolder)}
+              >
                 <Icon name="upload" size={14} />
                 <span>导入文件夹到浏览器…</span>
               </button>
@@ -406,15 +440,27 @@ export function Sidebar(rawProps: SidebarProps): ReactNode {
               而镜像落在 OPFS 里。传 null 就是不支持，按钮整个不渲染（不留死元素）。
             */}
             {props.onImportGithub ? (
-              <button type="button" className="menu__item" onClick={props.onImportGithub}>
+              <button
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
+                className="menu__item"
+                onClick={pickInSwitcher(props.onImportGithub)}
+              >
                 <Icon name="download" size={14} />
                 <span>从 GitHub 仓库导入…</span>
               </button>
             ) : null}
             {props.workspace ? (
               <>
-                <div className="menu__sep" />
-                <button type="button" className="menu__item is-danger" onClick={props.onCloseWorkspace}>
+                <div className="menu__sep" role="separator" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabIndex={-1}
+                  className="menu__item is-danger"
+                  onClick={pickInSwitcher(props.onCloseWorkspace)}
+                >
                   <Icon name="close" size={14} />
                   <span>关闭「{props.workspace.name}」</span>
                 </button>
