@@ -72,6 +72,7 @@ import {
   type SortKey,
 } from "./types";
 import { joinTabPeers, type TabChanges, type TabPeers } from "./tabPeers";
+import { mergeMeta, type CanvasViewport, type WorkspaceMeta } from "./workspaceMeta";
 import { getUi, patchUi } from "./ui";
 import { activeWorkspaceRecord, resolveBackend, setActiveWorkspace, type WorkspaceRecord } from "./workspaces";
 /*
@@ -126,32 +127,6 @@ export function getLibrary(): LibraryState {
   return libraryStore.get();
 }
 
-interface WorkspaceMeta {
-  version: number;
-  starred: Id[];
-  expanded: Id[];
-  lastOpened: Id | null;
-  /** UI bits that belong to this notebook rather than to this machine (D27). */
-  ui?: { sidebarTab: SidebarTab };
-  /*
-   * 曾经还有 `titleOverrides` / `titlePinnedAt`（手动改过的显示名及其时间戳）。
-   * 现在**文件名就是标题**（见 `titleOf`），显示名没有第二个真源可存；旧 `state.json`
-   * 里的这两个键读的时候直接丢掉，下一次写盘自然消失。
-   */
-  /**
-   * 每张画布的视口（平移 + 缩放），按画布路径存：键跟着文件走
-   * （改名/移动/进回收站/恢复），文件真删了才清账。
-   */
-  canvasViewport?: Record<Id, CanvasViewport>;
-}
-
-/** 画布视口：视图层（B 端）读它恢复「上次看到的位置」，写它持久化。 */
-export interface CanvasViewport {
-  x: number;
-  y: number;
-  zoom: number;
-}
-
 const defaultMeta: WorkspaceMeta = { version: 1, starred: [], expanded: [], lastOpened: null };
 
 /**
@@ -202,6 +177,14 @@ export function activeBackend(): FileSystemBackend | null {
  * 保留两套的代价是**双重触发**（一次落盘排两次去抖），所以那一套已删除。
  */
 let meta: WorkspaceMeta = { ...defaultMeta };
+/** 上次与磁盘对齐时的 `meta`：和现在的差别就是这个标签页还没落盘的改动。 */
+let metaBase: WorkspaceMeta = meta;
+
+function resetMeta(next: WorkspaceMeta): void {
+  meta = next;
+  metaBase = next;
+}
+
 let metaTimer: ReturnType<typeof setTimeout> | null = null;
 const writeTimers = new Map<Id, ReturnType<typeof setTimeout>>();
 const pendingWrites = new Map<Id, Promise<void>>();
@@ -302,6 +285,8 @@ let generation = 0;
 const createGuards = new Map<Id, Promise<void>>();
 /** Raised while reading a broken state file, surfaced once the workspace state has settled (D10). */
 let metaWarning: string | null = null;
+/** 已经备份过的那份坏内容：还没被写好之前会反复读到它，备份、提醒一次就够。 */
+let corruptState: string | null = null;
 
 export function currentBackend(): FileSystemBackend | null {
   return backend;
@@ -475,10 +460,43 @@ async function backupCorruptState(target: FileSystemBackend, raw: string): Promi
   return backup;
 }
 
-async function readMeta(target: FileSystemBackend): Promise<WorkspaceMeta> {
-  let raw: string | undefined;
+/** 磁盘上的状态文件；`meta` 为 `null` = 没有这个文件，或内容坏了（已备份）。读不出来就抛。 */
+async function readStateFile(target: FileSystemBackend): Promise<{ raw: string | undefined; meta: WorkspaceMeta | null }> {
+  const raw = await readOptionalText(target, STATE_FILE);
+  if (raw === undefined) return { raw, meta: null };
   try {
-    raw = await readOptionalText(target, STATE_FILE);
+    const parsed = JSON.parse(raw) as Partial<WorkspaceMeta>;
+    const sidebarTab = parsed.ui?.sidebarTab;
+    const canvasViewport = readCanvasViewports(parsed.canvasViewport);
+    corruptState = null;
+    return {
+      raw,
+      meta: {
+        version: 1,
+        starred: Array.isArray(parsed.starred) ? parsed.starred.map(String) : [],
+        expanded: Array.isArray(parsed.expanded) ? parsed.expanded.map(String) : [],
+        lastOpened: parsed.lastOpened ? String(parsed.lastOpened) : null,
+        ...(isSidebarTab(sidebarTab) ? { ui: { sidebarTab } } : {}),
+        ...(canvasViewport ? { canvasViewport } : {}),
+      },
+    };
+  } catch (error) {
+    if (raw !== corruptState) {
+      const backup = await backupCorruptState(target, raw);
+      corruptState = raw;
+      metaWarning = `原文件已备份为 ${backup}`;
+      console.warn("[opennote] 笔记本状态文件无法解析", backup, error);
+    }
+    return { raw, meta: null };
+  }
+}
+
+/** 打开笔记本时用：读不出来、坏了都回落默认状态。 */
+async function readMeta(target: FileSystemBackend): Promise<WorkspaceMeta> {
+  try {
+    const { meta: onDisk } = await withPathExclusive(target, [STATE_FILE], readStateFile);
+    if (!onDisk && metaWarning) metaWarning += "，本次使用默认状态";
+    return onDisk ?? { ...defaultMeta };
   } catch (error) {
     // A state file that cannot be read (locked, EACCES, a directory in its
     // place) must not take the whole notebook down with it (D26).
@@ -486,24 +504,36 @@ async function readMeta(target: FileSystemBackend): Promise<WorkspaceMeta> {
     metaWarning = "状态文件无法读取，本次使用默认状态";
     return { ...defaultMeta };
   }
-  if (raw === undefined) return { ...defaultMeta };
+}
+
+/**
+ * 把磁盘那一版里几个标签页共有的部分（星标、画布视口）收进来，这个标签页在 `since` 之后改的留着。
+ * 展开的文件夹、侧栏页签、上次打开的笔记是各标签页自己的界面，不跟着别人变。
+ */
+function adoptSharedMeta(disk: WorkspaceMeta, since: WorkspaceMeta): void {
+  const { starred, canvasViewport } = mergeMeta(since, meta, disk);
+  meta = { ...meta, starred, canvasViewport };
+  const marked = new Set(starred);
+  if (Object.values(libraryStore.get().notes).every((note) => note.starred === marked.has(note.id))) return;
+  patchNotes((notes) =>
+    Object.fromEntries(
+      Object.entries(notes).map(([id, note]) => [id, note.starred === marked.has(id) ? note : { ...note, starred: marked.has(id) }]),
+    ),
+  );
+}
+
+/** 磁盘上的状态文件可能变了：重读一次。和落盘排队，读到的不会是比 `metaBase` 还旧的一版。 */
+async function refreshMeta(target: FileSystemBackend): Promise<void> {
   try {
-    const parsed = JSON.parse(raw) as Partial<WorkspaceMeta>;
-    const sidebarTab = parsed.ui?.sidebarTab;
-    const canvasViewport = readCanvasViewports(parsed.canvasViewport);
-    return {
-      version: 1,
-      starred: Array.isArray(parsed.starred) ? parsed.starred.map(String) : [],
-      expanded: Array.isArray(parsed.expanded) ? parsed.expanded.map(String) : [],
-      lastOpened: parsed.lastOpened ? String(parsed.lastOpened) : null,
-      ...(isSidebarTab(sidebarTab) ? { ui: { sidebarTab } } : {}),
-      ...(canvasViewport ? { canvasViewport } : {}),
-    };
+    await withPathExclusive(target, [STATE_FILE], async (files) => {
+      const { meta: onDisk } = await readStateFile(files);
+      if (backend !== target || !onDisk) return;
+      adoptSharedMeta(onDisk, metaBase);
+      metaBase = { ...metaBase, starred: onDisk.starred, canvasViewport: onDisk.canvasViewport };
+    });
   } catch (error) {
-    const backup = await backupCorruptState(target, raw);
-    metaWarning = `原文件已备份为 ${backup}，本次使用默认状态`;
-    console.warn("[opennote] 笔记本状态文件无法解析", backup, error);
-    return { ...defaultMeta };
+    console.warn("[opennote] 无法读取笔记本状态文件", error);
+    metaWarning = "状态文件无法读取";
   }
 }
 
@@ -538,6 +568,15 @@ async function forEachLimited<T>(items: T[], limit: number, work: (item: T) => P
  * directory or note that cannot be read is still skipped with a warning.
  */
 export async function scanWorkspace(target: FileSystemBackend): Promise<ScanResult> {
+  const tree = await scanTree(target);
+  const workspaceMeta = await readMeta(target);
+  for (const path of workspaceMeta.starred) {
+    if (tree.notes[path]) tree.notes[path] = { ...tree.notes[path], starred: true };
+  }
+  return { ...tree, meta: workspaceMeta };
+}
+
+async function scanTree(target: FileSystemBackend): Promise<Omit<ScanResult, "meta">> {
   const notes: Record<Id, Note> = {};
   const folders: Record<Id, Folder> = {};
   const trash: Record<Id, Note> = {};
@@ -637,11 +676,7 @@ export async function scanWorkspace(target: FileSystemBackend): Promise<ScanResu
   emit(root);
   if (trashRoot) emit(trashRoot);
 
-  const workspaceMeta = await readMeta(target);
-  for (const path of workspaceMeta.starred) {
-    if (notes[path]) notes[path] = { ...notes[path], starred: true };
-  }
-  return { notes, folders, trash, meta: workspaceMeta, files, bytes, stamps };
+  return { notes, folders, trash, files, bytes, stamps };
 }
 
 /** Restore the workspace the user had open last time. */
@@ -692,6 +727,7 @@ export async function openWorkspace(
     await flushAll();
     await flushMeta();
     flushed = true;
+    corruptState = null;
     const resolved = observeWrites(await resolveBackend(record, options.requestPermission ?? false), { exclusive: peers?.exclusive });
     const scanned = await scanWorkspace(resolved);
     // A newer open/close won the race: dropping this result beats publishing a
@@ -701,7 +737,7 @@ export async function openWorkspace(
     // The throttle keys are note paths, and the same path in another notebook
     // is a different note, so nothing may carry over (D22).
     resetWorkspaceTransients();
-    meta = scanned.meta;
+    resetMeta(scanned.meta);
     fileStates.seedFromScan(scanned);
     setActiveWorkspace(record.id);
     setState((prev) => ({
@@ -742,7 +778,7 @@ export async function openWorkspace(
         // UI: the next keystroke would land in a folder nobody can see (D26).
         backend = null;
         setTabPeers(null);
-        meta = { ...defaultMeta };
+        resetMeta({ ...defaultMeta });
         resetWorkspaceTransients();
         setState(() => ({
           ...emptyState,
@@ -1007,7 +1043,13 @@ async function refreshFromTabs({ paths, created }: TabChanges): Promise<string[]
   // 文件夹改名 / 删除、清空回收站只报目录自己的路径，里面的笔记得重扫才知道去哪了。
   const { folders } = libraryStore.get();
   if (paths.some((path) => path === TRASH_DIR || (folders[path] !== undefined && !created.has(path)))) await rescanWorkspace();
-  else await applyExternalPaths(paths);
+  else {
+    await applyExternalPaths(paths);
+    if (backend && paths.includes(STATE_FILE)) {
+      await refreshMeta(backend);
+      flushMetaWarning();
+    }
+  }
   return paths.filter((path) => libraryStore.get().dirty[path]);
 }
 
@@ -1129,7 +1171,7 @@ async function refreshPaths(target: FileSystemBackend, changes: WorkspaceFileCha
       continue;
     }
     // 新笔记：入树（父目录节点一并补，与 restoreNote 同款）。
-    const note = makeNote(id, onDisk, stat.mtimeMs);
+    const note = makeNote(id, onDisk, stat.mtimeMs, { starred: meta.starred.includes(id) });
     patchNotes((notes) => ({ ...notes, [id]: note }));
     for (const ancestor of ancestorPaths(id)) {
       if (!libraryStore.get().folders[ancestor]) {
@@ -1175,7 +1217,7 @@ export async function closeWorkspace(): Promise<void> {
   await flushMeta();
   backend = null;
   setTabPeers(null);
-  meta = { ...defaultMeta };
+  resetMeta({ ...defaultMeta });
   // Snapshot throttling is per notebook, so closing releases the table (D22).
   // 磁盘状态记账也随 resetWorkspaceTransients() 一起清（同一条 D22 规则）。
   resetWorkspaceTransients();
@@ -1196,9 +1238,10 @@ export async function rescanWorkspace(): Promise<void> {
   const dirtyBefore = new Set(Object.keys(libraryStore.get().dirty));
   await flushAll();
   if (myGen !== generation || target !== backend) return;
-  const scanned = await scanWorkspace(target);
+  const scanned = await scanTree(target);
+  await refreshMeta(target);
   if (myGen !== generation || target !== backend) return;
-  meta = { ...scanned.meta, expanded: getUi().expanded, lastOpened: getUi().activeId ?? scanned.meta.lastOpened };
+  meta = { ...meta, expanded: getUi().expanded, lastOpened: getUi().activeId ?? meta.lastOpened };
   fileStates.seedFromScan(scanned);
   const keptDirty: Id[] = [];
   // 【磁盘赢】dirty 笔记在磁盘上出现了我们不知道的版本（内容溯源 + 时间戳双重确认）
@@ -1245,6 +1288,7 @@ export async function rescanWorkspace(): Promise<void> {
   if (myGen !== generation || target !== backend) return;
   setState((prev) => {
     const notes = { ...scanned.notes };
+    for (const path of meta.starred) if (notes[path]) notes[path] = { ...notes[path], starred: true };
     const dirty: Record<Id, true> = {};
     for (const id of new Set([...Object.keys(prev.dirty), ...dirtyBefore])) {
       const disk = notes[id];
@@ -1263,7 +1307,7 @@ export async function rescanWorkspace(): Promise<void> {
         content: local.content,
         tags: local.tags,
         updatedAt: local.updatedAt,
-        starred: local.starred || disk.starred,
+        starred: disk.starred,
       };
       dirty[id] = true;
       keptDirty.push(id);
@@ -1638,6 +1682,7 @@ async function writeStateFile(target: FileSystemBackend, contents: string): Prom
   await target.remove(`${STATE_FILE}.tmp`).catch(() => undefined);
 }
 
+/** 把这个标签页改过的几处写进状态文件；没有改动就不写。 */
 export async function flushMeta(): Promise<void> {
   if (metaTimer) {
     clearTimeout(metaTimer);
@@ -1645,12 +1690,22 @@ export async function flushMeta(): Promise<void> {
   }
   const target = backend;
   if (!target) return;
-  const contents = `${JSON.stringify(meta, null, 2)}\n`;
   try {
-    await writeStateFile(target, contents);
+    await withPathExclusive(target, [STATE_FILE], async (files) => {
+      const { raw, meta: onDisk } = await readStateFile(files);
+      if (backend !== target) return;
+      const mine = meta;
+      const next = mergeMeta(metaBase, mine, onDisk ?? mine);
+      const contents = `${JSON.stringify(next, null, 2)}\n`;
+      if (contents !== raw) await writeStateFile(files, contents);
+      if (backend !== target) return;
+      metaBase = { ...mine, starred: next.starred, canvasViewport: next.canvasViewport };
+      adoptSharedMeta(next, mine);
+    });
   } catch (error) {
     reportError(error, "写入笔记本元数据失败");
   }
+  flushMetaWarning();
 }
 
 /** Notes first, metadata second, never a floating rejection (D11). */
@@ -2581,6 +2636,7 @@ export async function restoreNote(id: Id): Promise<void> {
             id: nextPath,
             title: titleOf(nextPath),
             folderId: parentPath(nextPath) || null,
+            starred: note.starred || meta.starred.includes(nextPath),
             trashed: false,
             trashedAt: null,
           },

@@ -8,7 +8,7 @@
  * 只有浏览器里的笔记本（opfs / fsa）需要：桌面版一个笔记本一个窗口，手机版只有一个 WebView。
  */
 
-import { META_DIR, TRASH_DIR, normalizePath } from "../fs";
+import { META_DIR, STATE_FILE, TRASH_DIR, normalizePath } from "../fs";
 import type { ExclusiveRunner } from "../fs/writeObserver";
 import { onWorkspaceWrite } from "../fs/writeLog";
 import { onTabMessage, postToTabs, syncLockKey, withFileLocks } from "../sync/tabLock";
@@ -34,8 +34,9 @@ export interface TabPeers {
   close(): void;
 }
 
-/** 账本、元数据、历史、收件箱暂存与界面上的笔记无关；回收站例外。 */
+/** 账本、历史、收件箱暂存与界面无关；回收站和笔记本状态（星标等）例外。 */
 function isShown(path: string): boolean {
+  if (path === STATE_FILE) return true;
   if (path === TRASH_DIR || path.startsWith(`${TRASH_DIR}/`)) return true;
   return path !== META_DIR && !path.startsWith(`${META_DIR}/`);
 }

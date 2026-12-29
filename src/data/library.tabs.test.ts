@@ -35,7 +35,7 @@ let open: { close(): Promise<void> }[] = [];
 
 async function openTab(options: { locks?: null } = {}) {
   vi.resetModules();
-  const [lib, tabLock, { patchUi }, { toastStore }] = await Promise.all([
+  const [lib, tabLock, { getUi, patchUi }, { toastStore }] = await Promise.all([
     import("./library"), import("../sync/tabLock"), import("./ui"), import("../lib/toast"),
   ]);
   const createChannel = (name: string) => {
@@ -59,6 +59,8 @@ async function openTab(options: { locks?: null } = {}) {
     trash: () => Object.keys(lib.getLibrary().trash).sort(),
     dirty: () => Object.keys(lib.getLibrary().dirty),
     type: (text: string, path = NOTE) => lib.updateNoteContent(path, text),
+    expanded: () => getUi().expanded,
+    starred: () => Object.values(lib.getLibrary().notes).filter((note) => note.starred).map((note) => note.id).sort(),
     history: async (path = NOTE) => {
       const items = await lib.listSnapshotMeta(path);
       return Promise.all(items.map(async (item) => [item.reason, await lib.readSnapshotContent(item)]));
@@ -256,5 +258,121 @@ describe("两个标签页恰好同时写同一篇", () => {
     three.type("标签 3 写的");
     await three.lib.flushAll();
     await vi.waitFor(() => expect(one.text()).toBe("标签 3 写的"));
+  });
+});
+
+/** 笔记本状态文件（星标、展开的文件夹、上次打开的笔记、画布视口）。 */
+const STATE = ".opennote/state.json";
+const state = () => JSON.parse(disk.text(STATE) ?? "{}") as Record<string, unknown>;
+
+describe.each(["opfs", "fsa"] as const)("星标等笔记本状态不被另一个标签页的旧内容盖掉（%s）", (kind) => {
+  useKind(kind);
+
+  it("标签 1 加、去星标，标签 2 跟着变；标签 2 切到后台不会盖掉", async () => {
+    one.lib.setStarred(NOTE, true);
+    await one.lib.flushMeta();
+    await vi.waitFor(() => expect(two.starred()).toEqual([NOTE]));
+    await two.lib.flushForClose();
+    expect(state().starred).toEqual([NOTE]);
+
+    one.lib.setStarred(NOTE, false);
+    await one.lib.flushMeta();
+    await vi.waitFor(() => expect(two.starred()).toEqual([]));
+    await two.lib.flushForClose();
+    expect(state().starred).toEqual([]);
+  });
+
+  it("没改过的标签页切到后台：不写盘，也不通知别人", async () => {
+    one.lib.setStarred(NOTE, true);
+    await one.lib.flushMeta();
+    await settle();
+    const before = sent.length;
+    await two.lib.flushForClose();
+    await one.lib.flushForClose();
+    await settle();
+    expect(sent.length).toBe(before);
+  });
+
+  it("两边各加一个星标，同时落盘：都留下，两边界面一致", async () => {
+    one.lib.setStarred(NOTE, true);
+    two.lib.setStarred("旧/b.md", true);
+    await Promise.all([one.lib.flushMeta(), two.lib.flushMeta()]);
+    expect((state().starred as string[]).sort()).toEqual([NOTE, "旧/b.md"].sort());
+    await vi.waitFor(() => expect([one.starred(), two.starred()]).toEqual([[NOTE, "旧/b.md"].sort(), [NOTE, "旧/b.md"].sort()]));
+  });
+
+  it("刚加的星标还没落盘时整库重扫：星标还在", async () => {
+    one.lib.setStarred(NOTE, true);
+    await one.lib.rescanWorkspace();
+    expect(one.starred()).toEqual([NOTE]);
+    await one.lib.flushMeta();
+    expect(state().starred).toEqual([NOTE]);
+  });
+
+  it("标签 1 改名、移进回收站再由标签 2 恢复：星标跟着笔记", async () => {
+    one.lib.setStarred(NOTE, true);
+    await one.lib.renameNote(NOTE, "换了名字");
+    await one.lib.flushMeta();
+    await vi.waitFor(() => expect(two.starred()).toEqual(["换了名字.md"]));
+    await two.lib.flushForClose();
+    expect(state().starred).toEqual(["换了名字.md"]);
+    await one.lib.trashNote("换了名字.md");
+    await vi.waitFor(() => expect(two.trash()).toHaveLength(1));
+    await two.lib.restoreNote(".opennote/trash/换了名字.md");
+    expect(two.starred()).toEqual(["换了名字.md"]);
+    await vi.waitFor(() => expect(one.starred()).toEqual(["换了名字.md"]));
+  });
+
+  it("画布视口、展开的文件夹、上次打开的笔记各记各的改动；文件树不跟着另一个标签页展开", async () => {
+    one.lib.setCanvasViewport("图.canvas", { x: 1, y: 2, zoom: 1 });
+    one.lib.expandFolder("旧");
+    one.lib.openNote("旧/b.md");
+    await one.lib.flushMeta();
+    two.lib.setCanvasViewport("另一张.canvas", { x: 3, y: 4, zoom: 2 });
+    two.lib.expandFolder("新");
+    await two.lib.flushMeta();
+    expect(state()).toMatchObject({
+      expanded: ["旧", "新"],
+      lastOpened: "旧/b.md",
+      canvasViewport: { "图.canvas": { x: 1, y: 2, zoom: 1 }, "另一张.canvas": { x: 3, y: 4, zoom: 2 } },
+    });
+    expect(two.lib.getCanvasViewport("图.canvas")).toEqual({ x: 1, y: 2, zoom: 1 });
+    expect(two.expanded()).toEqual(["新"]);
+    one.lib.collapseFolder("旧");
+    await one.lib.flushMeta();
+    expect(state().expanded).toEqual(["新"]);
+  });
+
+  it("状态文件读不出来：不拿这个标签页的内容去盖，报错，能读了再补上", async () => {
+    one.lib.setStarred(NOTE, true);
+    await one.lib.flushMeta();
+    await vi.waitFor(() => expect(two.starred()).toEqual([NOTE]));
+    const before = disk.text(STATE);
+    const readText = disk.readText.bind(disk);
+    disk.readText = async (path) => {
+      if (path === STATE) throw new Error("读不出来");
+      return readText(path);
+    };
+    two.lib.setStarred("旧/b.md", true);
+    await two.lib.flushMeta();
+    expect(disk.text(STATE)).toBe(before);
+    expect(two.lib.getLibrary().error).toContain("写入笔记本元数据失败");
+    disk.readText = readText;
+    await two.lib.flushMeta();
+    expect(state().starred).toEqual([NOTE, "旧/b.md"]);
+  });
+
+  it("状态文件坏了：只备份一次，重扫和落盘都不丢这个标签页里的星标", async () => {
+    one.lib.setStarred(NOTE, true);
+    await one.lib.flushMeta();
+    await two.lib.closeWorkspace();
+    disk.seed(STATE, "{ 坏了");
+    await one.lib.rescanWorkspace();
+    expect(one.starred()).toEqual([NOTE]);
+    expect(one.lib.getLibrary().error).toContain("笔记本状态文件损坏");
+    await one.lib.flushMeta();
+    expect(state().starred).toEqual([NOTE]);
+    const backups = (await disk.list(".opennote")).filter((entry) => entry.name.startsWith("state.json.corrupt-"));
+    expect(backups).toHaveLength(1);
   });
 });
