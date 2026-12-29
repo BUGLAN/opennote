@@ -48,6 +48,7 @@ vi.mock("../data/workspaces", async (original) => ({
 import { applyExternalPaths, closeWorkspace, flushAll, getLibrary, listSnapshotMeta, openWorkspace, updateNoteContent } from "../data/library";
 import { patchUi } from "../data/ui";
 import { closeWorkspaceSync, manualSync, openWorkspaceSync, resolveConflict, syncStatusBarInfo, syncUiStore } from "./appSync";
+import { syncHistoryStore } from "./history";
 import { readSyncLedger } from "./state";
 
 const NOTE = "a.md";
@@ -198,6 +199,32 @@ describe("其他会撞上没落盘的字的情况", () => {
     expect(history()).toContain("第一段\n别的编辑器写的");
     expect((await listSnapshotMeta(NOTE)).map((item) => item.reason)).toContain("conflict");
     expect(conflicts()).toHaveLength(1);
+  });
+
+  it("记到一半时重新接上（旧账本已封口）⇒ 不算记下：磁盘那一版留在磁盘，编辑器的字进历史，不报错", async () => {
+    updateNoteContent(NOTE, "第一段\n还没存的话");
+    disk.seed(NOTE, "第一段\n别的编辑器写的");
+    const put = provider.put;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const entered = new Promise<void>((resolve) => {
+      provider.put = async (input) => {
+        provider.put = put;
+        resolve();
+        await gate;
+        return put(input);
+      };
+    });
+    const flushing = flushAll();
+    await entered;
+    await closeWorkspaceSync();
+    await openWorkspaceSync(record, h.backend as never);
+    release();
+    await flushing;
+    expect(disk.text(NOTE)).toBe("第一段\n别的编辑器写的");
+    expect(history()).toContain("第一段\n还没存的话");
+    expect((await readSyncLedger(disk))?.files[NOTE]?.pendingConflict).toBeUndefined();
+    expect((syncHistoryStore.get()[record.sync!.notebookId] ?? []).filter((item) => item.kind !== "synced")).toEqual([]);
   });
 
   it("编辑器的内容写不进磁盘 ⇒ 报错、字还在、账本里不留半条冲突", async () => {

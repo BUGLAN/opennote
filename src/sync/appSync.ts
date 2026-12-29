@@ -53,7 +53,7 @@ import { onWorkspaceWrite } from "../fs/writeLog";
 import { normalizePath } from "../fs/paths";
 import { setUnsavedEditKeeper, type KeepOutcome, type UnsavedEdit } from "./mode";
 import { keepUnsavedEdit } from "./unsavedEdit";
-import type { SyncStatus } from "./runner";
+import { LEDGER_SEALED_CODE, type SyncStatus } from "./runner";
 /* `syncStatusBarInfo` 已移到 `statusBar.ts`（纯函数，可单独测），这里只转发。 */
 import { normalizeSyncConfig, updateWorkspaceSync, workspaceDisplayName, type WorkspaceSyncConfig } from "../data/workspaces";
 import type { ItemFailure } from "./itemFailures";
@@ -243,7 +243,7 @@ function onLedgerWritten(): void {
   if (ledgerFailure === null) return;
   ledgerFailure = null;
   publishStatus();
-  // 账本存不下来时那一轮可能已经停在出错上（推送前要先存账本），能存了就补跑一轮。
+  // 账本存不下来时那一轮可能已经停在出错上（推送、写本机之前要先存账本），能存了就补跑一轮。
   if (sessionStatus?.phase === "error") void activeSession?.runner.request("retry");
 }
 
@@ -428,6 +428,27 @@ function recordFailure(notebookId: string, status: SyncStatus): void {
   else if (status.phase === "signed-out") recordSyncHistory(notebookId, failureEntry("error", "这台设备的同步登录已失效，需要重新登录", Date.now()));
   else if (status.phase === "disabled") recordSyncHistory(notebookId, failureEntry("error", "同步账号已被管理员停用", Date.now()));
   else if (status.phase === "notebook-gone") recordSyncHistory(notebookId, failureEntry("error", "云端笔记本已不存在", Date.now()));
+}
+
+/**
+ * 每个笔记本最近接上的那个会话（用它的账本队列代表）。键 = 本机位置 + 云端 id（`sessionKey`）。
+ * 旧会话的一轮因为账本封口停下时，靠它认出「同一个笔记本的新会话已经接手」。
+ */
+const latestSession = new Map<string, LedgerWriteQueue>();
+const sessionKey = (record: WorkspaceRecord, notebookId: string): string => `${syncLockKey(record)}|${notebookId}`;
+
+/**
+ * 一轮因为账本封口停下：同一个笔记本的新会话接手了就不记，剩下的由它接着同步；没有接手的照常记。
+ *
+ * 封口发生在新会话开始接上的时候，这时还不知道接不接得上（可能关了同步、退出了登录、断网），所以等它有结论再定。
+ */
+async function recordSealedRound(key: string, writes: LedgerWriteQueue, notebookId: string, status: SyncStatus): Promise<void> {
+  let settled: Promise<void>;
+  do {
+    settled = attaching;
+    await settled;
+  } while (settled !== attaching);
+  if (latestSession.get(key) === writes) recordFailure(notebookId, status);
 }
 
 /** 同步成功 = 这个云端笔记本确实在、也确实是当前账号的：撤掉「不存在」的记录，给没记账号的旧配置补上账号。 */
@@ -940,7 +961,7 @@ async function attachCurrentInner(): Promise<AttachResult> {
       // 每轮开头都会报一次 0/N：那时账本还没有任何新内容。
       if (progress.done > 0) heartbeat();
     },
-    // 推送之前先把「要发的是哪一版」写到盘上（`pendingPush.ts`）；走同一条写盘队列。
+    // 推送、写本机之前先把「要发 / 要写的是哪一版」写到盘上；走同一条写盘队列。
     persistLedger: () => {
       lastLedgerWriteAt = Date.now();
       return ledgerWrites.persist(ledger);
@@ -949,7 +970,11 @@ async function attachCurrentInner(): Promise<AttachResult> {
     // 与绑定层同一个出口：401 / 账号停用还要落到账号状态上（设置页据此切到「重新登录」）。
     onStatus: (status) => {
       ui(onBindingStatus)(status);
-      recordFailure(config.notebookId, status);
+      if (status.phase === "error" && status.code === LEDGER_SEALED_CODE) {
+        void recordSealedRound(sessionKey(record, config.notebookId), ledgerWrites, config.notebookId, status);
+      } else {
+        recordFailure(config.notebookId, status);
+      }
       if (status.phase !== "syncing") settleRetired(syncLockKey(record), ledgerWrites, ledger);
     },
     openEventStream,
@@ -969,6 +994,7 @@ async function attachCurrentInner(): Promise<AttachResult> {
   if (result.ok) {
     activeSession = result.session;
     activeLedgerWrites = ledgerWrites;
+    latestSession.set(sessionKey(record, config.notebookId), ledgerWrites);
     // 上次没决定的删除：接上时可能「已是最新」而不跑同步，所以这里就要显示出来。
     syncUiStore.set((prev) => ({ ...prev, pendingDeletions: undecidedDeletions(ledger) }));
     // 从现在起，库层遇到「没落盘的字撞上磁盘新版」交给同步记成冲突，不再是磁盘赢。

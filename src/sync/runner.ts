@@ -35,6 +35,7 @@
 import { SyncProviderError } from "./provider-types";
 import { SyncApiError } from "./syncApi";
 import type { SyncOnceResult } from "./engine";
+import { isLedgerSealed } from "./ledgerWriter";
 
 /** `StatusBar` 要显示的状态（§5.3 列了五种，这里一一对应）。 */
 /** 一轮同步进行中的逐文件进度（规划完成后 total 才确定）。 */
@@ -161,6 +162,9 @@ const DEFAULT_DEBOUNCE_MAX_WAIT_MS = 10_000;
 const DEFAULT_RETRY_BASE_MS = 5000;
 const DEFAULT_RETRY_MAX_MS = 120_000;
 
+/** 会话的账本已经封口、这一轮因此停下（`LedgerSealedError`）。状态里只有 `code` 能把错误类型带出去。 */
+export const LEDGER_SEALED_CODE = "ledger-sealed";
+
 /** 把一次失败翻成状态。**401 单独成一种状态**，见模块头 ②。 */
 export function statusForError(error: unknown, lastSyncedAt: number | null): SyncStatus {
   if (error instanceof SyncProviderError) {
@@ -180,7 +184,7 @@ export function statusForError(error: unknown, lastSyncedAt: number | null): Syn
     return { phase: "error", error: error.message, code: error.code, lastSyncedAt };
   }
   const message = error instanceof Error ? error.message : String(error);
-  return { phase: "error", error: message, code: "unknown", lastSyncedAt };
+  return { phase: "error", error: message, code: isLedgerSealed(error) ? LEDGER_SEALED_CODE : "unknown", lastSyncedAt };
 }
 
 /** 这类失败值不值得自动重试（见 `retryBaseDelayMs`）。 */

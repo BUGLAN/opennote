@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { createLedgerWriteQueue } from "./ledgerWriter";
+import { SyncRoundError } from "./itemFailures";
+import { createLedgerWriteQueue, isLedgerSealed, LedgerSealedError } from "./ledgerWriter";
 import { createSyncLedger, type SyncLedger } from "./state";
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
@@ -154,7 +155,20 @@ describe("账本单写队列", () => {
   it("封口之后 persist 直接 reject：旧会话不能当作写下去了", async () => {
     const queue = createLedgerWriteQueue(async () => undefined);
     await queue.seal();
-    await expect(queue.persist(newLedger("v1"))).rejects.toThrow("已经关闭");
+    await expect(queue.persist(newLedger("v1"))).rejects.toThrow(LedgerSealedError);
+  });
+
+  it("封口的错误包了一层照样认得出；写盘失败不算，哪怕失败时已经封口", async () => {
+    expect(isLedgerSealed(new SyncRoundError(new LedgerSealedError()))).toBe(true);
+    let fail!: (error: Error) => void;
+    const queue = createLedgerWriteQueue(() => new Promise((_resolve, reject) => { fail = reject; }));
+    const persisted = queue.persist(newLedger("v1")).catch((error: unknown) => error);
+    await Promise.resolve();
+    const sealed = queue.seal();
+    fail(new Error("ENOSPC"));
+    await sealed;
+    expect(await persisted).toMatchObject({ message: "ENOSPC" });
+    expect(isLedgerSealed(new SyncRoundError(await persisted))).toBe(false);
   });
 
   it("写失败后自动重写最新账本，写成功就通知；封口后不再重试", async () => {

@@ -10,6 +10,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { createSyncRunner, describeSyncStatus, statusForError, type SyncStatus } from "./runner";
 import { SyncApiError } from "./syncApi";
+import { SyncRoundError } from "./itemFailures";
+import { LedgerSealedError } from "./ledgerWriter";
 import { SyncProviderError } from "./provider-types";
 import type { SyncOnceResult } from "./engine";
 
@@ -200,6 +202,9 @@ describe("§5.3 · `StatusBar` 要的那几个状态", () => {
   it("非 `SyncProviderError` 的异常也能翻成状态（不把异常漏给 UI）", () => {
     expect(statusForError(new Error("别的什么东西"), null)).toMatchObject({ phase: "error", code: "unknown" });
     expect(statusForError("字符串异常", null)).toMatchObject({ phase: "error", code: "unknown" });
+    // 账本写不进去是真失败；封口（会话让位了）有自己的 code，`appSync` 靠它区分。
+    expect(statusForError(new SyncRoundError(new Error("ENOSPC")), null)).toMatchObject({ phase: "error", error: "ENOSPC", code: "unknown" });
+    expect(statusForError(new SyncRoundError(new LedgerSealedError()), null)).toMatchObject({ phase: "error", code: "ledger-sealed" });
   });
 
   it("账号类接口的错误（接入阶段）分类相同：连不上 ⇒ 离线，401 / 停用各成一态，其余照原话报", () => {

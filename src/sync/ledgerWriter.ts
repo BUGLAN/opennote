@@ -14,6 +14,26 @@
 
 import type { SyncLedger } from "./state";
 
+/**
+ * 队列已经封口（会话让位了），这一版没有写下去。
+ *
+ * 单独一个类型：它不是写盘失败。旧会话的一轮因此停下、而新会话已经接手时不该算同步失败（见 `appSync.ts`）。
+ */
+export class LedgerSealedError extends Error {
+  constructor() {
+    super("这个笔记本已经关闭，账本不再写入");
+    this.name = "LedgerSealedError";
+  }
+}
+
+/** 这个错误是不是封口引起的（引擎会把它包进 `SyncRoundError`，所以沿着 `cause` 找）。 */
+export function isLedgerSealed(error: unknown): boolean {
+  for (let current = error; current instanceof Error; current = current.cause) {
+    if (current instanceof LedgerSealedError) return true;
+  }
+  return false;
+}
+
 export interface LedgerWriteStats {
   /** 调用方请求写盘的次数。 */
   requested: number;
@@ -44,9 +64,9 @@ export interface LedgerWriteQueue {
   /** 请求落盘；同一时刻最多一个写入在途，期间的新请求只保留最新账本。 */
   enqueue(ledger: SyncLedger): void;
   /**
-   * 落盘并等到**这一版**真的写完；写失败、或队列已经封口（笔记本切走了）就 reject。
+   * 落盘并等到**这一版**真的写完；写失败、或队列已经封口（笔记本切走了，`LedgerSealedError`）就 reject。
    *
-   * 给「不落盘就不能往下走」的那一步用（推送之前，见 `pendingPush.ts`）；
+   * 给「不落盘就不能往下走」的那一步用（推送、写本机之前）；
    * 失败同时照常走 `onError`。
    */
   persist(ledger: SyncLedger): Promise<void>;
@@ -198,7 +218,7 @@ export function createLedgerWriteQueue(
     enqueue,
 
     persist(ledger: SyncLedger): Promise<void> {
-      if (sealed) return Promise.reject(new Error("这个笔记本已经关闭，账本不再写入"));
+      if (sealed) return Promise.reject(new LedgerSealedError());
       enqueue(ledger);
       const version = requested;
       return new Promise((resolve, reject) => waiters.push({ version, resolve, reject }));
