@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
 import {
   Background,
@@ -31,6 +31,7 @@ import { notify } from "../lib/toast";
 import { cn } from "../lib/utils";
 import { desktopBridge } from "../desktop/bridge";
 import { onMenuKeyDown, useMenuFocus } from "../components/menuKeys";
+import { placeMenu } from "../components/menuPlace";
 import { registerActiveCanvas, unregisterActiveCanvas } from "./controller";
 import { newCanvasEdgeId, newCanvasNodeId } from "./ids";
 import { createUndoHistory } from "./history";
@@ -870,14 +871,15 @@ function CanvasSurface(props: CanvasViewProps): ReactNode {
 
   useMenuFocus(menuRef, menu, rootRef);
 
-  /* 右键菜单定位：几何坐标经 CSS 变量下发（与 applyUi() 同手法），样式留在 canvas.css */
-  useEffect(() => {
+  /* 右键菜单定位：几何坐标经 CSS 变量下发（与 applyUi() 同手法），样式留在 canvas.css。
+     展开颜色后菜单变高，要重新放一次；绘制之前放好，不会先在左上角闪一下。 */
+  useLayoutEffect(() => {
     const el = menuRef.current;
-    if (el && menu) {
-      el.style.setProperty("--menu-x", String(menu.x) + "px");
-      el.style.setProperty("--menu-y", String(menu.y) + "px");
-    }
-  }, [menu]);
+    if (!el || !menu) return;
+    const { x, y } = placeMenu(el, menu);
+    el.style.setProperty("--menu-x", `${x}px`);
+    el.style.setProperty("--menu-y", `${y}px`);
+  }, [menu, colorMenuOpen]);
 
   useEffect(() => {
     if (!menu) return;
@@ -887,11 +889,15 @@ function CanvasSurface(props: CanvasViewProps): ReactNode {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") setMenu(null);
     };
+    // 窗口一变，按旧窗口放的位置就不作数了：和文件树的右键菜单一样关掉。
+    const onResize = () => setMenu(null);
     window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("resize", onResize);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("resize", onResize);
     };
   }, [menu]);
 

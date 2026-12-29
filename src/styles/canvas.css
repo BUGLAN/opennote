@@ -497,7 +497,7 @@
 }
 
 /* ---- 右键菜单 ---------------------------------------------------------
- * 命中目标 ≥44px（含菜单项）；定位坐标经 --menu-x/--menu-y 下发。 */
+ * 定位坐标经 --menu-x/--menu-y 下发（menuPlace.ts：放不下就往回收）。 */
 
 .canvas-menu {
   position: fixed;
@@ -505,6 +505,9 @@
   top: 0;
   transform: translate(var(--menu-x, 0), var(--menu-y, 0));
   min-width: 152px;
+  /* 窗口很矮时在菜单里滚；16px 是上下各留的 8px（menuPlace.ts 的 MENU_MARGIN）。 */
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
   padding: var(--s1);
   display: flex;
   flex-direction: column;
@@ -516,10 +519,13 @@
   z-index: 20;
 }
 
+/* 窗口很矮时是滚，不是把分隔线压没。 */
+.canvas-menu > * {
+  flex: none;
+}
+
 .canvas-menu__item {
-  /* 视觉紧凑（28px 行高），但用 padding + ::before 撑出 44px 触控命中区：
-     指针设备点得舒服，触屏也不会点错。 */
-  position: relative;
+  /* 命中区就是这一行：各项紧挨着，往外撑会盖住相邻的项，点下边缘会点到下一项。 */
   min-height: 28px;
   width: 100%;
   display: flex;
@@ -533,12 +539,6 @@
   color: var(--ink-2);
   text-align: left;
   cursor: pointer;
-}
-
-.canvas-menu__item::before {
-  content: "";
-  position: absolute;
-  inset: -8px 0;
 }
 
 .canvas-menu__item:hover:not(:disabled),
@@ -1102,13 +1102,11 @@
   cursor: pointer;
 }
 
-/* 命中区扩到 44px（22px 视觉 + 11px 外扩） */
+/* 命中区外扩到相邻色块、上下菜单项的边上为止，再大就盖住它们了 */
 .canvas-menu__swatch::before {
   content: "";
   position: absolute;
-  inset: -11px;
-  border-radius: 50%;
-  background: transparent;
+  inset: calc(var(--s1) * -1);
 }
 
 .canvas-menu__swatch.is-color-1 {

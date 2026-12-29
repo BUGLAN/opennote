@@ -21,6 +21,7 @@ import { cn } from "../lib/utils";
 import { isTopOverlay, trapTab, useDialogFocus } from "./dialogFocus";
 import { Icon, type IconName } from "./Icons";
 import { enterMenu, onMenuKeyDown } from "./menuKeys";
+import { placeMenu } from "./menuPlace";
 import { EXIT_MS, Leaving, usePresence } from "./presence";
 
 /* ============================== context menu ============================ */
@@ -74,11 +75,9 @@ export function MenuHost(): ReactNode {
 
   useLayoutEffect(() => {
     if (!menu || !ref.current) return;
-    const rect = ref.current.getBoundingClientRect();
-    const x = Math.min(menu.x, window.innerWidth - rect.width - 8);
-    const y = Math.min(menu.y, window.innerHeight - rect.height - 8);
-    ref.current.style.left = `${Math.max(8, x)}px`;
-    ref.current.style.top = `${Math.max(8, y)}px`;
+    const { x, y } = placeMenu(ref.current, menu);
+    ref.current.style.left = `${x}px`;
+    ref.current.style.top = `${y}px`;
   }, [menu]);
 
   useLayoutEffect(() => {

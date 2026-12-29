@@ -2800,6 +2800,9 @@ mark.hit {
   position: fixed;
   z-index: 80;
   min-width: 190px;
+  /* 窗口很矮时在菜单里滚；16px 是上下各留的 8px（menuPlace.ts 的 MENU_MARGIN）。 */
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
   padding: 5px;
   background: var(--paper-2);
   border: 1px solid var(--rule-strong);
