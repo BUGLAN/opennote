@@ -9,12 +9,15 @@
  * 该路径的结论：**CDP 环境下不可驱动；用户侧已由用户本人人工验证可用**（第三种状态，
  * 既不是「未验证」也不是「机器已验证」）。判读入口：`storeManualToken` 的 `set-token：收到`
  * 探针 + 本文件打印的 `visibilityState`。
+ * 2026-12-28 在 Chrome 159 / macOS 上 popup 是 `visible`，「粘贴令牌 → 连接」跑得通；这一项再红时先看 `visibilityState`。
+ *
+ * 隔离：见 `isolated-chrome.mjs`。桌面版开着也不会被连上；正文预览用的本地接口是脚本自己起的假桥。
  *
  * 为什么必须走 CDP：Chrome 137+ 起命令行的 `--load-extension` 对未打包扩展不再生效，
  * 只能靠 `Extensions.loadUnpacked`（需要 `--enable-unsafe-extension-debugging`）。
  *
  * 观察链（每步打印 PASS/FAIL，不改被测代码；任何一步 FAIL 都会如实打印，绝不写成 PASS）：
- *   1. 起本地 demo 页（node:http，127.0.0.1:8799）+ 专用 Chrome（CDP 127.0.0.1:9346，headless=new）
+ *   1. 起本地 demo 页（node:http，127.0.0.1:8799）+ 假桥 + 隔离的专用 Chrome（CDP 127.0.0.1:9346，headless=new）
  *   2. `Extensions.loadUnpacked` 装载 `dist`，从 service worker target 认出扩展 id
  *   3. `Extensions.triggerAction` 弹出**真 popup**
  *   4. 在 popup 真 DOM 里点 `#pick`
@@ -27,11 +30,13 @@
  * 用法：`node build.mjs ; node tools/cdp-pick-check.mjs`
  */
 import { createServer } from "node:http";
-import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { BRIDGE_PORTS } from "../src/lib/bridge.js";
+import { findChrome, launchIsolatedChrome } from "./isolated-chrome.mjs";
+import { startMockBridge } from "./mock-bridge.mjs";
 
 const DIST = join(dirname(fileURLToPath(import.meta.url)), "..", "dist");
 const PORT = 9346;
@@ -39,15 +44,10 @@ const DEMO_PORT = 8799;
 const STATE_KEY = "opennote.clip.state.v1";
 // 想验真实站点就传 `OPENNOTE_PICK_URL`（例如知乎那篇）；不传则用本地 demo 页
 const EXTERNAL_URL = process.env.OPENNOTE_PICK_URL || "";
-// 想验「有令牌 + 有预览」的完整形态就传 `OPENNOTE_PICK_TOKEN`（配合 tools/mock-bridge.mjs 起在 8795）
-const PASTE_TOKEN = process.env.OPENNOTE_PICK_TOKEN || "";
+// 正文预览要连着本地接口才有。脚本自己起一座假桥：扩展眼里它在 8795，本机真的监听在那儿的程序碰不到
+const MOCK_BRIDGE_PORT = 8795;
+const MOCK_TOKEN = `opn_${"P".repeat(43)}`;
 const TARGET_URL = EXTERNAL_URL || `http://127.0.0.1:${DEMO_PORT}/demo`;
-
-const CHROME_CANDIDATES = [
-  "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-  "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
-  process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, "Google\\Chrome\\Application\\chrome.exe") : "",
-].filter(Boolean);
 
 const DEMO_HTML = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>元素选择真机 demo</title></head>
 <body><header><h1>示例站</h1></header>
@@ -65,11 +65,6 @@ function startDemo() {
     response.end(DEMO_HTML);
   });
   return new Promise((resolve) => server.listen(DEMO_PORT, "127.0.0.1", () => resolve(server)));
-}
-
-function findChrome() {
-  for (const candidate of CHROME_CANDIDATES) if (existsSync(candidate)) return candidate;
-  return null;
 }
 
 async function httpJson(path) {
@@ -211,13 +206,20 @@ async function readStoredPick(extId) {
 }
 
 async function main() {
-  const chrome = findChrome();
-  if (!chrome) {
-    console.error("找不到 Chrome，无法跑真机验证（本项记 UNVERIFIED）");
+  let chrome;
+  try {
+    chrome = findChrome();
+  } catch (error) {
+    console.error(`${error.message}\n无法跑真机验证（本项记 UNVERIFIED）`);
     process.exit(2);
   }
   if (!existsSync(DIST)) {
     console.error(`dist 不存在：${DIST}（先跑 node build.mjs）`);
+    process.exit(2);
+  }
+
+  if (EXTERNAL_URL && BRIDGE_PORTS.includes(Number(new URL(EXTERNAL_URL).port))) {
+    console.error(`OPENNOTE_PICK_URL 不能指向 ${BRIDGE_PORTS[0]}–${BRIDGE_PORTS.at(-1)}：那是真实 Opennote 的端口段（${EXTERNAL_URL}）`);
     process.exit(2);
   }
 
@@ -228,24 +230,27 @@ async function main() {
   if (stale) {
     demo.close();
     console.error(`CDP 端口 ${PORT} 已被另一个 Chrome 占用（${stale.Browser}）。那是上一轮遗留的实例，本次结果不可信，已中止（退出码 2）。`);
-    console.error(`先结束它再跑：Stop-Process -Id (Get-NetTCPConnection -LocalPort ${PORT} -State Listen).OwningProcess -Force`);
+    console.error(
+      process.platform === "win32"
+        ? `先结束它再跑：Stop-Process -Id (Get-NetTCPConnection -LocalPort ${PORT} -State Listen).OwningProcess -Force`
+        : `先结束它再跑：查占用者 lsof -nP -iTCP:${PORT} -sTCP:LISTEN，确认是遗留的检查用 Chrome 再 kill <PID>`,
+    );
     process.exit(2);
   }
-  const profile = mkdtempSync(join(tmpdir(), "opennote-pick-"));
-  const child = spawn(
+  const mock = await startMockBridge({ token: MOCK_TOKEN });
+  const target = new URL(TARGET_URL);
+  const targetPort = Number(target.port || (target.protocol === "https:" ? 443 : 80));
+  const isolated = await launchIsolatedChrome({
     chrome,
-    [
-      `--remote-debugging-port=${PORT}`,
-      `--user-data-dir=${profile}`,
-      "--enable-unsafe-extension-debugging",
-      "--headless=new",
-      "--no-first-run",
-      "--no-default-browser-check",
-      "--window-size=1280,900",
-      TARGET_URL,
-    ],
-    { stdio: "ignore", detached: false },
-  );
+    debugPort: PORT,
+    profilePrefix: "opennote-pick-",
+    routes: {
+      ...(["127.0.0.1", "localhost"].includes(target.hostname) ? { [`${target.hostname}:${targetPort}`]: targetPort } : {}),
+      [`127.0.0.1:${MOCK_BRIDGE_PORT}`]: mock.port,
+    },
+    allowExternal: Boolean(EXTERNAL_URL),
+    url: TARGET_URL,
+  });
 
   let browser = null;
   let page = null;
@@ -257,6 +262,8 @@ async function main() {
     if (!version) return;
 
     browser = await connect(version.webSocketDebuggerUrl);
+    await isolated.assertIsolated(browser);
+    observe(true, "隔离生效（本机其它端口连不上），可以装扩展");
     const loaded = await browser
       .send("Extensions.loadUnpacked", { path: DIST })
       .catch((error) => ({ error: error.message }));
@@ -280,6 +287,10 @@ async function main() {
     observe(Boolean(listed), "MV3 service worker 起在浏览器里（扩展真的被装载）", listed && listed.worker.url);
     if (!listed) return;
     page = await connect(listed.demoPage.webSocketDebuggerUrl);
+    // 必须等页面真的加载完再触发图标：`activeTab` 授权会被随后完成的导航收回（真实站点上才慢得出来）
+    const pageReady = await waitFor(() => evaluate(page, `location.href.startsWith("http") && document.readyState === "complete"`), 30000);
+    observe(Boolean(pageReady), "目标页加载完成");
+    if (!pageReady) return;
 
     // `Extensions.triggerAction` 要的是 **tab target** 的 id（page target 的 id 不是它）
     const tabs = await browser.send("Target.getTargets", { filter: [{ type: "tab" }] }).catch(() => ({ targetInfos: [] }));
@@ -342,60 +353,64 @@ async function main() {
     observe(pickLabel === "选择当前元素", "popup 的 L2 入口逐字 = 选择当前元素（M1）", pickLabel);
     if (pickLabel !== "选择当前元素") return;
 
-    if (PASTE_TOKEN) {
-      // 顺带把「粘贴令牌」这条真机链路也走一遍（此前是 UNVERIFIED）：填 → 连接 → 等落盘
-      // 注意：**赋值与点击必须在同一次 evaluate 里**（中间任何一次渲染都可能把输入框清掉，
-      // 那样点下去读到的就是空串 —— 这是合成事件与真人输入的差异，不是产品流程的问题）。
-      const filled = await evaluate(
+    // 顺带把「粘贴令牌」这条真机链路也走一遍（此前是 UNVERIFIED）：填 → 连接 → 打开「插件设置」看回显
+    // 注意：**赋值与点击必须在同一次 evaluate 里**（中间任何一次渲染都可能把输入框清掉，
+    // 那样点下去读到的就是空串 —— 这是合成事件与真人输入的差异，不是产品流程的问题）。
+    const filled = await evaluate(
+      popup,
+      `(() => { const i = document.getElementById("tokenInput"); i.value = ${JSON.stringify(MOCK_TOKEN)}; i.dispatchEvent(new Event("input", { bubbles: true })); return i.value.length; })()`,
+    );
+    console.log(`     粘贴令牌：输入框长度=${filled}`);
+    // 差异探针：① 事件到底有没有派发出来（我自己挂一个捕获阶段监听器数一下）
+    //          ② 点完之后本地有没有立刻给反馈 ③ 换 Enter 键这条等价入口再试一次
+    const probe = await evaluate(
+      popup,
+      `(() => {
+         const b = document.getElementById("tokenSave");
+         const i = document.getElementById("tokenInput");
+         let hits = 0;
+         b.addEventListener("click", () => { hits += 1; }, true);
+         i.value = ${JSON.stringify(MOCK_TOKEN)};
+         b.click();
+         return { hits, valueLen: i.value.length, err: (document.getElementById("tokenError") || {}).textContent || null, errHidden: (document.getElementById("tokenError") || {}).hidden, visibility: document.visibilityState, docHidden: document.hidden, focused: document.hasFocus() };
+       })()`,
+    );
+    // `visibility: hidden` 是 action popup 在 CDP 环境里的已知形状：**被隐藏的文档会节流定时器**，
+    // 于是连工具自己的兜底都打不出来 —— 必须与「后台没被调到」区分开（看 SW console 里有没有
+    // `set-token：收到`），否则会把测试环境 artifact 当成产品缺陷。
+    console.log(`     差异探针（合成点击）：${JSON.stringify(probe)}`);
+    const connected = await waitFor(() => evaluate(popup, `document.getElementById("clip").dataset.state === "connected"`), 15000);
+    observe(Boolean(connected), "粘贴令牌 → 连接 → popup 进入已连接态");
+    await capture(popup, "popup-03-connected");
+    // 尾 4 位只在「插件设置」里回显：打开看一眼，看完关上
+    const toggleSettings = () => evaluate(popup, `document.querySelector("#menu [data-action='settings']").click()`);
+    await toggleSettings();
+    const saved = await waitFor(
+      () => evaluate(popup, `(() => { const code = document.getElementById("tokenCode"); return code && code.textContent.includes("•") ? code.textContent : null; })()`),
+      15000,
+    );
+    if (!saved) {
+      // 失败时把现场打出来：本地预检没过？后台拒绝？还是回显没刷新？
+      const diag = await evaluate(
         popup,
-        `(() => { const i = document.getElementById("tokenInput"); i.value = ${JSON.stringify(PASTE_TOKEN)}; i.dispatchEvent(new Event("input", { bubbles: true })); return i.value.length; })()`,
-      );
-      console.log(`     粘贴令牌：输入框长度=${filled}`);
-      // 差异探针：① 事件到底有没有派发出来（我自己挂一个捕获阶段监听器数一下）
-      //          ② 点完之后本地有没有立刻给反馈 ③ 换 Enter 键这条等价入口再试一次
-      const probe = await evaluate(
-        popup,
-        `(() => {
-           const b = document.getElementById("tokenSave");
-           const i = document.getElementById("tokenInput");
-           let hits = 0;
-           b.addEventListener("click", () => { hits += 1; }, true);
-           i.value = ${JSON.stringify(PASTE_TOKEN)};
-           b.click();
-           return { hits, valueLen: i.value.length, err: (document.getElementById("tokenError") || {}).textContent || null, errHidden: (document.getElementById("tokenError") || {}).hidden, visibility: document.visibilityState, docHidden: document.hidden, focused: document.hasFocus() };
-         })()`,
-      );
-      // `visibility: hidden` 是 action popup 在 CDP 环境里的已知形状：**被隐藏的文档会节流定时器**，
-      // 于是连工具自己的兜底都打不出来 —— 必须与「后台没被调到」区分开（看 SW console 里有没有
-      // `set-token：收到`），否则会把测试环境 artifact 当成产品缺陷。
-      console.log(`     差异探针（合成点击）：${JSON.stringify(probe)}`);
-      const saved = await waitFor(async () => {
-        const state = await evaluate(popup, `(() => { const code = document.getElementById("tokenCode"); return code && code.textContent.includes("•") ? code.textContent : null; })()`);
-        return state;
-      }, 15000);
-      if (!saved) {
-        // 失败时把现场打出来：本地预检没过？后台拒绝？还是回显没刷新？
-        const diag = await evaluate(
-          popup,
-          `(() => ({ tokenError: (document.getElementById("tokenError") || {}).textContent || null, tokenErrorHidden: (document.getElementById("tokenError") || {}).hidden, tokenSavedHidden: (document.getElementById("tokenSaved") || {}).hidden, tokenInputRowHidden: (document.getElementById("tokenInputRow") || {}).hidden, tokenCode: (document.getElementById("tokenCode") || {}).textContent || null, notice: (document.getElementById("notice") || {}).textContent || null, region: ((document.getElementById("region") || {}).textContent || "").trim().slice(0, 60) }))()`,
-        ).catch(() => null);
-        console.log(`     粘贴令牌失败现场：${JSON.stringify(diag)}`);
-        // 决定性证据：令牌到底进没进 chrome.storage.local（进了 = 存盘成功，只是回显没刷新）
-        const stored = workerSession
-          ? await workerSession
-              .send("Runtime.evaluate", {
-                expression: `(async () => { const s = ((await chrome.storage.local.get("opennote")).opennote) || {}; return { hasToken: Boolean(s.token), tail: s.tokenTail || null, port: s.port || null, lastOkAt: s.lastOkAt || null }; })()`,
-                awaitPromise: true,
-                returnByValue: true,
-              })
-              .then((r) => r.result && r.result.value)
-              .catch(() => null)
-          : null;
-        console.log(`     后台实际存储：${JSON.stringify(stored)}（粘贴的令牌尾 4 位=${PASTE_TOKEN.slice(-4)}）`);
-      }
-      observe(Boolean(saved), "粘贴令牌 → 连接 → 只读回显", saved);
-      await evaluate(popup, `document.getElementById("tokenConfirmNo").click()`).catch(() => {});
+        `(() => ({ tokenError: (document.getElementById("tokenError") || {}).textContent || null, tokenErrorHidden: (document.getElementById("tokenError") || {}).hidden, tokenSavedHidden: (document.getElementById("tokenSaved") || {}).hidden, tokenInputRowHidden: (document.getElementById("tokenInputRow") || {}).hidden, tokenCode: (document.getElementById("tokenCode") || {}).textContent || null, notice: (document.getElementById("notice") || {}).textContent || null, region: ((document.getElementById("region") || {}).textContent || "").trim().slice(0, 60) }))()`,
+      ).catch(() => null);
+      console.log(`     粘贴令牌失败现场：${JSON.stringify(diag)}`);
+      // 决定性证据：令牌到底进没进 chrome.storage.local（进了 = 存盘成功，只是回显没刷新）
+      const stored = workerSession
+        ? await workerSession
+            .send("Runtime.evaluate", {
+              expression: `(async () => { const s = ((await chrome.storage.local.get(${JSON.stringify(STATE_KEY)}))[${JSON.stringify(STATE_KEY)}]) || {}; return { hasToken: Boolean(s.token), tail: s.token ? s.token.slice(-4) : null, port: s.port || null, lastOkAt: s.lastOkAt || null }; })()`,
+              awaitPromise: true,
+              returnByValue: true,
+            })
+            .then((r) => r.result && r.result.value)
+            .catch(() => null)
+        : null;
+      console.log(`     后台实际存储：${JSON.stringify(stored)}（粘贴的令牌尾 4 位=${MOCK_TOKEN.slice(-4)}）`);
     }
+    observe(Boolean(saved) && saved.endsWith(MOCK_TOKEN.slice(-4)), "「插件设置」只读回显令牌尾 4 位", saved);
+    await toggleSettings();
 
     // M1（task-24）按钮①：`整页提取` 必须真的能拿到正文（不是死按钮）
     const pagePhrase = await evaluate(page, `(() => { const el = document.querySelector("h1, h2, article p, p"); return el ? el.textContent.trim().slice(0, 8) : ""; })()`).catch(() => "");
@@ -404,17 +419,12 @@ async function main() {
     const modeAfter = await waitFor(() => evaluate(popup, `(() => { const el = document.getElementById("clip"); return el && el.dataset.mode === "page" ? "page" : el && el.dataset.mode; })()`), 10000);
     observe(modeAfter === "page", "「整页提取」把来源切到整页正文（popup data-mode=page）", modeAfter);
 
-    // 判据②（需要可用令牌）：预览区必须渲染出页面上的正文，而不是令牌块/空态
-    const previewText = await waitFor(() => evaluate(popup, `(() => { const r = document.getElementById("region"); const text = r && r.textContent.trim(); return text && text.length > 10 ? text : null; })()`), 20000).catch(() => null);
-    if (previewText && previewText.includes("令牌")) {
-      console.log(`     （预览区当前显示的是令牌块：${previewText.slice(0, 24)}… —— 说明这次快照停在「未配置令牌」，不是正文预览）`);
-    } else {
-      observe(Boolean(previewText), "「整页提取」得到正文预览（不是死按钮）", previewText && previewText.slice(0, 30).replace(/\s+/g, " "));
-      if (previewText) {
-        observe(!previewText.includes("还没选元素"), "整页提取走的是整页正文，不是元素空态");
-        observe(Boolean(pagePhrase) && previewText.includes(pagePhrase), "预览里出现的就是页面上的正文", `页面短语=${pagePhrase}`);
-      }
-    }
+    // 判据②：预览区必须渲染出页面上的正文，而不是空态
+    const regionText = () => evaluate(popup, `document.getElementById("region").textContent.trim()`);
+    const hasPhrase = pagePhrase && (await waitFor(async () => (await regionText()).includes(pagePhrase), 20000));
+    const previewText = await regionText();
+    observe(Boolean(hasPhrase), "「整页提取」的预览里就是页面上的正文（不是死按钮）", `页面短语=${pagePhrase}；预览=${previewText.slice(0, 40).replace(/\s+/g, " ")}`);
+    observe(!previewText.includes("还没选元素"), "整页提取走的是整页正文，不是元素空态");
 
     // M1 按钮②：`选择当前元素` 仍走 ㉝ 那套（一字未改）
     await evaluate(popup, `document.getElementById("pick").click()`);
@@ -556,12 +566,9 @@ async function main() {
     if (popup) popup.close();
     if (page) page.close();
     if (browser) browser.close();
-    try {
-      child.kill();
-    } catch {
-      /* 已经退出 */
-    }
+    await isolated.close();
     demo.close();
+    await mock.close();
   }
 
   console.log(failed === 0 ? "\n元素选择真机验证：全部 PASS" : `\n元素选择真机验证：${failed} 项 FAIL`);

@@ -33,7 +33,7 @@
  * `*-before-*` 镜头要用「改动前的那一版代码」，它躺在 `.shots/before/`（gitignore 内，不进版本库）。
  * 重新生成它的命令（**不要手工抄文件**）：
  *   `cmd /c "git archive HEAD extension/src | tar -xf - -C extension/.shots/before"`
- * 那个目录不存在时，`before` 镜头会渲染成缺文件的空页并在报告里报错 —— 这是**故意的**：
+ * 那个目录不存在时，`before` 镜头不出图、在报告里报错 —— 这是**故意的**：
  * 宁可出不了图，也不要拿「当前代码」冒充「改动前」。
  *
  * 已知坑（自己踩过，写在这里免得下一个人再踩）：
@@ -48,18 +48,17 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } fr
 import { tmpdir } from "node:os";
 import { extname, join, normalize, relative, sep } from "node:path";
 
+import { findChrome } from "./isolated-chrome.mjs";
+
 const ROOT = join(import.meta.dirname, "..");
 const DIST = join(ROOT, "dist");
 const SHOTS = join(ROOT, ".shots");
 const BEFORE = join(SHOTS, "before", "extension", "src");
-const CHROME_CANDIDATES = [
-  "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-  "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
-  join(process.env.LOCALAPPDATA || "", "Google", "Chrome", "Application", "chrome.exe"),
-];
-const chrome = CHROME_CANDIDATES.find((path) => path && existsSync(path));
-if (!chrome) {
-  process.stdout.write("找不到 Chrome，无法出图（本工具不是门禁，退出 0）。\n");
+let chrome;
+try {
+  chrome = findChrome();
+} catch (error) {
+  process.stdout.write(`${error.message}\n无法出图（本工具不是门禁，退出 0）。\n`);
   process.exit(0);
 }
 mkdirSync(SHOTS, { recursive: true });
@@ -405,6 +404,10 @@ function shoot(args, timeoutMs = 60000) {
 
 try {
   for (const shot of wanted) {
+    if (shot.url.includes("variant=before") && !existsSync(BEFORE)) {
+      results.push({ name: shot.name, error: `未生成（没有改动前的代码：${BEFORE}，生成命令见文件头）` });
+      continue;
+    }
     const file = join(SHOTS, `${shot.name}.png`);
     // 每次一个**独立的 user-data-dir**：否则 headless 会去挂到本机已在跑的 Chrome 上（实测卡住不退出）。
     const profile = mkdtempSync(join(tmpdir(), "opennote-shot-"));
@@ -414,6 +417,8 @@ try {
       "--no-first-run",
       "--no-default-browser-check",
       "--hide-scrollbars",
+      // popup.js 按系统主题上色；不固定的话，深色系统上「浅色」镜头拍出来也是夜版（0 = 深，1 = 浅）
+      `--blink-settings=preferredColorScheme=${shot.url.includes("theme=night") ? 0 : 1}`,
       `--user-data-dir=${profile}`,
       `--window-size=${shot.window}`,
       "--virtual-time-budget=2000",

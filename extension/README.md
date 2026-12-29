@@ -36,6 +36,11 @@
 | `node tools/popup-shot.mjs` | **诊断工具**（不是门禁，永远 exit 0）：用**真** `popup.js` / `picker.js` 渲染截图到 `extension/.shots/`（不是 action popup 的截图，见工具头部） | 每个镜头的字节数与 sha256 |
 | `node tools/mock-bridge.mjs --mode healthy --port 8795 --token "opn_…" --inbox` | 本地假桥（真 HTTP），用来跑 §4 的六态；`/v1/clip/stage` 也照 02 §2.5 校验 `assets[]` | 见 §4 |
 
+三个会起 Chrome 的工具（`cdp-pick-check`、`cdp-inpage-check`、`popup-shot`）共用 `tools/isolated-chrome.mjs`：
+按系统在默认安装位置找 Chrome，装在别处用环境变量 `CHROME_PATH` 指定。两个 `cdp-*` 工具装的是真扩展，
+它会探测 8787–8796，所以 Chrome 的全部流量都走工具自己的代理，默认拒绝、只放行工具自己起的服务 ——
+**桌面版开着也不会被连上**。装扩展之前每次都先验一遍隔离，没生效就中止。
+
 **两种退出码要分清**：`0` = 通过；`1` = 可信且失败；**`2` = 本次结果不可信**（这时既不算红也不算绿）：
 - `extension/.mutation-running` 存在 → 有变异正在跑（变异脚本自己的 verify 用 `OPENNOTE_MUTATION_SELF=1` 声明身份才会看到真实红）；
 - `extension/.building` 存在 → **有构建正在写 dist**（`build.mjs` 先 `rmSync(dist)` 再逐文件重写，存在半写窗口）。
@@ -80,7 +85,7 @@ extension/
 │  ├─ popup/{popup.html,popup.css,popup.js}
 │  └─ styles/tokens.css        # 设计令牌唯一来源（构建期逐字注入影子根）
 ├─ tests/                      # 单测（`node tools/run-tests.mjs`）
-├─ tools/{cdp-pick-check,mock-bridge,mutation-check,mutation-stage-assets,dist-guard,dist-race-probe,popup-shot,real-bridge-stage-probe,run-tests,no-undef-check}
+├─ tools/{isolated-chrome,cdp-pick-check,mock-bridge,mutation-check,mutation-stage-assets,dist-guard,dist-race-probe,popup-shot,real-bridge-stage-probe,run-tests,no-undef-check}
 ├─ verify.mjs                  # V1–V21（V2b 产物正面清单、V17A A 接通/⑤/③、V17B 网页版通道、V21 协议一致）
 ├─ .gitignore                  # 两个门禁标记（.building / .mutation-running）+ .shots/ 不进版本库
 └─ README.md
@@ -177,7 +182,7 @@ task-3（本轮）删除：`src/clip/clip.html` + `src/clip/clip.js`（被网页
 
 ```powershell
 cd extension ; node build.mjs
-cd ..        ; npx vite build          # 网页版产物，工具会在 127.0.0.1:4173 上起静态服务
+cd ..        ; npx vite build          # 网页版产物，工具会在 127.0.0.1:4173 上起静态服务，浏览器里用 notes.test:4173 访问
 cd extension ; node tools\cdp-inpage-check.mjs
 ```
 
@@ -186,7 +191,7 @@ cd extension ; node tools\cdp-inpage-check.mjs
 
 | 组 | 判据 | 为什么这条判据值钱 |
 | --- | --- | --- |
-| A 检测与呈现 | popup 底栏出现 `#webPrimary`、**文案逐字** `剪藏到 127.0.0.1:4173`、且它的 `top` **小于**主按钮的 `top` | 「检测到网页版 → 在剪切上面加一个按钮」是用户原话；位置错了就是另一种东西。这条同时证明 `tabs` 权限真的读到了那个标签页的 URL |
+| A 检测与呈现 | popup 底栏出现 `#webPrimary`、**文案逐字** `剪藏到 notes.test:4173`（回环地址不算网页版，所以用一个普通域名）、且它的 `top` **小于**主按钮的 `top` | 「检测到网页版 → 在剪切上面加一个按钮」是用户原话；位置错了就是另一种东西。这条同时证明 `tabs` 权限真的读到了那个标签页的 URL |
 | A2 真点一下 | 用 CDP 的 `Input.dispatchMouseEvent` 在按钮上发一次**可信点击**（先 `elementFromPoint()` 确认指针底下真是它），断言 1.2 秒内**没有**出现 `IMP-3001`「没有获得访问…」。实测点完按钮变「正在剪藏…」、`data-busy=true` | 这是 0.2.1 那个缺陷的回归判据：`chrome.permissions.request` 必须在**有用户手势**的 popup 里调用。0.2.0 把它放在 service worker，手势不跨进程 → 用户一次气泡都没弹过就收到 `IMP-3001`（真机截图现场）。合成 `element.click()` 不带手势，验不出这条 |
 | B 协议 | 把**真** `deliverInpage`（`content/inpage-bridge.js`，经 `chrome.scripting.executeScript({func})` 注入）送进真网页版标签页后，service worker 收到 `opennote:inpage-report`，且 `local === false`、`error.code === "IMP-4007"` | 整条通道里唯一有平台不确定性的地方是**内容脚本隔离世界的 `window.postMessage` 能否被页面监听器收到**（官方文档说可以，但那只是文档）。`local:false` 说明回执来自**页面**（hello→ready→import→result 四步全通），`IMP-4007` 说明那句话出自**应用侧接收端**（`receiveEnvelopeOutcome()`），不是注入脚本自己编的 |
 
@@ -194,6 +199,8 @@ cd extension ; node tools\cdp-inpage-check.mjs
 `剪藏到 127.0.0.1:4173`、位置 `web top=519 < primary top=557`、点击后 `data-busy=true`
 （申请已发出）、以及回执
 `{"ok":false,"error":{"code":"IMP-4007","userMessage":"Opennote 里还没有打开笔记本文件夹。…"}}`。
+
+**2026-12-28 实测（Chrome 159.0.8154.113 / macOS）**：全部 PASS，文案 `剪藏到 notes.test:4173`，其余同上。
 
 **写这个工具时踩到的两个坑**（留在这里，免得下一个人重踩）：
 
@@ -265,7 +272,7 @@ node tools\cdp-pick-check.mjs                                   # 真知乎文�
   **closed** 影子根 → 真点一下 → `picked` 落盘（demo：`p chars=42`；知乎：`pre chars=123`）→ 抽到的就是被点中那块
   → 点完覆盖层移除；
 - `整页提取`：把来源切到整页正文（popup `data-mode=page`）；
-- 本机真桥可达：扩展探测真的命中 `127.0.0.1:8787`（真 Opennote），令牌不对时 popup 如实显示
+- 本机真桥可达（隔离之前的记录，现在工具连不到真 Opennote）：扩展探测真的命中 `127.0.0.1:8787`（真 Opennote），令牌不对时 popup 如实显示
   `IMP-2002`「访问令牌不正确或已失效」，桥自己的 `bridge.log` 同时记 `auth.fail IMP-2002`。
 
 **M2 抓到并修掉的真回归**：`normalizeUrl` 原在已删除的高亮模块里，删掉后元素选择结果会**静默落不了盘**（覆盖层照常出现、也能点，但 `picked` 为 null）。静态检查（`node --check`）抓不到，是**真机检查抓到的**；
@@ -273,8 +280,8 @@ node tools\cdp-pick-check.mjs                                   # 真知乎文�
 
 ## 11. 已知限制与未验证项（诚实清单）
 
-1. **「粘贴令牌 → 连接」无法在 CDP 里自动验收**：action popup 在 CDP 环境下处于隐藏态、定时器被节流，
-   消息发不出去。这一步靠人工在真 popup 里验证（见 `tools/cdp-pick-check.mjs` 头部说明）。
+1. **「粘贴令牌 → 连接」在 CDP 里不一定驱动得了**：Chrome 154 / Windows 上 action popup 处于隐藏态、定时器被节流，
+   消息发不出去；Chrome 159 / macOS 上跑得通（对着工具自己的假桥）。见 `tools/cdp-pick-check.mjs` 头部说明。
 2. **键盘快捷键与右键菜单没有在真机上触发过**：`Alt+Shift+S` 与右键项都需要浏览器进程层面的输入，
    CDP 到不了扩展命令注册表；它们与 popup 共用 `background.js` 的同一函数，单测覆盖消息分支。
 3. **popup 打不开时的页面内提示条**（`已选好这一块。点扩展图标看预览。`）只被 V14 静态断言 +

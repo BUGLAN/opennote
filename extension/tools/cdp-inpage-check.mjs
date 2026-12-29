@@ -4,7 +4,7 @@
  * 它只回答两个**机器能验**的问题，其余边界如实写在 `README.md` §15：
  *
  *   A. **检测**：真 Chrome 里同时开着「网页版 Opennote」和一张普通文章页时，popup 底栏
- *      在主按钮**上方**长出 `#webPrimary`，文案逐字是 `剪藏到 127.0.0.1:4173`（域名取自那个标签页）。
+ *      在主按钮**上方**长出 `#webPrimary`，文案逐字是 `剪藏到 notes.test:4173`（域名取自那个标签页）。
  *   B. **协议**：把**真注入函数**（`content/inpage-bridge.js` 的 `deliverInpage`，通过
  *      `chrome.scripting.executeScript({func})` 注入到真网页版标签页）跑一遍，收到页面回来的
  *      结构化回执。这一条是整条通道里唯一有平台不确定性的地方 —— 内容脚本的
@@ -18,6 +18,8 @@
  * node tools\cdp-inpage-check.mjs
  * ```
  *
+ * 隔离：见 `isolated-chrome.mjs`，桌面版开着也不会被连上。
+ *
  * 为什么 B 不用 popup 上的那颗按钮：点它会先弹一次 `chrome.permissions.request` 的**浏览器气泡**，
  * 而 CDP 点不了浏览器 UI（与 `cdp-pick-check.mjs` 头部记的 `T-11` 同一类边界）。所以 B 走
  * 「让网页版标签页成为活动标签页 → 触发 action 拿到 activeTab → 注入真函数」，绕开气泡，
@@ -25,11 +27,11 @@
  */
 
 import { createServer } from "node:http";
-import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { findChrome, launchIsolatedChrome } from "./isolated-chrome.mjs";
 
 const EXT_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DIST = join(EXT_DIR, "dist");
@@ -37,14 +39,11 @@ const APP_DIST = join(EXT_DIR, "..", "dist");
 const PORT = 9347;
 const APP_PORT = 4173;
 const DEMO_PORT = 8799;
-const APP_URL = `http://127.0.0.1:${APP_PORT}/`;
+// 扩展不把回环地址当网页版（`lib/inpage.js` 的 `isLoopbackHost`），所以给它一个普通域名：
+// 域名不存在，由隔离代理转到本机 APP_PORT
+const APP_HOST = `notes.test:${APP_PORT}`;
+const APP_URL = `http://${APP_HOST}/`;
 const DEMO_URL = `http://127.0.0.1:${DEMO_PORT}/`;
-
-const CHROME_CANDIDATES = [
-  "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-  "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
-  process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, "Google\\Chrome\\Application\\chrome.exe") : "",
-].filter(Boolean);
 
 const DEMO_HTML = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>网页版通道真机 demo</title></head>
 <body><main><article><h1>被剪的那一页</h1>
@@ -92,11 +91,6 @@ function startDemo() {
     response.end(DEMO_HTML);
   });
   return new Promise((resolve) => server.listen(DEMO_PORT, "127.0.0.1", () => resolve(server)));
-}
-
-function findChrome() {
-  for (const candidate of CHROME_CANDIDATES) if (existsSync(candidate)) return candidate;
-  return null;
 }
 
 async function httpJson(path) {
@@ -171,9 +165,11 @@ async function targets() {
 }
 
 async function main() {
-  const chrome = findChrome();
-  if (!chrome) {
-    console.error("找不到 Chrome，本项记 UNVERIFIED");
+  let chrome;
+  try {
+    chrome = findChrome();
+  } catch (error) {
+    console.error(`${error.message}\n本项记 UNVERIFIED`);
     process.exit(2);
   }
   if (!existsSync(DIST)) {
@@ -192,21 +188,13 @@ async function main() {
 
   const app = await startApp();
   const demo = await startDemo();
-  const profile = mkdtempSync(join(tmpdir(), "opennote-inpage-"));
-  const child = spawn(
+  const isolated = await launchIsolatedChrome({
     chrome,
-    [
-      `--remote-debugging-port=${PORT}`,
-      `--user-data-dir=${profile}`,
-      "--enable-unsafe-extension-debugging",
-      "--headless=new",
-      "--no-first-run",
-      "--no-default-browser-check",
-      "--window-size=1280,900",
-      APP_URL,
-    ],
-    { stdio: "ignore", detached: false },
-  );
+    debugPort: PORT,
+    profilePrefix: "opennote-inpage-",
+    routes: { [APP_HOST]: APP_PORT, [`127.0.0.1:${DEMO_PORT}`]: DEMO_PORT },
+    url: APP_URL,
+  });
 
   let browser = null;
   try {
@@ -214,6 +202,8 @@ async function main() {
     observe(Boolean(version), "Chrome 起来了（CDP /json/version）", version && version.Browser);
     if (!version) return;
     browser = await connect(version.webSocketDebuggerUrl);
+    await isolated.assertIsolated(browser);
+    observe(true, "隔离生效（本机其它端口连不上），可以装扩展");
 
     const loaded = await browser.send("Extensions.loadUnpacked", { path: DIST }).catch((error) => ({ error: error.message }));
     observe(!loaded.error, "Extensions.loadUnpacked 装载扩展", loaded.error || loaded.id);
@@ -273,7 +263,7 @@ async function main() {
       return value && !value.hidden ? value : null;
     }, 15000);
     observe(Boolean(webButton), "popup 底栏出现 #webPrimary（检测到网页版标签页）", webButton && webButton.text);
-    observe(webButton?.text === `剪藏到 127.0.0.1:${APP_PORT}`, "按钮文案逐字 = 剪藏到 127.0.0.1:4173（域名取自被检测到的标签页）", webButton?.text);
+    observe(webButton?.text === `剪藏到 ${APP_HOST}`, `按钮文案逐字 = 剪藏到 ${APP_HOST}（域名取自被检测到的标签页）`, webButton?.text);
     observe(
       Boolean(webButton) && webButton.top < webButton.primaryTop,
       "#webPrimary 在主按钮**上方**（用户要求的位置）",
@@ -426,7 +416,7 @@ async function main() {
     } catch {
       /* 关不掉就算了：下面还会 kill 进程 */
     }
-    child.kill();
+    await isolated.close();
     app.close();
     demo.close();
   }
