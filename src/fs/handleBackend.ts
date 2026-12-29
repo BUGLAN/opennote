@@ -1,12 +1,10 @@
 import { isDomError, notFoundError, toUserError, writeInto } from "./io";
-import { assertSafeRelative, baseName, parentPath } from "./paths";
+import { assertSafeRelative, baseName, joinPath, parentPath } from "./paths";
+import { claimTempName, isTempName, removeIfAbandoned } from "./tempFiles";
 import type { BackendKind, EntryInfo, FileSystemBackend } from "./types";
 
-/**
- * 临时文件名的标记。以 `.` 开头是故意的：万一在覆盖目标前进程被杀，残骸会被
- * `isHiddenPath` 当成隐藏文件，不会作为一篇「笔记」出现在笔记本里。
- */
-const TEMP_MARK = ".opennote-";
+/** 应用从不往里写、又可能非常大的目录：清理临时文件时不进去。 */
+const NEVER_WRITTEN = new Set([".git", "node_modules"]);
 
 /**
  * Backend for any `FileSystemDirectoryHandle` root. Both the File System Access
@@ -85,14 +83,6 @@ export function createHandleBackend(root: FileSystemDirectoryHandle, kind: Backe
     }
   }
 
-  async function temporaryName(dir: FileSystemDirectoryHandle, name: string): Promise<string> {
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      const candidate = `.${name}${TEMP_MARK}${Math.random().toString(36).slice(2, 10)}.tmp`;
-      if (!(await entryExists(dir, candidate).catch(() => false))) return candidate;
-    }
-    return `.${name}${TEMP_MARK}${Date.now()}.tmp`;
-  }
-
   /** 只有「确实没有」才答 false；同名的是文件夹、没有权限之类照抛。 */
   async function fileExists(dir: FileSystemDirectoryHandle, name: string): Promise<boolean> {
     try {
@@ -132,7 +122,21 @@ export function createHandleBackend(root: FileSystemDirectoryHandle, kind: Backe
     data: BlobPart,
     relPath: string,
   ): Promise<void> {
-    const tempName = await temporaryName(dir, name);
+    const temp = await claimTempName(name);
+    try {
+      await writeThroughTemp(dir, name, temp.name, data, relPath);
+    } finally {
+      temp.release();
+    }
+  }
+
+  async function writeThroughTemp(
+    dir: FileSystemDirectoryHandle,
+    name: string,
+    tempName: string,
+    data: BlobPart,
+    relPath: string,
+  ): Promise<void> {
     const tempHandle = await dir.getFileHandle(tempName, { create: true });
     let ready = false;
     try {
@@ -147,6 +151,30 @@ export function createHandleBackend(root: FileSystemDirectoryHandle, kind: Backe
       if (!renamed) await writeInto(await dir.getFileHandle(name, { create: true }), data, relPath);
     } finally {
       if (!renamed) await dir.removeEntry(tempName).catch(() => undefined);
+    }
+  }
+
+  /** 清掉 `dir` 里上次没写完留下的临时文件。一个目录或文件出错不耽误其余的。 */
+  async function sweepTemps(dir: FileSystemDirectoryHandle, path: string): Promise<void> {
+    let entries: [string, FileSystemHandle][];
+    try {
+      entries = await entriesOf(dir);
+    } catch (error) {
+      // 列上一层时还在、现在没了：刚被删掉或移走
+      if (!isDomError(error, "NotFoundError")) console.warn("[opennote] 清理临时文件时读不了目录", path || "/", error);
+      return;
+    }
+    for (const [name, handle] of entries) {
+      if (handle.kind === "directory") {
+        if (!NEVER_WRITTEN.has(name)) await sweepTemps(handle as FileSystemDirectoryHandle, joinPath(path, name));
+        continue;
+      }
+      if (!isTempName(name)) continue;
+      try {
+        await removeIfAbandoned(dir, name, handle as FileSystemFileHandle, kind);
+      } catch (error) {
+        console.warn("[opennote] 上次没写完的临时文件删不掉", joinPath(path, name), error);
+      }
     }
   }
 
@@ -350,5 +378,7 @@ export function createHandleBackend(root: FileSystemDirectoryHandle, kind: Backe
         return null;
       }
     },
+
+    removeAbandonedTemps: () => sweepTemps(root, ""),
   } satisfies FileSystemBackend;
 }

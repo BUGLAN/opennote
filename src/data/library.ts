@@ -774,6 +774,7 @@ export async function openWorkspace(
     flushMetaWarning();
     if (readUnsavedMeta(record.id).length > 0) scheduleMeta(0);
     startWatching(record.location);
+    void resolved.removeAbandonedTemps?.();
   } catch (error) {
     if (myGen === generation) {
       stopWatching();

@@ -77,6 +77,8 @@ export function observeWrites(backend: FileSystemBackend, options: WriteObserver
     readBytes: (relPath: string): Promise<Uint8Array> => backend.readBytes(relPath),
     stat: (relPath: string) => backend.stat(relPath),
     exists: (relPath: string): Promise<boolean> => backend.exists(relPath),
+    // 临时文件从来不算笔记本的内容，清掉它们不用报告。
+    removeAbandonedTemps: backend.removeAbandonedTemps?.bind(backend),
 
     async writeText(relPath: string, text: string): Promise<void> {
       await backend.writeText(relPath, text);

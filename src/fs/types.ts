@@ -39,6 +39,11 @@ export interface FileSystemBackend {
    * `size` / `mtimeMs`，判定目录是否存在请用 `exists()`（D33）。
    */
   stat(relPath: string): Promise<{ size: number; mtimeMs: number } | null>;
+  /**
+   * 清掉写到一半页面就没了、留在笔记本里的临时文件；别的标签页正在写的不动。
+   * 只有浏览器后端（FSA / OPFS）有。要走遍整个笔记本，别挡着打开。
+   */
+  removeAbandonedTemps?(): Promise<void>;
 }
 
 export function describeBackend(kind: BackendKind): string {
