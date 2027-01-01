@@ -1,5 +1,6 @@
-import type { OpennoteBridge } from "../desktop/bridge";
-import { assertSafeRelative } from "./paths";
+import type { DesktopWriteResult, OpennoteBridge } from "../desktop/bridge";
+import { notify } from "../lib/toast";
+import { assertSafeRelative, baseName } from "./paths";
 import type { FileSystemBackend } from "./types";
 
 /**
@@ -13,6 +14,12 @@ async function viaIpc<T>(call: Promise<T>): Promise<T> {
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(message.replace(/^Error invoking remote method '[^']*': (?:Error: )?/, ""), { cause: error });
   }
+}
+
+/** 存好了但权限没保住：说一声。之后这个文件就是新的权限，再保存不会又提示。 */
+async function write(relPath: string, call: Promise<DesktopWriteResult>): Promise<void> {
+  const { samePermissions } = await viaIpc(call);
+  if (!samePermissions) notify(`已保存，但没能保持原来的文件权限：${baseName(relPath)}`, { kind: "danger", duration: 6000 });
 }
 
 /**
@@ -30,10 +37,10 @@ export function createNodeBackend(rootPath: string, bridge: OpennoteBridge): Fil
     list: (relPath) => viaIpc(bridge.fs.list(rootPath, safe(relPath))),
     readText: (relPath) => viaIpc(bridge.fs.readText(rootPath, safe(relPath))),
     readBytes: (relPath) => viaIpc(bridge.fs.readBytes(rootPath, safe(relPath))),
-    writeText: (relPath, text) => viaIpc(bridge.fs.writeText(rootPath, safe(relPath), text)),
+    writeText: (relPath, text) => write(relPath, bridge.fs.writeText(rootPath, safe(relPath), text)),
     writeBytes: async (relPath, data) => {
       const bytes = data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : data;
-      await viaIpc(bridge.fs.writeBytes(rootPath, safe(relPath), bytes));
+      await write(relPath, bridge.fs.writeBytes(rootPath, safe(relPath), bytes));
     },
     mkdir: (relPath) => viaIpc(bridge.fs.mkdir(rootPath, safe(relPath))),
     remove: (relPath, options) => viaIpc(bridge.fs.remove(rootPath, safe(relPath), options)),

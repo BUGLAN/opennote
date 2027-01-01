@@ -1,6 +1,7 @@
-/** 桌面后端：IPC 报错的前缀要去掉，「不存在」才认得出来（opennote/main#119）。 */
-import { describe, expect, it } from "vitest";
+/** 桌面后端：IPC 报错的前缀要去掉，「不存在」才认得出来（opennote/main#119）；权限没保住要说出来。 */
+import { afterEach, describe, expect, it } from "vitest";
 import type { OpennoteBridge } from "../desktop/bridge";
+import { toastStore } from "../lib/toast";
 import { readGitignoreText } from "../sync/ignore";
 import { createNodeBackend } from "./nodeBackend";
 
@@ -22,5 +23,21 @@ describe("createNodeBackend", () => {
     await expect(readGitignoreText((path) => missing.readText(path))).resolves.toBe("");
     const denied = backendFailing("读取失败：.gitignore（EACCES）");
     await expect(readGitignoreText((path) => denied.readText(path))).rejects.toThrow("读取失败：.gitignore（EACCES）");
+  });
+});
+
+describe("保存之后文件权限变了", () => {
+  afterEach(() => toastStore.set([]));
+
+  it.each([
+    [true, []],
+    [false, ["已保存，但没能保持原来的文件权限：a.md"]],
+  ])("权限保住了（%s）", async (samePermissions, messages) => {
+    const saved = async () => ({ samePermissions });
+    const backend = createNodeBackend("/笔记", { fs: { writeText: saved, writeBytes: saved } } as unknown as OpennoteBridge);
+    await backend.writeText("日记/a.md", "字");
+    expect(toastStore.get().map((toast) => toast.message)).toEqual(messages);
+    await backend.writeBytes("日记/a.md", new Uint8Array([1]));
+    expect(toastStore.get()).toHaveLength(messages.length * 2);
   });
 });

@@ -37,7 +37,7 @@ const { DEEPLINK_CHANNEL, PROTOCOL, deeplinkMessage, findDeeplinkInArgv, parseOp
 // 远程配图在界面里加载不了；扩展侧 host_permissions 又只有 127.0.0.1 的十条。
 // 主进程没有这两道限制 —— 「图片一起保存」真正落地就靠这一层。纯函数，可单测。
 const { downloadImages: downloadImagesInMain } = require('./fetch-images.cjs')
-const { claimTempPath, removeAbandonedTemps } = require('./temp-files.cjs')
+const { claimTempPath, removeAbandonedTemps, writeTempFor } = require('./temp-files.cjs')
 const { createSyncProxy, composeUrl, normalizeBaseUrl, assertSafeRelPath, fetchWithIdleTimeout } = require('./sync.cjs')
 
 /** 图片下载通道（preload 用同一个常量）。 */
@@ -507,6 +507,7 @@ async function ensureParentDir(target) {
  * 进程被杀/断电最多丢掉这一次写入，不会留下半截正文；失败时清理临时文件，
  * 被杀时留下的由 `removeAbandonedTemps` 在下次打开笔记本时清（见 watchWorkspace）。
  * 目标是符号链接时先解析到真实文件，保持「写链接 = 写它指向的文件」的语义。
+ * 权限和原来的文件一样；设不上时照样保存，返回 `samePermissions: false`。
  */
 async function writeFileAtomic(target, data) {
   let destination = target
@@ -523,8 +524,9 @@ async function writeFileAtomic(target, data) {
     markSelfWrite(currentWorkspaceRoot, path.relative(currentWorkspaceRoot, temporary))
   }
   try {
-    await writeFile(temporary, data)
+    const samePermissions = await writeTempFor(temporary, destination, data)
     await rename(temporary, destination)
+    return { samePermissions }
   } catch (error) {
     try {
       await rm(temporary, { force: true })
@@ -647,7 +649,7 @@ function registerFsHandlers() {
       if (typeof text !== 'string') throw new Error(`写入失败：${relPath} 的内容必须是字符串`)
       try {
         await ensureParentDir(target)
-        await writeFileAtomic(target, text)
+        return await writeFileAtomic(target, text)
       } catch (error) {
         throw fsError('写入失败', relPath, error)
       }
@@ -662,7 +664,7 @@ function registerFsHandlers() {
       const buffer = toNodeBuffer(data, '写入内容')
       try {
         await ensureParentDir(target)
-        await writeFileAtomic(target, buffer)
+        return await writeFileAtomic(target, buffer)
       } catch (error) {
         throw fsError('写入失败', relPath, error)
       }

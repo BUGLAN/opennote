@@ -316,6 +316,11 @@ export interface UpdateStatus {
   applyResult?: UpdateApplyResult | null;
 }
 
+export interface DesktopWriteResult {
+  /** `false` = 内容存好了，但文件权限没能保持成和保存前一样。 */
+  samePermissions: boolean;
+}
+
 export interface OpennoteBridge {
   isElectron: true;
   platform: string;
@@ -324,8 +329,8 @@ export interface OpennoteBridge {
     list(root: string, relPath: string): Promise<DesktopEntry[]>;
     readText(root: string, relPath: string): Promise<string>;
     readBytes(root: string, relPath: string): Promise<Uint8Array>;
-    writeText(root: string, relPath: string, text: string): Promise<void>;
-    writeBytes(root: string, relPath: string, data: Uint8Array): Promise<void>;
+    writeText(root: string, relPath: string, text: string): Promise<DesktopWriteResult>;
+    writeBytes(root: string, relPath: string, data: Uint8Array): Promise<DesktopWriteResult>;
     mkdir(root: string, relPath: string): Promise<void>;
     remove(root: string, relPath: string, options?: { recursive?: boolean }): Promise<void>;
     move(root: string, from: string, to: string): Promise<void>;

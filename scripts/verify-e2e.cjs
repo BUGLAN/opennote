@@ -140,6 +140,7 @@ function createNodeFsBridge() {
         const target = abs(root, rel);
         await fs.promises.mkdir(path.dirname(target), { recursive: true });
         await fs.promises.writeFile(target, text, "utf8");
+        return { samePermissions: true };
       },
       writeBytes: async (root, rel, data) => {
         guard(rel);
@@ -147,6 +148,7 @@ function createNodeFsBridge() {
         const target = abs(root, rel);
         await fs.promises.mkdir(path.dirname(target), { recursive: true });
         await fs.promises.writeFile(target, Buffer.from(data));
+        return { samePermissions: true };
       },
       mkdir: async (root, rel) => {
         guard(rel);

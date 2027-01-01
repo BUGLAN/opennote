@@ -954,6 +954,20 @@ async function main() {
     assert.deepEqual(leftovers, [], `不应有临时文件残留：${leftovers.join(', ')}`)
     return '无 .tmp 残留'
   })
+  await check('保存前后文件权限一样', async () => {
+    if (process.platform === 'win32') return 'Windows 不适用'
+    const file = path.join(ws, 'mode.md')
+    const modes = [0o600, 0o755, 0o666]
+    fs.writeFileSync(file, 'v1')
+    for (const mode of modes) {
+      fs.chmodSync(file, mode)
+      assert.deepEqual(await callA('opennote:fs:writeText', ws, 'mode.md', 'v2'), { samePermissions: true })
+      assert.equal(fs.statSync(file).mode & 0o777, mode)
+      await callA('opennote:fs:writeBytes', ws, 'mode.md', new Uint8Array([1]))
+      assert.equal(fs.statSync(file).mode & 0o777, mode)
+    }
+    return modes.map((mode) => mode.toString(8)).join('、')
+  })
   await check('写入嵌套新目录同样原子且不留 .tmp', async () => {
     await callA('opennote:fs:writeText', ws, 'a/b/c/deep.md', 'deep')
     assert.equal(fs.readFileSync(path.join(ws, 'a', 'b', 'c', 'deep.md'), 'utf8'), 'deep')

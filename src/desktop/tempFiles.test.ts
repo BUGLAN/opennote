@@ -1,5 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -8,9 +9,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** `electron/temp-files.cjs`：全部用真实的临时目录和真实的进程，因为「进程还在不在」正是判据。 */
 const modulePath = fileURLToPath(new URL("../../electron/temp-files.cjs", import.meta.url));
-const { claimTempPath, removeAbandonedTemps } = createRequire(import.meta.url)(modulePath) as {
+const { claimTempPath, removeAbandonedTemps, writeTempFor } = createRequire(import.meta.url)(modulePath) as {
   claimTempPath: (destination: string) => { path: string; release: () => void };
   removeAbandonedTemps: (root: string, options?: { settledAfterMs?: number }) => Promise<void>;
+  writeTempFor: (temporary: string, destination: string, data: string) => Promise<boolean>;
 };
 
 const HOUR = 60 * 60 * 1000;
@@ -200,4 +202,44 @@ it("笔记本本身在符号链接后面：照样清", async (context) => {
   put("a.md");
   await removeAbandonedTemps(link);
   expect(files()).toEqual(["a.md"]);
+});
+
+describe.skipIf(process.platform === "win32")("临时文件的权限和它要顶替的文件一样", () => {
+  const modeOf = (file: string): string => (fs.statSync(file).mode & 0o777).toString(8);
+  /** 原文件是 `mode`，写好临时文件。 */
+  async function replace(mode: number): Promise<{ temp: string; same: boolean }> {
+    const destination = path.join(root, put("a.md"));
+    fs.chmodSync(destination, mode);
+    const temp = `${destination}.tmp`;
+    return { temp, same: await writeTempFor(temp, destination, "新内容") };
+  }
+
+  // 666、777 里有 umask 会去掉的位。
+  it.each([0o600, 0o640, 0o755, 0o666, 0o777, 0o444])("%o", async (mode) => {
+    const { temp, same } = await replace(mode);
+    expect(modeOf(temp)).toBe(mode.toString(8));
+    expect(same).toBe(true);
+    expect(fs.readFileSync(temp, "utf8")).toBe("新内容");
+  });
+
+  it("只有自己能读的：内容写进去之前就已经是这个权限", async () => {
+    const chmod = vi.spyOn(fsp, "chmod");
+    expect(modeOf((await replace(0o600)).temp)).toBe("600");
+    expect(chmod).not.toHaveBeenCalled();
+  });
+
+  it("新建的文件：用系统默认的权限", async () => {
+    const plain = path.join(root, put("对照.md"));
+    const temp = path.join(root, "新.tmp");
+    expect(await writeTempFor(temp, path.join(root, "还没有.md"), "内容")).toBe(true);
+    expect(modeOf(temp)).toBe(modeOf(plain));
+  });
+
+  it("设不上：内容照样写好，并且说出来", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.spyOn(fsp, "chmod").mockRejectedValue(Object.assign(new Error("EPERM"), { code: "EPERM" }));
+    const { temp, same } = await replace(0o777);
+    expect(same).toBe(false);
+    expect(fs.readFileSync(temp, "utf8")).toBe("新内容");
+  });
 });
