@@ -1375,7 +1375,12 @@ export async function rescanWorkspace(): Promise<void> {
   // writes it, but a scan that raced with a slow write can still read the older
   // bytes, so these ids are compared against the scan before publishing (D01/D08).
   const dirtyBefore = new Set(Object.keys(libraryStore.get().dirty));
-  await flushAll();
+  // 没存的字存不进历史的那几篇（`flushNote` 已经报过错）：留着编辑器里的字，其余照常刷新。
+  const held = new Set<Id>();
+  await flushNotes((write, id) => write.catch((error) => {
+    if (!(error instanceof UnsavedHeldError)) throw error;
+    held.add(id);
+  }));
   if (myGen !== generation || target !== backend) return;
   const scanned = await scanTree(target);
   await refreshMeta(target);
@@ -1388,11 +1393,11 @@ export async function rescanWorkspace(): Promise<void> {
   const superseded: { id: Id; buffer: string }[] = [];
   const keepLocal = new Set<Id>();
   for (const id of new Set([...Object.keys(libraryStore.get().dirty), ...dirtyBefore])) {
-    const disk = scanned.notes[id];
+    const disk = scanned.notes[id] ?? scanned.trash[id];
     // The file is gone (deleted or moved outside): a dirty key could never be
     // flushed again, so it is dropped like before.
     if (!disk) continue;
-    const local = libraryStore.get().notes[id];
+    const local = libraryStore.get().notes[id] ?? libraryStore.get().trash[id];
     // Disk is at least as new as memory: nothing to protect.
     if (!local || local.content === disk.content) continue;
     /*
@@ -1423,25 +1428,35 @@ export async function rescanWorkspace(): Promise<void> {
     // keep the key dirty so the next flush writes it.
     keepLocal.add(id);
   }
-  for (const item of superseded) await stashPreImage(item.id, item.buffer);
+  for (const item of superseded) {
+    if (await stashPreImage(item.id, item.buffer)) continue;
+    if (myGen !== generation || target !== backend) return;
+    // 扫描已经把磁盘那一版记成「我们知道的」，不去掉的话，下次保存会直接盖过去。
+    fileStates.delete(item.id);
+    keepLocal.add(item.id);
+    if (!held.has(item.id)) reportError(new UnsavedHeldError(item.id), "写入笔记失败");
+    held.add(item.id);
+  }
   if (myGen !== generation || target !== backend) return;
   setState((prev) => {
     const notes = { ...scanned.notes };
+    const trash = { ...scanned.trash };
     for (const path of meta.starred) if (notes[path]) notes[path] = { ...notes[path], starred: true };
     const dirty: Record<Id, true> = {};
     for (const id of new Set([...Object.keys(prev.dirty), ...dirtyBefore])) {
-      const disk = notes[id];
+      const bucket = notes[id] ? notes : trash;
+      const disk = bucket[id];
       // The file is gone (deleted or moved outside): a dirty key could never be
       // flushed again, so it is dropped like before.
       if (!disk) continue;
-      const local = prev.notes[id];
+      const local = prev.notes[id] ?? prev.trash[id];
       // Disk is at least as new as memory: nothing to protect.
       if (!local || local.content === disk.content) continue;
       if (!keepLocal.has(id)) continue; // 已被磁盘版本取代（前像已留档），不保本地
       // The scan read bytes older than what the user has typed: keep the local
       // text (and its title/tags) so a rescan never reverts an open editor, and
       // keep the key dirty so the next flush writes it.
-      notes[id] = {
+      bucket[id] = {
         ...disk,
         content: local.content,
         tags: local.tags,
@@ -1451,12 +1466,13 @@ export async function rescanWorkspace(): Promise<void> {
       dirty[id] = true;
       keptDirty.push(id);
     }
-    const error = prev.error && prev.error !== errorBefore ? prev.error : null;
+    // 还留着没存的字时，同一句报错再报一次也算新的。
+    const error = prev.error && (held.size > 0 || prev.error !== errorBefore) ? prev.error : null;
     return {
       ...prev,
       notes,
       folders: scanned.folders,
-      trash: scanned.trash,
+      trash,
       dirty,
       error,
       stats: { files: scanned.files, bytes: scanned.bytes },
@@ -1464,7 +1480,8 @@ export async function rescanWorkspace(): Promise<void> {
   });
   // A kept note whose write already finished has no timer left: arm one so the
   // "unsaved" marker clears by itself instead of staying forever.
-  for (const id of keptDirty) if (!writeTimers.has(id)) persistNoteSoon(id, 300);
+  // 存不进历史的那几篇刚试过，等下次保存或重扫再试。
+  for (const id of keptDirty) if (!writeTimers.has(id) && !held.has(id)) persistNoteSoon(id, 300);
   reconcileTabs();
   flushMetaWarning();
   // 重扫出来的全是新对象，搜索文本要重新备一份。
@@ -1513,11 +1530,19 @@ export async function resolveAvailablePath(
 /**
  * 【磁盘赢】把即将被丢弃的未保存 buffer 存进历史（隐藏前像）：
  * 不在笔记本目录生成文件、不弹提示——但真丢了能从「历史版本」里捞回来。
- * 空内容没有可保留的，直接跳过。
+ * 空内容没有可保留的，直接跳过。返回 `false` = 没存下，调用方不能丢掉这份 buffer。
  */
-async function stashPreImage(id: Id, buffer: string): Promise<void> {
-  if (buffer.trim() === "") return;
-  await writeSnapshot(id, buffer, "before-disk", { quiet: true });
+async function stashPreImage(id: Id, buffer: string): Promise<boolean> {
+  if (buffer.trim() === "") return true;
+  return writeSnapshot(id, buffer, "before-disk", { quiet: true });
+}
+
+/** 磁盘上有别处改过的一版，而没存的字存不进历史：编辑器和磁盘都不动，笔记留着「没保存」，下次保存再试。 */
+class UnsavedHeldError extends Error {
+  constructor(id: Id) {
+    // 提示条只放得下二十来个字，标题放最后。
+    super(`别处改过，没存的字又存不进历史，先留在编辑器里：「${titleOf(id)}」`);
+  }
 }
 
 /**
@@ -1548,6 +1573,7 @@ function adoptExternal(id: Id, content: string, stat: FileStamp): void {
  * - 磁盘 = record.content（我们自己写的上一版）→ 我的赢，调用方照常覆盖（`mine-wins`）；
  * - 其余 = 真外部改动 → 按**处境**分两种语义（见 `src/sync/mode.ts` 的表）：
  *   - 没开同步：磁盘赢（D3）—— buffer 进前像，采纳磁盘，返回 `adopted`；
+ *     前像存不下就抛 `UnsavedHeldError`，两边都不动；
  *   - **开着同步**，或那一版是另一个标签页写的：编辑器内容和磁盘都不动，返回 `collided`；
  *     调用方随后交给 `keepUnsavedBuffer`。
  *
@@ -1574,7 +1600,8 @@ async function reconcileExternalChange(
   if (diskNorm === recorded) return "mine-wins";
   // 内存里就是我们记录的那一版 = 没有没落盘的字，磁盘的新版直接采纳，不算两版相撞。
   if (!syncDeclined && bufferNorm !== recorded && libraryStore.get().notes[id] && (unsavedEditKeeper() || tabPeers?.wrote(id))) return "collided";
-  await stashPreImage(id, bufferContent);
+  // 没有没落盘的字时，存不进历史也不丢东西。
+  if (!(await stashPreImage(id, bufferContent)) && bufferNorm !== recorded) throw new UnsavedHeldError(id);
   adoptExternal(id, disk.content, disk.stat);
   return "adopted";
 }
@@ -1788,10 +1815,15 @@ export async function flushUnsaved(id: Id): Promise<void> {
 }
 
 export async function flushAll(): Promise<void> {
+  await flushNotes((write) => write);
+}
+
+/** `settle` 决定一篇写不下去时怎么办：原样抛出，或者咽下自己能处理的那种。 */
+async function flushNotes(settle: (write: Promise<void>, id: Id) => Promise<void>): Promise<void> {
   if (createGuards.size) await Promise.allSettled([...createGuards.values()]);
   const ids = new Set([...writeTimers.keys(), ...Object.keys(libraryStore.get().dirty)]);
-  await Promise.all([...ids].map((id) => flushNote(id)));
-  await Promise.all([...pendingWrites.values()]);
+  await Promise.all([...ids].map((id) => settle(flushNote(id), id)));
+  await Promise.all([...pendingWrites].map(([id, write]) => settle(write, id)));
   // History counts as "written": a snapshot that is still on its way must not be
   // left behind by a close, and a rename must not move the directory it writes into (D22).
   if (pendingSnapshots.size) await Promise.allSettled([...pendingSnapshots.values()]);

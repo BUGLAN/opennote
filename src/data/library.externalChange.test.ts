@@ -11,7 +11,7 @@
  *   - 应用自己的写入（磁盘上就是 `fileStates` 记的那一版）⇒ 永远不会误判；
  *   - 不再生成 `.conflict-*.md`，不再弹「检测到外部修改」。
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { baseName, parentPath } from "../fs/paths";
 import type { EntryInfo, FileSystemBackend } from "../fs/types";
 import type { WorkspaceRecord } from "./workspaces";
@@ -31,6 +31,8 @@ class MockBackend implements FileSystemBackend {
   readonly dirs = new Set<string>([""]);
   readonly calls: string[] = [];
   hooks: { onList?: (path: string) => void | Promise<void> } = {};
+  /** 历史版本写不进去（`.opennote/` 只读、磁盘满）。 */
+  historyBroken = false;
   private clock = 1_000;
 
   private mkdirParents(path: string): void {
@@ -90,6 +92,7 @@ class MockBackend implements FileSystemBackend {
 
   async writeText(path: string, text: string): Promise<void> {
     this.calls.push(`write:${path}`);
+    if (this.historyBroken && path.startsWith(".opennote/history/")) throw new Error(`EROFS ${path}`);
     this.mkdirParents(parentPath(path));
     this.files.set(path, { path, text, mtimeMs: ++this.clock });
   }
@@ -137,7 +140,7 @@ vi.mock("./workspaces", () => ({
   setActiveWorkspace: () => undefined,
 }));
 
-import { closeWorkspace, flushAll, getLibrary, openWorkspace, updateNoteContent } from "./library";
+import { applyExternalPaths, closeWorkspace, flushAll, getLibrary, openWorkspace, rescanWorkspace, trashNote, updateNoteContent } from "./library";
 import { fileStates } from "./fileStates";
 
 interface WatchCalls {
@@ -348,6 +351,110 @@ describe("外部改动检测（同步核心：磁盘赢）", () => {
     await vi.advanceTimersByTimeAsync(2000);
     await settle();
     expect(backend.text("a.md")).toBe("RRRR");
+  });
+});
+
+describe("没存的字存不进历史 ⇒ 不换成磁盘那一版", () => {
+  const MINE = "# 我没保存的编辑";
+  const THEIRS = "# 外部新版本";
+  // 还留着没存的字时笔记本关不掉，会带进下一条用例。
+  afterEach(async () => {
+    for (const backend of backends.values()) backend.historyBroken = false;
+    await closeWorkspace();
+  });
+
+  async function openBroken(): Promise<MockBackend> {
+    const backend = scenario("A", (b) => {
+      b.seed("a.md", "# 磁盘旧内容");
+      b.seed("b.md", "# 另一篇");
+    });
+    await openWorkspace(records.get("A")!, { silent: true });
+    patchUi({ autoSave: "onFocusChange" });
+    backend.historyBroken = true;
+    return backend;
+  }
+  function expectHeld(backend: MockBackend, id = "a.md"): void {
+    expect((getLibrary().notes[id] ?? getLibrary().trash[id])?.content).toBe(MINE);
+    expect(getLibrary().dirty).toEqual({ [id]: true });
+    expect(backend.text(id)).toBe(THEIRS);
+    expect(getLibrary().error).toContain("别处改过，没存的字又存不进历史，先留在编辑器里：「a」");
+  }
+
+  it("保存时撞上：字留在编辑器里、标着没保存，磁盘那一版也没被盖；历史能写之后照原规则处理", async () => {
+    const backend = await openBroken();
+    updateNoteContent("a.md", MINE);
+    backend.seed("a.md", THEIRS);
+    await expect(flushAll()).rejects.toThrow("存不进历史");
+    expectHeld(backend);
+    // 关掉笔记本会连字一起丢，所以也关不掉。
+    await expect(closeWorkspace()).rejects.toThrow("存不进历史");
+
+    backend.historyBroken = false;
+    await flushAll();
+    expect(getLibrary().notes["a.md"]?.content).toBe(THEIRS);
+    expect(getLibrary().dirty).toEqual({});
+    expect(backend.paths().filter((path) => path.includes("-before-disk")).map((path) => backend.text(path))).toEqual([MINE]);
+  });
+
+  it("整库重扫：只留住这一篇，其余照常刷新；重扫几次都还报着错、不会盖掉磁盘", async () => {
+    const backend = await openBroken();
+    updateNoteContent("a.md", MINE);
+    backend.seed("a.md", THEIRS);
+    backend.seed("b.md", "# 另一篇也改了");
+    backend.seed("c.md", "# 新来的");
+    for (let round = 0; round < 3; round += 1) {
+      await rescanWorkspace();
+      expectHeld(backend);
+    }
+    expect(getLibrary().notes["b.md"]?.content).toBe("# 另一篇也改了");
+    expect(getLibrary().notes["c.md"]?.content).toBe("# 新来的");
+
+    backend.historyBroken = false;
+    await rescanWorkspace();
+    expect(getLibrary().notes["a.md"]?.content).toBe(THEIRS);
+    expect(getLibrary().error).toBeNull();
+  });
+
+  it("重扫时不知道磁盘上原来是哪一版：同样留住，之后的保存也不会盖过去", async () => {
+    const backend = await openBroken();
+    updateNoteContent("a.md", MINE);
+    backend.seed("a.md", THEIRS);
+    fileStates.delete("a.md");
+    await rescanWorkspace();
+    expectHeld(backend);
+    await expect(flushAll()).rejects.toThrow("存不进历史");
+    expectHeld(backend);
+  });
+
+  it("监听到具体路径时也一样", async () => {
+    const backend = await openBroken();
+    updateNoteContent("a.md", MINE);
+    backend.seed("a.md", THEIRS);
+    backend.seed("b.md", "# 另一篇也改了");
+    await applyExternalPaths(["a.md", "b.md"]);
+    await settle();
+    expectHeld(backend);
+    expect(getLibrary().notes["b.md"]?.content).toBe("# 另一篇也改了");
+  });
+
+  it("回收站里就地编辑的那一篇也留得住", async () => {
+    const backend = await openBroken();
+    await trashNote("a.md");
+    const id = ".opennote/trash/a.md";
+    updateNoteContent(id, MINE);
+    backend.seed(id, THEIRS);
+    await rescanWorkspace();
+    expectHeld(backend, id);
+  });
+
+  it("没有没存的字：历史写不进去也照常采纳磁盘", async () => {
+    const backend = await openBroken();
+    updateNoteContent("a.md", MINE);
+    updateNoteContent("a.md", "# 磁盘旧内容");
+    backend.seed("a.md", THEIRS);
+    await flushAll();
+    expect(getLibrary().notes["a.md"]?.content).toBe(THEIRS);
+    expect(getLibrary().error ?? "").not.toContain("存不进历史");
   });
 });
 
