@@ -265,3 +265,13 @@ describe("asset:// 老数据迁移：我们自己生成的引用跟新约定走"
     expect(testBackend.files.has(".assets/legacy-BBBB.png")).toBe(true);
   });
 });
+
+it("从 exFAT 磁盘上选的文件夹：系统的附属文件不导入，也不算跳过（opennote/main#157）", async () => {
+  const files = [
+    new File(["# 正文"], "会议.md", { type: "text/markdown" }),
+    new File(["系统属性"], "._会议.md", { type: "text/markdown" }),
+    new File(["系统属性"], "._图.png", { type: "image/png" }),
+  ];
+  const result = await importIntoWorkspace(files, null);
+  expect(result).toMatchObject({ notes: 1, attachments: 0, skipped: 0 });
+});

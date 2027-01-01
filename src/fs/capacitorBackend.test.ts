@@ -221,6 +221,13 @@ describe("createCapacitorBackend（@capacitor/filesystem 的契约）", () => {
     expect(entries[1].mtimeMs).toBeGreaterThan(1e12);
   });
 
+  it("list 不含 macOS 的附属文件：SD 卡在 Mac 上用过就会带着", async () => {
+    const fs = backend();
+    await fs.writeText("日记/a.md", "正文");
+    await fs.writeText("日记/._a.md", "系统属性");
+    expect((await fs.list("日记")).map((entry) => entry.name)).toEqual(["a.md"]);
+  });
+
   it("readText 缺失文件抛中文「找不到」", async () => {
     const fs = backend();
     await expect(fs.readText("缺失.md")).rejects.toThrow(/^找不到：缺失\.md$/);

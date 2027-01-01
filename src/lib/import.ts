@@ -3,6 +3,7 @@ import {
   ASSETS_DIR,
   assertSafeRelative,
   baseName,
+  isAppleDouble,
   isCanvasPath,
   isHiddenPath,
   isHtmlPath,
@@ -219,6 +220,8 @@ export async function importIntoWorkspace(
   const byRelative = new Map(files.map((file) => [relativeOf(file), file]));
 
   for (const file of files) {
+    // 从 exFAT 磁盘上选整个文件夹时会带上系统的附属文件。
+    if (isAppleDouble(file.name)) continue;
     if (file.size > MAX_ENTRY_BYTES && !/\.zip$/i.test(file.name)) {
       result.skipped += 1;
       continue;

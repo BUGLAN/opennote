@@ -126,6 +126,14 @@ export function isHiddenPath(path: string): boolean {
   return pathSegments(path).some((segment) => segment.startsWith("."));
 }
 
+/**
+ * macOS 在 exFAT、网络共享这类磁盘上给每个文件配的附属文件（`笔记.md` → `._笔记.md`），里面是系统的扩展属性。
+ * 它跟着原文件由系统自己改名、删除，应用当它不存在：各后端列目录时就滤掉，不显示、不同步，也不去动它。
+ */
+export function isAppleDouble(path: string): boolean {
+  return baseName(path).startsWith("._");
+}
+
 /* ------------------------------------------------------------ base64url */
 
 const B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";

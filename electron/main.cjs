@@ -83,6 +83,7 @@ function fallbackShouldIgnore(rel) {
     if (!isLast && ['.git', 'node_modules', 'dist', 'release', '.opennote'].includes(segment)) return true
     if (isLast) {
       if (['.git', 'node_modules', 'dist', 'release', '.opennote', '.DS_Store', 'Thumbs.db'].includes(segment)) return true
+      if (segment.startsWith('._')) return true
       if (segment.endsWith('.swp') || segment.endsWith('~') || segment.endsWith('.tmp')) return true
     }
   }

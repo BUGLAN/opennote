@@ -6,6 +6,7 @@ import {
   isHiddenPath,
   isImagePath,
   isMarkdownPath,
+  isNoteFilePath,
   joinPath,
   normalizePath,
   parentPath,
@@ -121,6 +122,13 @@ describe("sanitizeName / uniquePath", () => {
     expect(uniquePath("笔记.md", new Set(["笔记.md"]), { foldCase: true })).toBe("笔记 2.md");
     expect(uniquePath("readme.md", new Set(["README.md", "ReAdMe 2.MD"]), { foldCase: true })).toBe("readme 3.md");
     expect(uniquePath("其他.md", new Set(["readme.md"]), { foldCase: true })).toBe("其他.md");
+  });
+});
+
+describe("isNoteFilePath", () => {
+  it("macOS 的附属文件不算笔记，名字像的照样算", () => {
+    for (const path of ["._a.md", "日记/._a.canvas", "._a.html"]) expect(isNoteFilePath(path)).toBe(false);
+    for (const path of ["a.md", "_a.md", "a._b.md", ".a.md", "._日记/a.md"]) expect(isNoteFilePath(path)).toBe(true);
   });
 });
 

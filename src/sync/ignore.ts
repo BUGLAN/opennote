@@ -19,7 +19,7 @@
  *
  * | 层 | 内容 | 能否被 `.gitignore` 取反 |
  * | --- | --- | --- |
- * | ① 内置忽略集（硬编码） | `.git/`、`node_modules/`、`dist/`、`release/`、`.opennote/`、`.DS_Store`、编辑器临时文件 | ❌ **永远不能** |
+ * | ① 内置忽略集（硬编码） | `.git/`、`node_modules/`、`dist/`、`release/`、`.opennote/`、`.DS_Store`、macOS 附属文件（`._*`）、编辑器临时文件 | ❌ **永远不能** |
  * | ② `.gitignore`（**只读工作区根目录那一份**） | git 兼容语义（用 `ignore` 包，不自己写解析器） | —— |
  * | ③ 其余一切都同步 | 默认 | —— |
  *
@@ -120,6 +120,9 @@ const BUILT_IN_FILES: readonly string[] = [".gitignore", ".DS_Store", "Thumbs.db
  */
 const BUILT_IN_SUFFIXES: readonly string[] = [".swp", "~", ".tmp"];
 
+/** 内置忽略集：**文件名前缀**。macOS 在 exFAT、网络共享上配的附属文件（同 `shared/paths.ts` 的 `isAppleDouble`；本文件要单独编译给主进程，不引用它）。 */
+const BUILT_IN_PREFIXES: readonly string[] = ["._"];
+
 /** `.gitignore` 里的行按「最长匹配优先」的直觉处理交给 `ignore` 包 —— 这里只负责喂给它。 */
 export interface IgnoreRules {
   /** 内置集 + `.gitignore` 合并后的判定（**同步层唯一入口**）。 */
@@ -175,6 +178,7 @@ function builtInIgnored(relPath: string, isDir: boolean): boolean {
     const treatAsDir = !isLast || dirish;
     if (treatAsDir && BUILT_IN_DIRS.includes(segment)) return true;
     if (isLast && !treatAsDir && BUILT_IN_FILES.includes(segment)) return true;
+    if (isLast && !treatAsDir && BUILT_IN_PREFIXES.some((prefix) => segment.startsWith(prefix))) return true;
     if (isLast && !treatAsDir && BUILT_IN_SUFFIXES.some((suffix) => segment.endsWith(suffix))) return true;
   }
   // 目录路径本身以 `/` 结尾、或被显式标为目录时，最后一段也要按目录规则再看一次。

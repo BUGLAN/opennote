@@ -41,3 +41,10 @@ describe("保存之后文件权限变了", () => {
     expect(toastStore.get()).toHaveLength(messages.length * 2);
   });
 });
+
+it("列目录不含 macOS 的附属文件（opennote/main#157）", async () => {
+  const entry = (name: string) => ({ name, kind: "file" as const, size: 1, mtimeMs: 1 });
+  const list = async () => [entry("a.md"), entry("._a.md"), entry("._日记"), entry(".gitignore"), entry("_草稿.md")];
+  const backend = createNodeBackend("/笔记", { fs: { list } } as unknown as OpennoteBridge);
+  expect((await backend.list("")).map((item) => item.name)).toEqual(["a.md", ".gitignore", "_草稿.md"]);
+});

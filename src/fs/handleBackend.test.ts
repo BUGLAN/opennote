@@ -54,6 +54,16 @@ describe("handleBackend 错误语义（D33：与 Node 后端一致的中文语�
     });
   });
 
+  it("列目录不含 macOS 的附属文件（`._*`），文件本身还在", async () => {
+    const { fs, backend } = build();
+    fs.seedFile("日记/九月.md", "# 九月");
+    fs.seedFile("日记/._九月.md", "系统属性");
+    fs.seedFile("._日记", "系统属性");
+    expect((await backend.list("")).map((entry) => entry.name)).toEqual(["日记"]);
+    expect((await backend.list("日记")).map((entry) => entry.name)).toEqual(["九月.md"]);
+    expect(fs.readText("日记/._九月.md")).toBe("系统属性");
+  });
+
   it("文件与目录类型不符时给出中文错误，而非 TypeMismatchError 原文", async () => {
     const { fs, backend } = build();
     fs.seedFile("笔记.md", "X");

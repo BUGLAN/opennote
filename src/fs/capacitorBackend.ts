@@ -1,7 +1,7 @@
 import { Capacitor } from "@capacitor/core";
 import { Directory, Encoding, Filesystem } from "@capacitor/filesystem";
 import { notFoundError } from "./io";
-import { assertSafeRelative, joinPath, parentPath, sanitizeName } from "./paths";
+import { assertSafeRelative, isAppleDouble, joinPath, parentPath, sanitizeName } from "./paths";
 import type { EntryInfo, FileSystemBackend } from "./types";
 
 /**
@@ -109,7 +109,7 @@ export function createCapacitorBackend(root: string): FileSystemBackend {
       const safe = assertSafeRelative(relPath);
       try {
         const { files } = await Filesystem.readdir({ path: full(safe), directory: Directory.Documents });
-        const infos: EntryInfo[] = files.map((file) => ({
+        const infos: EntryInfo[] = files.filter((file) => !isAppleDouble(file.name)).map((file) => ({
           name: file.name,
           kind: file.type,
           size: file.size ?? 0,

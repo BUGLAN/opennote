@@ -1,6 +1,6 @@
 import type { DesktopWriteResult, OpennoteBridge } from "../desktop/bridge";
 import { notify } from "../lib/toast";
-import { assertSafeRelative, baseName } from "./paths";
+import { assertSafeRelative, baseName, isAppleDouble } from "./paths";
 import type { FileSystemBackend } from "./types";
 
 /**
@@ -34,7 +34,7 @@ export function createNodeBackend(rootPath: string, bridge: OpennoteBridge): Fil
     label: "本机磁盘",
     canWrite: true,
 
-    list: (relPath) => viaIpc(bridge.fs.list(rootPath, safe(relPath))),
+    list: async (relPath) => (await viaIpc(bridge.fs.list(rootPath, safe(relPath)))).filter((entry) => !isAppleDouble(entry.name)),
     readText: (relPath) => viaIpc(bridge.fs.readText(rootPath, safe(relPath))),
     readBytes: (relPath) => viaIpc(bridge.fs.readBytes(rootPath, safe(relPath))),
     writeText: (relPath, text) => write(relPath, bridge.fs.writeText(rootPath, safe(relPath), text)),

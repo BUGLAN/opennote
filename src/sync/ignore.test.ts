@@ -47,6 +47,15 @@ describe("内置忽略集（不可被 .gitignore 取反）", () => {
     expect(ignored("", "notes/Thumbs.db")).toBe(true);
   });
 
+  it("macOS 在 exFAT、网络共享上配的附属文件：不同步，.gitignore 也放不回来", () => {
+    for (const gitignore of ["", "!._*\n"]) {
+      expect(ignored(gitignore, "._笔记.md")).toBe(true);
+      expect(ignored(gitignore, "日记/._图.png")).toBe(true);
+    }
+    expect(ignored("", "_草稿.md")).toBe(false);
+    expect(ignored("", "a._b.md")).toBe(false);
+  });
+
   it("G4 · .gitignore 写 !/.git/ 仍然忽略", () => {
     expect(ignored("!/.git/\n", ".git/config")).toBe(true);
     expect(ignored("!.git/**\n", ".git/objects/ab/cd")).toBe(true);

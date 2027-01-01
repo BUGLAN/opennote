@@ -23,7 +23,7 @@
  *
  * | 层 | 内容 | 能否被 `.gitignore` 取反 |
  * | --- | --- | --- |
- * | ① 内置忽略集（硬编码） | `.git/`、`node_modules/`、`dist/`、`release/`、`.opennote/`、`.DS_Store`、编辑器临时文件 | ❌ **永远不能** |
+ * | ① 内置忽略集（硬编码） | `.git/`、`node_modules/`、`dist/`、`release/`、`.opennote/`、`.DS_Store`、macOS 附属文件（`._*`）、编辑器临时文件 | ❌ **永远不能** |
  * | ② `.gitignore`（**只读工作区根目录那一份**） | git 兼容语义（用 `ignore` 包，不自己写解析器） | —— |
  * | ③ 其余一切都同步 | 默认 | —— |
  *
@@ -130,6 +130,8 @@ const BUILT_IN_FILES = [".gitignore", ".DS_Store", "Thumbs.db"];
  * 与 §3.11 列出的 `*.swp`、`*~`、`.#*`、`*.tmp` 一一对应。
  */
 const BUILT_IN_SUFFIXES = [".swp", "~", ".tmp"];
+/** 内置忽略集：**文件名前缀**。macOS 在 exFAT、网络共享上配的附属文件（同 `shared/paths.ts` 的 `isAppleDouble`；本文件要单独编译给主进程，不引用它）。 */
+const BUILT_IN_PREFIXES = ["._"];
 /** 路径按 `/` 切开后的段（丢弃空段与 `.`；不做任何解码）。 */
 function segments(relPath) {
     return String(relPath ?? "")
@@ -161,6 +163,8 @@ function builtInIgnored(relPath, isDir) {
         if (treatAsDir && BUILT_IN_DIRS.includes(segment))
             return true;
         if (isLast && !treatAsDir && BUILT_IN_FILES.includes(segment))
+            return true;
+        if (isLast && !treatAsDir && BUILT_IN_PREFIXES.some((prefix) => segment.startsWith(prefix)))
             return true;
         if (isLast && !treatAsDir && BUILT_IN_SUFFIXES.some((suffix) => segment.endsWith(suffix)))
             return true;

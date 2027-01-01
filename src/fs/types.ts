@@ -21,6 +21,7 @@ export interface FileSystemBackend {
   /** Human label for the UI: 本机磁盘 / 浏览器文件夹 / 浏览器本地存储. */
   readonly label: string;
   readonly canWrite: boolean;
+  /** 不含 macOS 的附属文件（`isAppleDouble`）。 */
   list(relPath: string): Promise<EntryInfo[]>;
   readText(relPath: string): Promise<string>;
   readBytes(relPath: string): Promise<Uint8Array>;

@@ -11,7 +11,7 @@
 
 import { lstat, mkdir, readdir, readFile, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { assertSafeRelative } from "../fs/paths";
+import { assertSafeRelative, isAppleDouble } from "../fs/paths";
 import type { EntryInfo, FileSystemBackend } from "../fs/types";
 
 export interface NodeBackendOptions {
@@ -35,6 +35,7 @@ export function createNodeFsBackend(root: string, options: NodeBackendOptions = 
       const entries = await readdir(absolute(relPath), { withFileTypes: true });
       const out: EntryInfo[] = [];
       for (const entry of entries) {
+        if (isAppleDouble(entry.name)) continue;
         const child = path.join(absolute(relPath), entry.name);
         const info = await lstat(child).catch(() => null);
         out.push({

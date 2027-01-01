@@ -1,5 +1,5 @@
 import { isDomError, notFoundError, toUserError, writeInto } from "./io";
-import { assertSafeRelative, baseName, joinPath, parentPath } from "./paths";
+import { assertSafeRelative, baseName, isAppleDouble, joinPath, parentPath } from "./paths";
 import { claimTempName, isTempName, removeIfAbandoned } from "./tempFiles";
 import type { BackendKind, EntryInfo, FileSystemBackend } from "./types";
 
@@ -251,6 +251,7 @@ export function createHandleBackend(root: FileSystemDirectoryHandle, kind: Backe
         const entries = await entriesOf(dir);
         const infos: EntryInfo[] = [];
         for (const [name, handle] of entries) {
+          if (isAppleDouble(name)) continue;
           if (handle.kind === "directory") {
             infos.push({ name, kind: "directory", size: 0, mtimeMs: 0 });
             continue;

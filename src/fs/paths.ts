@@ -27,6 +27,7 @@ export {
   findCaseFoldCollisions,
   foldCaseKey,
   idForPath,
+  isAppleDouble,
   isCanvasPath,
   isHiddenPath,
   isHtmlPath,
@@ -49,7 +50,7 @@ export {
 } from "../../shared/paths";
 export type { CaseFoldCollision } from "../../shared/paths";
 
-import { isCanvasPath, isHiddenPath, isHtmlPath, isMarkdownPath, pathSegments } from "../../shared/paths";
+import { isAppleDouble, isCanvasPath, isHiddenPath, isHtmlPath, isMarkdownPath, pathSegments } from "../../shared/paths";
 
 /** Metadata directory that travels with a workspace. */
 export const ASSETS_DIR = "assets";
@@ -70,7 +71,7 @@ export const MAX_HTML_SCAN_BYTES = 24 * 1024 * 1024;
  * 树里的「文件 vs 目录」分派共用这一条，不在各处各写一遍 `isMarkdownPath || …`。
  */
 export function isNoteFilePath(path: string): boolean {
-  return isMarkdownPath(path) || isCanvasPath(path) || isHtmlPath(path);
+  return !isAppleDouble(path) && (isMarkdownPath(path) || isCanvasPath(path) || isHtmlPath(path));
 }
 
 /**
