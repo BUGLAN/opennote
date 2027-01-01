@@ -114,7 +114,7 @@ async function signInAsNewAccount(): Promise<{ accountId: string }> {
 
 const remoteList = async (): Promise<NotebookSummary[]> => ((await (await call("/v1/notebooks")).json()) as { notebooks: NotebookSummary[] }).notebooks;
 const remoteFiles = async (id: string) => ((await (await call(`/v1/tree?nb=${id}`)).json()) as { files: { did: string; path?: string; hash?: string; ehash?: string }[] }).files;
-const until = (check: () => boolean | Promise<boolean>) => vi.waitFor(async () => expect(await check()).toBe(true), { timeout: 5000, interval: 10 });
+const until = (check: () => boolean | Promise<boolean>) => vi.waitFor(async () => expect(await check()).toBe(true), { interval: 10 });
 const phase = () => syncUiStore.get().status?.phase;
 /** 接上之后手动跑一轮（实时流不在，否则要等 5 秒的兜底）。 */
 const syncOnce = async () => {

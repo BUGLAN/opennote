@@ -240,18 +240,26 @@ describe("§4.7 · `/v1/health`：公开、且是协议闸门", () => {
       createV1Routes({ accounts, notebooks, config, couch: hanging, couchAdmin: hanging }),
     );
 
-    const startedAt = Date.now();
-    const first = await app.request("http://localhost/v1/health");
-    const firstBody = (await first.json()) as Record<string, unknown>;
-    expect(first.status).toBe(200);
-    expect(firstBody.couchVersion).toBeNull();
-    expect(Date.now() - startedAt).toBeLessThan(2000);
-    expect(aborts).toBe(1);
+    // 假时钟：只拨 20ms 就要返回；缓存的 1 秒也不会因为机器忙而提前过期。
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const probing = app.request("http://localhost/v1/health");
+      await vi.advanceTimersByTimeAsync(19);
+      expect(aborts).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(aborts).toBe(1);
+      const first = await probing;
+      const firstBody = (await first.json()) as Record<string, unknown>;
+      expect(first.status).toBe(200);
+      expect(firstBody.couchVersion).toBeNull();
 
-    // 失败结果也缓存：CouchDB 持续不通时，后续健康检查不再撞同一个超时。
-    const second = await app.request("http://localhost/v1/health");
-    expect(((await second.json()) as Record<string, unknown>).couchVersion).toBeNull();
-    expect(attempts).toBe(1);
+      // 失败结果也缓存：CouchDB 持续不通时，后续健康检查不再撞同一个超时。
+      const second = await app.request("http://localhost/v1/health");
+      expect(((await second.json()) as Record<string, unknown>).couchVersion).toBeNull();
+      expect(attempts).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("`webBuildHash` 默认 null，设了环境变量就报出来（§5.6⑤ 的可核对性）", async () => {

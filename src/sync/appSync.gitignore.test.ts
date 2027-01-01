@@ -232,7 +232,7 @@ describe("改好之后自己接上", () => {
     const tab = await openTab({ disk });
     disk.drop(".gitignore");
     tab.changed();
-    await vi.waitFor(async () => expect(await pushed()).toBe(2), { timeout: 3000 });
+    await vi.waitFor(async () => expect(await pushed()).toBe(2));
   });
 });
 
@@ -240,12 +240,18 @@ describe("不能退化成「没有 .gitignore」", () => {
   it("别的程序先清空（或先删掉）再写：中间那一下不算数", async () => {
     const disk = await createDisk(BROKEN);
     const tab = await openTab({ disk });
-    disk.drop(".gitignore");
-    tab.changed();
-    await pause(300);
-    disk.seed(".gitignore", BROKEN);
-    tab.changed();
-    await pause(1200);
+    // 假时钟：要在「没了」的那 1 秒确认期里写回来，真等的话机器忙时会错过。
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      disk.drop(".gitignore");
+      tab.changed();
+      await vi.advanceTimersByTimeAsync(300);
+      disk.seed(".gitignore", BROKEN);
+      tab.changed();
+      await vi.advanceTimersByTimeAsync(1200);
+    } finally {
+      vi.useRealTimers();
+    }
     expect(tab.ui()).toMatchObject({ phase: "skipped", reason: "gitignore-invalid" });
     expect(await pushed()).toBe(0);
   });
@@ -255,7 +261,7 @@ describe("不能退化成「没有 .gitignore」", () => {
     const tab = await openTab({ disk });
     disk.gone = true;
     tab.changedSomewhere();
-    await vi.waitFor(() => expect(tab.ui()).toMatchObject({ phase: "skipped", reason: "gitignore-unreadable" }), { timeout: 3000 });
+    await vi.waitFor(() => expect(tab.ui()).toMatchObject({ phase: "skipped", reason: "gitignore-unreadable" }));
     expect(h.attaches).toBe(1);
   });
 });

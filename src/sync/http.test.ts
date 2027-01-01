@@ -7,7 +7,7 @@
  * 2. 429 是**全局**事件：所有 worker 一起停到 `Retry-After` 结束，而不是各睡各的、
  *    醒来又一起冲（那正是「每 60 秒一波 429」的成因）。
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchSend, HttpTransport, Pacer, resetSharedPacersForTests, sharedPacerCount, type HttpSend } from "./http";
 
 /** 假时钟：`sleep` 直接把时间推过去（于是用例可以断言「等了多久」）。 */
@@ -221,11 +221,24 @@ function trickleResponse(chunks: number, everyMs: number, stallAfter = Infinity)
 }
 
 describe("★ 超时是「无进展才超时」，不是总时限（真机：1.4 MB 笔记在慢线路上反复 30 秒超时）", () => {
+  // 假时钟：真等的话，机器忙时两块数据之间就可能超过时限。
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  async function finish<T>(running: Promise<T>): Promise<T> {
+    running.catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(5000);
+    return running;
+  }
+
   it("数据一直在来：总时长远超 timeoutMs 也能读完", async () => {
     const send = fetchSend({ timeoutMs: 60, fetchImpl: async () => trickleResponse(10, 20) });
     const started = Date.now();
-    const response = await send({ method: "GET", url: "https://notes.example.com/v1/file", headers: {} });
-    expect(Date.now() - started).toBeGreaterThan(150);
+    const response = await finish(send({ method: "GET", url: "https://notes.example.com/v1/file", headers: {} }).then((value) => ({ ...value, took: Date.now() - started })));
+    expect(response.took).toBeGreaterThan(150);
     expect([...response.bytes]).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
   });
 
@@ -235,11 +248,11 @@ describe("★ 超时是「无进展才超时」，不是总时限（真机：1.4
       init.signal?.addEventListener("abort", () => undefined);
       return response;
     } });
-    await expect(send({ method: "GET", url: "https://notes.example.com/v1/file", headers: {} })).rejects.toThrow(/没有收到任何数据|abort/i);
+    await expect(finish(send({ method: "GET", url: "https://notes.example.com/v1/file", headers: {} }))).rejects.toThrow(/没有收到任何数据|abort/i);
   });
 
   it("总上限 maxMs 兜底：一直有一点点数据也不会无限拖下去", async () => {
     const send = fetchSend({ timeoutMs: 1000, maxMs: 60, fetchImpl: async () => trickleResponse(100, 10) });
-    await expect(send({ method: "GET", url: "https://notes.example.com/v1/file", headers: {} })).rejects.toThrow(/超过|abort/i);
+    await expect(finish(send({ method: "GET", url: "https://notes.example.com/v1/file", headers: {} }))).rejects.toThrow(/超过|abort/i);
   });
 });

@@ -243,11 +243,6 @@ async function openSingle(seed: (backend: MockBackend) => void, options: { caseI
   return backend;
 }
 
-/** Resolve on the next macrotask; used to let the debounced image release run. */
-function sleep(ms = 400): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 function deferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
   const promise = new Promise<void>((done) => { resolve = done; });
@@ -900,12 +895,10 @@ describe("D27 数据侧死代码与持久化", () => {
     openNote("乙.md");
     imageUrlStore.set({ "assets/图.png": "blob:keep", "assets/unused.png": "blob:drop" });
     closeTab("乙.md");
-    await sleep();
-    expect(revoked).toContain("blob:drop");
+    await vi.waitFor(() => expect(revoked).toContain("blob:drop"));
     expect(revoked).not.toContain("blob:keep");
     closeTab("甲.md");
-    await sleep();
-    expect(revoked).toContain("blob:keep");
+    await vi.waitFor(() => expect(revoked).toContain("blob:keep"));
     imageUrlStore.set({ "甲.md": "blob:workspace" });
     await closeWorkspace();
     expect(revoked).toContain("blob:workspace");

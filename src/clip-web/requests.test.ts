@@ -40,6 +40,7 @@ function receiptBody(overrides: Record<string, unknown> = {}): Record<string, un
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("URL 与请求体：一个产地", () => {
@@ -129,13 +130,13 @@ describe("每个请求都要有超时", () => {
       });
     });
 
-    const started = Date.now();
+    const timeout = vi.spyOn(AbortSignal, "timeout");
     const result = await loadStage(BOOT, 30);
-    const elapsed = Date.now() - started;
 
     expect(signals).toHaveLength(1);
     expect(signals[0]).toBeInstanceOf(AbortSignal);
-    expect(elapsed).toBeLessThan(3000);
+    // 用的是传进去的 30ms，不是默认的 8 秒。不量实际花了多久：机器忙时量不准。
+    expect(timeout.mock.calls).toEqual([[30]]);
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.message).toContain("超时");

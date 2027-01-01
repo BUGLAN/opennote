@@ -131,6 +131,8 @@ class MemoryBackend implements FileSystemBackend {
 const record: WorkspaceRecord = { id: "test", name: "临时笔记本", kind: "node", location: "unused", addedAt: 1, lastOpenedAt: 1 };
 
 beforeEach(async () => {
+  // 防抖窗口、静默期都按假时钟走：机器再忙，也不会在「窗口中间」那句断言之前就到点。
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   testBackend = new MemoryBackend();
   testBackend.seed("故事/第一章.md", "# 第一章\n初稿");
   testBackend.seed("故事/子目录/第二章.md", "# 第二章\n草稿");
@@ -138,7 +140,7 @@ beforeEach(async () => {
   await openWorkspace(record, { silent: true });
 });
 
-afterEach(async () => { await flushAll(); await flushMeta(); vi.restoreAllMocks(); });
+afterEach(async () => { await flushAll(); await flushMeta(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe("filesystem-backed workspace operations", () => {
   it("trashes the directory atomically, retains nested notes/assets and reloads the trash", async () => {
@@ -757,11 +759,12 @@ describe("saveImage：同一内容复用同一个文件，不同内容绝不互�
 });
 
 /* ===== 占位名笔记的「正文标题停笔 5 秒落盘」 ===== */
-/** 停笔窗口：25ms 足够区分「同一拍里重排」与「两次独立触发」，又不拖慢测试。 */
+/** 停笔窗口。时钟是假的（见文件顶部的 `beforeEach`），多长都不花真实时间。 */
 const DELAY = 25;
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+/** 拨快时钟：到点的计时器和它们引出的异步写盘都走完。 */
+async function advance(ms: number): Promise<void> {
+  await vi.advanceTimersByTimeAsync(ms);
 }
 
 /**
@@ -777,12 +780,11 @@ function placeholderFileNames(): string[] {
     .sort();
 }
 
-/** 轮询到 `check()` 为真（或超时）—— 定时器 + 异步 `move` 的落地时刻不由测试决定。 */
+/** 一点点拨快时钟，直到 `check()` 为真（或超时）—— 定时器 + 异步 `move` 的落地时刻不由测试决定。 */
 async function waitFor(check: () => boolean, timeoutMs = 2000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+  for (let waited = 0; waited < timeoutMs; waited += 10) {
     if (check()) return;
-    await sleep(10);
+    await advance(10);
   }
   throw new Error(`等待超时；磁盘上是 ${JSON.stringify(placeholderFileNames())}`);
 }
@@ -826,7 +828,7 @@ async function renameCount(from: string): Promise<number> {
 /**
  * 本段复用文件顶部的 `beforeEach`（新建 MemoryBackend + `openWorkspace`）与
  * `afterEach`（`flushAll` / `flushMeta`），只额外把「停笔窗口」缩短 —— 真实 5 秒
- * 不可能塞进单测，而窗口的语义（窗口内再敲字 = 取消 + 重排）由 `scheduleAutoRename`
+ * 没必要在单测里一格格拨，而窗口的语义（窗口内再敲字 = 取消 + 重排）由 `scheduleAutoRename`
  * 的 `clearTimeout` 保证。`closeWorkspace()` 在 `resetWorkspaceTransients()` 里
  * 复位成默认值，所以不担心污染别的用例。
  */
@@ -839,7 +841,7 @@ describe("占位名笔记停笔 5 秒自动改名：入口条件只有占位名"
     testBackend.seed("系统设计.md", "# 旧标题\n");
     await rescanWorkspace();
     updateNoteContent("系统设计.md", "# 全新标题\n");
-    await sleep(DELAY * 4);
+    await advance(DELAY * 4);
     await flushAll();
 
     expect(placeholderFileNames()).toEqual(["系统设计.md"]);
@@ -870,7 +872,7 @@ describe("占位名笔记停笔 5 秒自动改名：入口条件只有占位名"
     testBackend.seed("无标题 副本.md", "# 原笔记标题\n");
     await rescanWorkspace();
     updateNoteContent("无标题 副本.md", "# 原笔记标题\n\n加一段");
-    await sleep(DELAY * 4);
+    await advance(DELAY * 4);
     await flushAll();
 
     expect(testBackend.files.has("无标题 副本.md")).toBe(true);
@@ -902,7 +904,7 @@ describe("derivePlaceholderTitle 的落地语义（认 H1–H6，扫不到就什
     testBackend.seed("无标题.md", "![3f1c9589f284944860bef0e22aecc5b0_720.png](.assets/ac44629b-1.png)\n");
     await rescanWorkspace();
     updateNoteContent("无标题.md", "![3f1c9589f284944860bef0e22aecc5b0_720.png](.assets/ac44629b-1.png)\n\n");
-    await sleep(DELAY * 4);
+    await advance(DELAY * 4);
     await flushAll();
 
     expect(placeholderFileNames()).toEqual(["无标题.md"]);
@@ -913,7 +915,7 @@ describe("derivePlaceholderTitle 的落地语义（认 H1–H6，扫不到就什
     testBackend.seed("无标题.md", "");
     await rescanWorkspace();
     updateNoteContent("无标题.md", "\n");
-    await sleep(DELAY * 4);
+    await advance(DELAY * 4);
     await flushAll();
 
     expect(placeholderFileNames()).toEqual(["无标题.md"]);
@@ -923,7 +925,7 @@ describe("derivePlaceholderTitle 的落地语义（认 H1–H6，扫不到就什
     testBackend.seed("无标题.md", "");
     await rescanWorkspace();
     updateNoteContent("无标题.md", "# ///\n正文\n");
-    await sleep(DELAY * 4);
+    await advance(DELAY * 4);
     await flushAll();
 
     expect(placeholderFileNames()).toEqual(["无标题.md"]);
@@ -949,7 +951,7 @@ describe("自动改名只改一次：改完名字固定", () => {
     // 名字已经不是占位名：30 秒节流放开也不会再改（不是节流拦的，是候选集里没有它了）。
     resetAutoRenameHistoryForTests();
     updateNoteContent("会议记录.md", "## 会议记录 2026\n");
-    await sleep(DELAY * 4);
+    await advance(DELAY * 4);
     await flushAll();
     expect(placeholderFileNames()).toEqual(["会议记录.md"]);
     expect(getLibrary().notes["会议记录.md"]?.title).toBe("会议记录");
@@ -966,7 +968,7 @@ describe("自动改名只改一次：改完名字固定", () => {
     await openWorkspace(record, { silent: true });
     setAutoRenameDelayForTests(DELAY);
     updateNoteContent("会议记录.md", "## 别的标题\n");
-    await sleep(DELAY * 4);
+    await advance(DELAY * 4);
     await flushAll();
     expect(placeholderFileNames()).toEqual(["会议记录.md"]);
   });
@@ -993,7 +995,7 @@ describe("用户显式命名过的笔记绝不被顶掉", () => {
 
     // 改正文标题（新名字不是占位名 ⇒ 不在自动改名候选集里）。
     updateNoteContent("系统设计ABC.md", "## 完全不同的标题\n");
-    await sleep(DELAY * 4);
+    await advance(DELAY * 4);
     await flushAll();
 
     expect(placeholderFileNames()).toEqual(["系统设计ABC.md"]);
@@ -1016,7 +1018,7 @@ describe("用户显式命名过的笔记绝不被顶掉", () => {
     updateNoteContent("无标题.md", "## 自动算出来的名字\n");
     // 定时器还没到点，用户先自己改了名。
     await renameNote("无标题.md", "我自己起的名字");
-    await sleep(DELAY * 4);
+    await advance(DELAY * 4);
     await flushAll();
 
     expect(placeholderFileNames()).toEqual(["我自己起的名字.md"]);
@@ -1030,11 +1032,11 @@ describe("5 秒防抖 = 取消 + 重排（不是并发两个改名）", () => {
     await rescanWorkspace();
 
     updateNoteContent("无标题.md", "# 一");
-    await sleep(DELAY / 2);
+    await advance(DELAY - 1);
     expect(testBackend.files.has("一.md")).toBe(false);
 
     updateNoteContent("无标题.md", "# 一二");
-    await sleep(DELAY / 2);
+    await advance(DELAY - 1);
     expect(testBackend.files.has("一二.md")).toBe(false);
 
     updateNoteContent("无标题.md", "# 一二三");
@@ -1053,9 +1055,9 @@ describe("5 秒防抖 = 取消 + 重排（不是并发两个改名）", () => {
     resetAutoRenameHistoryForTests();
 
     updateNoteContent("第一版.md", "## 第二版\n");
-    await sleep(DELAY / 2);
+    await advance(DELAY / 2);
     updateNoteContent("第一版.md", "## 第二版\n\n又加了一段\n");
-    await sleep(DELAY * 4);
+    await advance(DELAY * 4);
     await flushAll();
 
     expect(await renameCount("第一版.md")).toBe(0);
@@ -1083,7 +1085,7 @@ describe("抑制条件", () => {
 
     setEditorComposing("无标题.md", true);
     updateNoteContent("无标题.md", "## 修改提示词\n");
-    await sleep(DELAY * 4);
+    await advance(DELAY * 4);
     await flushAll();
     expect(placeholderFileNames()).toEqual(["无标题.md"]);
 
@@ -1099,7 +1101,7 @@ describe("抑制条件", () => {
     testBackend.seed("无标题.md", legacy);
     await rescanWorkspace();
     updateNoteContent("无标题.md", `${legacy}\n![image 2.png](./无标题.assets/image 2.png)\n`);
-    await sleep(DELAY * 4);
+    await advance(DELAY * 4);
     await flushAll();
 
     expect(placeholderFileNames()).toEqual(["无标题.md"]);
@@ -1165,7 +1167,7 @@ describe("真实笔记本 §3 的 5 篇占位文件逐篇形态", () => {
     testBackend.seed("AI智能时代/无标题.md", "");
     await rescanWorkspace();
     updateNoteContent("AI智能时代/无标题.md", "");
-    await sleep(DELAY * 4);
+    await advance(DELAY * 4);
     await flushAll();
     expect(placeholderFileNames()).toEqual(["AI智能时代/无标题.md"]);
   });
@@ -1175,7 +1177,7 @@ describe("真实笔记本 §3 的 5 篇占位文件逐篇形态", () => {
     testBackend.seed("无标题.md", only);
     await rescanWorkspace();
     updateNoteContent("无标题.md", `${only}\n`);
-    await sleep(DELAY * 4);
+    await advance(DELAY * 4);
     await flushAll();
     expect(placeholderFileNames()).toEqual(["无标题.md"]);
   });
@@ -1185,7 +1187,7 @@ describe("真实笔记本 §3 的 5 篇占位文件逐篇形态", () => {
     testBackend.seed("项目实战/system_panel/无标题.md", body);
     await rescanWorkspace();
     updateNoteContent("项目实战/system_panel/无标题.md", `${body}\n![image 2.png](./无标题.assets/image 2.png)\n`);
-    await sleep(DELAY * 4);
+    await advance(DELAY * 4);
     await flushAll();
     expect(placeholderFileNames()).toEqual(["项目实战/system_panel/无标题.md"]);
   });
@@ -1215,7 +1217,7 @@ describe("真实笔记本 §3 的 5 篇占位文件逐篇形态", () => {
     updateNoteContent("项目实战/system_panel/无标题 2.md", "## 当前存在问题\n\n正文\n");
     updateNoteContent("项目实战/恋爱模拟器/无标题.md", "这一段只是说明，不是标题。\n\n更多说明。\n");
     await waitFor(() => testBackend.files.has("项目实战/system_panel/当前存在问题.md"));
-    await sleep(DELAY * 4);
+    await advance(DELAY * 4);
     await flushAll();
 
     // 第 7 篇一动不动（首行不当标题 —— 这正是「垃圾名」那条护栏）。
@@ -1264,7 +1266,7 @@ describe("设置开关 autoTitleFromPlaceholder：默认开、可关", () => {
     patchUi({ autoTitleFromPlaceholder: false });
     try {
       updateNoteContent("无标题.md", "## 修改提示词\n");
-      await sleep(DELAY * 4);
+      await advance(DELAY * 4);
       await flushAll();
       expect(placeholderFileNames()).toEqual(["无标题.md"]);
       expect(hasPendingAutoRename("无标题.md")).toBe(false);
@@ -1321,7 +1323,7 @@ describe("回收站往返（R5）", () => {
 
     resetAutoRenameHistoryForTests();
     updateNoteContent("修改提示词.md", "## 修改提示词 2026\n");
-    await sleep(DELAY * 4);
+    await advance(DELAY * 4);
     await flushAll();
     expect(testBackend.files.has("修改提示词.md")).toBe(true);
     expect(testBackend.files.has("修改提示词 2026.md")).toBe(false);
@@ -1337,7 +1339,7 @@ describe("导入 / 剪藏的静默期：复用「新建 10 秒」（方案 §2.5
     await flushAll();
 
     updateNoteContent(imported.id, "# 导入带来的正文标题\n");
-    await sleep(DELAY * 4);
+    await advance(DELAY * 4);
     await flushAll();
     expect(testBackend.files.has("导入带来的正文标题.md")).toBe(false);
     expect(testBackend.files.has(imported.id)).toBe(true);
@@ -1395,7 +1397,7 @@ describe("编辑器宿主的 IME composition 接线（DOM 层，R7）", () => {
     const detach = attachCompositionReporter(host, (composing) => setEditorComposing("无标题.md", composing));
     host.dispatchEvent(new Event("compositionstart"));
     updateNoteContent("无标题.md", "## 修改提示词\n");
-    await sleep(DELAY * 4);
+    await advance(DELAY * 4);
     await flushAll();
     expect(placeholderFileNames()).toEqual(["无标题.md"]);
 
@@ -1430,7 +1432,7 @@ describe("本地落盘要通知同步层", () => {
     });
     try {
       updateNoteContent("故事/第一章.md", "# 第一章\n改了一句");
-      await new Promise((resolve) => setTimeout(resolve, 700));
+      await advance(700);
     } finally {
       off();
       patchUi({ autoSaveDelay: DEFAULT_UI.autoSaveDelay });

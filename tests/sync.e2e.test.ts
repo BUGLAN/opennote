@@ -39,7 +39,7 @@
  *
  * SSE 场景（第 9 条）要验证的是真实 `_changes` 的中继，只在真实 CouchDB 模式下跑。
  */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm, readdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -907,8 +907,8 @@ describe("配对码：新设备拿到自己的会话与同一个 encRoot", () =>
       }
     });
 
-    // 给 SSE 连接一点建立时间,然后 B 写入并推送。
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+    // 等 SSE 连上,然后 B 写入并推送。
+    await vi.waitFor(() => expect(events.join("")).toContain("event: ready"));
     await b.disk.write("notes/live.md", "实时信号测试");
     await syncAndPersist(b);
 

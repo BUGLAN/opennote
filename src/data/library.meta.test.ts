@@ -37,8 +37,8 @@ class MockBackend implements FileSystemBackend {
   /** Every move that was refused because the target already existed (the console spam). */
   readonly rejectedMoves: string[] = [];
   readonly failWrites = new Set<string>();
-  /** 新建文件时先出现空文件，这么久之后才有内容（浏览器、Android 的写法）。 */
-  emptyFirstMs = 0;
+  /** 新建文件时先出现空文件，等它兑现才有内容（浏览器、Android 的写法）。 */
+  emptyUntil: Promise<void> | null = null;
   private clock = 1_000;
 
   seed(path: string, text: string): MockEntry {
@@ -91,9 +91,9 @@ class MockBackend implements FileSystemBackend {
     if (this.failWrites.has(path)) throw new Error(`EACCES ${path}`);
     this.mkdirSync(parentPath(path));
     const existing = this.files.get(path);
-    if (!existing && this.emptyFirstMs > 0) {
+    if (!existing && this.emptyUntil) {
       this.files.set(path, { path, text: "", mtimeMs: ++this.clock });
-      await new Promise((resolve) => setTimeout(resolve, this.emptyFirstMs));
+      await this.emptyUntil;
     }
     this.files.set(path, { path: existing?.path ?? path, text, mtimeMs: ++this.clock });
   }
@@ -237,12 +237,17 @@ describe("state.json 落盘不再用「注定失败的 move」当探测", () => 
 
 it("第一次写 state.json 的途中整库重扫：等它写完再读，不当成损坏", async () => {
   const backend = await openSingle((b) => b.seed("a.md", "# 笔记"));
-  backend.emptyFirstMs = 30;
+  let finishWriting!: () => void;
+  backend.emptyUntil = new Promise((resolve) => { finishWriting = resolve; });
   setStarred("a.md", true);
   const writing = flushMeta();
-  await vi.waitFor(() => expect(backend.text(STATE_FILE)).toBe(""), { interval: 1 });
-  await rescanWorkspace();
-  await writing;
+  await vi.waitFor(() => expect(backend.text(STATE_FILE)).toBe(""));
+  const rescanning = rescanWorkspace();
+  // 重扫走到读 state.json 那一步之后，才让它写完。
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(backend.text(STATE_FILE)).toBe("");
+  finishWriting();
+  await Promise.all([rescanning, writing]);
   expect([...backend.files.keys()].filter((path) => path.includes(".corrupt-"))).toEqual([]);
   expect(JSON.parse(backend.text(STATE_FILE)!).starred).toEqual(["a.md"]);
 });

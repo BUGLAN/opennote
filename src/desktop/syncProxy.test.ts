@@ -13,7 +13,7 @@
  * 所以这里每一条都在试**怎么把它变成通用 fetch**，并断言失败。
  */
 import { createRequire } from "node:module";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const requireCjs = createRequire(import.meta.url);
 const { SyncProxyError, assertSafeRelPath, createSyncProxy, fetchWithIdleTimeout, normalizeBaseUrl, sanitizeHeaders } = requireCjs("../../electron/sync.cjs") as {
@@ -191,15 +191,28 @@ function trickleResponse(chunks: number, everyMs: number, stallAfter = Infinity)
 }
 
 describe("★ 主进程代理：无进展才超时", () => {
+  // 假时钟：真等的话，机器忙时两块数据之间就可能超过时限。
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  async function finish<T>(running: Promise<T>): Promise<T> {
+    running.catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(5000);
+    return running;
+  }
+
   it("慢但一直在来的正文能读完；挂住的在 idleMs 后失败", async () => {
-    const ok = await fetchWithIdleTimeout(async () => trickleResponse(8, 20), "https://x/v1/file", {}, { idleMs: 60 });
+    const ok = await finish(fetchWithIdleTimeout(async () => trickleResponse(8, 20), "https://x/v1/file", {}, { idleMs: 60 }));
     expect([...ok.bytes]).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
-    await expect(fetchWithIdleTimeout(async () => trickleResponse(8, 5, 1), "https://x/v1/file", {}, { idleMs: 40 })).rejects.toThrow(/没有收到任何数据|abort/i);
+    await expect(finish(fetchWithIdleTimeout(async () => trickleResponse(8, 5, 1), "https://x/v1/file", {}, { idleMs: 40 }))).rejects.toThrow(/没有收到任何数据|abort/i);
   });
 
   it("createSyncProxy 走 fetchImpl 时也用它（总时长超过 timeoutMs 仍然成功）", async () => {
     const proxy = createSyncProxy({ baseUrl: "https://notes.example.com", timeoutMs: 60, fetchImpl: async () => trickleResponse(6, 20) });
-    const response = await proxy.request({ method: "GET", relPath: "/v1/file" });
+    const response = await finish(proxy.request({ method: "GET", relPath: "/v1/file" }));
     expect([...response.body]).toEqual([0, 1, 2, 3, 4, 5]);
   });
 });

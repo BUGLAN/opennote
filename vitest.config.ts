@@ -9,6 +9,7 @@ export default defineConfig({
     include: ["src/**/*.test.ts", "src/clip-web/**/*.test.ts", "shared/**/*.test.ts", "server/**/*.test.ts", "tests/**/*.test.ts"],
     // 默认的 5 秒太紧：注册、登录、口令这些用例要真的算慢哈希，机器忙时会误报超时。真卡住的照样会失败。
     testTimeout: 30_000,
+    setupFiles: ["tests/waitFor.setup.ts"],
     reporters: ["default"],
   },
 });

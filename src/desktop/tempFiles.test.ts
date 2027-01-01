@@ -26,6 +26,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const child of children.splice(0)) child.kill("SIGKILL");
   vi.restoreAllMocks();
+  vi.useRealTimers();
   fs.rmSync(base, { recursive: true, force: true });
 });
 
@@ -52,6 +53,16 @@ const files = (dir = root): string[] =>
     .filter((entry) => !entry.isDirectory())
     .map((entry) => path.relative(dir, path.join(entry.parentPath, entry.name)))
     .sort();
+
+const SETTLED = 400;
+/** 放一个刚写的临时文件，清理已经看过它一遍、正等它静置。从这里起时钟是假的，由用例拨。 */
+async function waitingForFresh(): Promise<{ fresh: string; done: Promise<void> }> {
+  vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+  const fresh = leftover("", { age: 0 });
+  const done = removeAbandonedTemps(root, { settledAfterMs: SETTLED });
+  while (vi.getTimerCount() === 0) await new Promise((resolve) => setImmediate(resolve));
+  return { fresh, done };
+}
 
 /** 另起一个进程，用同一个模块写到一半停住。 */
 async function startHalfWrite(destination: string): Promise<{ child: ChildProcess; temp: string }> {
@@ -87,19 +98,20 @@ describe("写到一半应用没了，留下的临时文件", () => {
   });
 
   it("刚写的可能是另一台电脑在写同一个网盘文件夹：先不动，静置够了才清", async () => {
-    const fresh = leftover("", { age: 0 });
-    const done = removeAbandonedTemps(root, { settledAfterMs: 400 });
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    const { fresh, done } = await waitingForFresh();
+    await vi.advanceTimersByTimeAsync(SETTLED - 1);
     expect(files()).toEqual([fresh]);
+    await vi.advanceTimersByTimeAsync(1);
     await done;
     expect(files()).toEqual([]);
   });
 
   it("等着的时候它又变了：那边还在写，不动", async () => {
-    const fresh = leftover("", { age: 0 });
-    const done = removeAbandonedTemps(root, { settledAfterMs: 400 });
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    const { fresh, done } = await waitingForFresh();
+    await vi.advanceTimersByTimeAsync(SETTLED - 1);
     fs.appendFileSync(path.join(root, fresh), "又写了一段");
+    fs.utimesSync(path.join(root, fresh), new Date(), new Date());
+    await vi.advanceTimersByTimeAsync(1);
     await done;
     expect(files()).toEqual([fresh]);
   });
